@@ -204,6 +204,9 @@ cat > "$VERSION_SCRIPT" <<'MAP'
     qcd_cuda_topology_apply;
     qcd_cuda_dedicated_apply;
     qcd_cuda_dedicated_dtypes;
+    qcd_cuda_fused_c128_gemm;
+    qcd_cuda_batched_basis_c128;
+    qcd_cuda_inner_contract_c128;
   local:
     *;
 };

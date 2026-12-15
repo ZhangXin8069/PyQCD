@@ -51,6 +51,7 @@ def _rel_error(got, ref) -> float:
 
 
 def _check(subscripts: str, operands, **kwargs) -> None:
+    kwargs.setdefault("kernel_force", "generic")
     got = pe.contract(subscripts, *operands, **kwargs)
     ref = np.einsum(subscripts, *operands, optimize="optimal")
     assert _rel_error(got, ref) <= 1e-10, f"{subscripts}: value mismatch"
@@ -310,10 +311,12 @@ def test_kupl_plan_gate_by_batch_structure() -> None:
 
     rng = np.random.default_rng(12)
     batched = [rng.standard_normal((4, 16, 16)), rng.standard_normal((4, 16, 16))]
-    assert np.allclose(np.asarray(pe.contract("bij,bjk->bik", *batched)),
+    assert np.allclose(np.asarray(pe.contract(
+                           "bij,bjk->bik", *batched, kernel_force="generic")),
                        np.einsum("bij,bjk->bik", *batched, optimize="optimal"))
     chain = [rng.standard_normal((32, 32)) for _ in range(3)]
-    assert np.allclose(np.asarray(pe.contract("ij,jk,kl->il", *chain)),
+    assert np.allclose(np.asarray(pe.contract(
+                           "ij,jk,kl->il", *chain, kernel_force="generic")),
                        np.einsum("ij,jk,kl->il", *chain, optimize="optimal"))
 
 

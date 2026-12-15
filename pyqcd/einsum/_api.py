@@ -53,6 +53,76 @@ _FUSED_ENV_OWNED = False
 # 程序只校验操作数个数/形状/dtype，**不校验方程**，于是静默算错方程且无异常
 # （2026-11-15 巡查实证）。合成一个元组后，读与写各是一次原子引用操作，
 # 撕裂窗口消失。
+#: 默认路由（未指定 kernel_force 且 tune=false）首次调用提示：每进程只打一次。
+_DEFAULT_MIXED_WARNED = False
+_DEFAULT_MIXED_LOCK = threading.Lock()
+
+
+def _reset_default_mixed_notice() -> None:
+    """重置"默认 mixed+dp 首次调用警告"闸门（测试隔离用；不改路由逻辑）。"""
+    global _DEFAULT_MIXED_WARNED
+    with _DEFAULT_MIXED_LOCK:
+        _DEFAULT_MIXED_WARNED = False
+
+
+def _announce_default_mixed_notice() -> None:
+    """未指定 kernel_force 时默认走 mixed+auto：每进程首次调用输出精度损失警告。
+
+    警告语言跟随 ``_specialize.notice_language()``（``--language``/环境变量）；
+    内容是四个主要内核 ``low``/``mixed``/``high``/``original`` 的优劣介绍。用
+    ``warnings.warn`` 输出到 stderr（与原生回退警告同风格；不受 NOTICE 开关静音，
+    可用 Python 警告过滤关闭），flag 每进程只触发一次。
+    """
+    global _DEFAULT_MIXED_WARNED
+    with _DEFAULT_MIXED_LOCK:
+        if _DEFAULT_MIXED_WARNED:
+            return
+        _DEFAULT_MIXED_WARNED = True
+    if _specialize.notice_language() == "zh":
+        message = (
+            "[pyqcd.einsum] 精度损失警告：当 tune=false（未启用 tune/profile）时，"
+            "默认路由为 mixed + optimize=dp。mixed 会把主体收缩降为单精度"
+            "（complex64/float32）计算后再回转双精度；双精度输入的结果相对 diff-norm "
+            "约 5e-7（float32 中间量物理下限，不是机器精度）。需要机器精度请显式用 "
+            "kernel_force='high'（双精度 dedicated）或设 "
+            "PYQCD_EINSUM_MIXED_PRECISION=double。\n"
+            "四个主要内核的优劣：\n"
+            "  - low：单精度 dedicated（双精度输入也降档计算后回转）；速度最快、"
+            "内存/显存最低，但精度损失最大（无高精度收尾，rel ~5e-7）。\n"
+            "  - mixed：分段混合精度（主体单精度 + 双精度收尾/缓存 opt_einsum "
+            "表达式）；速度与内存接近 low，精度损失 ~5e-7，是未 tune 时的默认均衡选择。\n"
+            "  - high：直接指向 dedicated（保持输入精度，不降档）；无额外精度损失、"
+            "快于通用回退，但通常比 low/mixed 慢且内存更高；需要机器精度时选它。\n"
+            "  - original：交给 opt_einsum 外部实现；兼容性与独立参照价值最高，"
+            "但通常最慢（尤其 GPU/多算子链），不享受 pyqcd 原生/降精度优化。\n"
+            "显式 kernel_force=... 可固定路线；可通过 Python 警告过滤（如 -W ignore）关闭本提示。")
+    else:
+        message = (
+            "[pyqcd.einsum] precision-loss warning: with tune=false (tune/profile "
+            "disabled), the default route is mixed + optimize=dp. mixed computes "
+            "the main contraction in single precision (complex64/float32) and then "
+            "returns to double precision; for double-precision inputs the relative "
+            "diff-norm is ~5e-7 (the float32 intermediate floor, not machine "
+            "precision). For machine precision use kernel_force='high' "
+            "(double-precision dedicated) or set PYQCD_EINSUM_MIXED_PRECISION=double.\n"
+            "Trade-offs of the four main kernels:\n"
+            "  - low: single-precision dedicated (double inputs are downcast for the "
+            "whole expression then upcast); fastest and lowest memory, but largest "
+            "precision loss (~5e-7; no double-precision finish).\n"
+            "  - mixed: piecewise mixed precision (single-precision bulk + "
+            "double-precision finish / cached opt_einsum expression); near-low speed "
+            "and memory with ~5e-7 loss; default balance when not tuning.\n"
+            "  - high: directly targets dedicated at input precision; no extra "
+            "precision loss and faster than generic fallback, but usually slower and "
+            "more memory-hungry than low/mixed; choose it for machine precision.\n"
+            "  - original: delegates to opt_einsum; best compatibility / independent "
+            "reference, but usually slowest (especially GPU / multi-operand chains) "
+            "and lacks pyqcd native or mixed optimizations.\n"
+            "Pass an explicit kernel_force=... to pin a route; silence this "
+            "warning via Python warning filters (e.g. -W ignore).")
+    warnings.warn(message, RuntimeWarning, stacklevel=3)
+
+
 _LAST_CONTRACT: tuple[tuple[Any, ...], Any] | None = None
 _NATIVE_DISABLED: set[tuple[Any, ...]] = set()
 _NATIVE_WARNED_REASONS: set[str] = set()
@@ -657,15 +727,55 @@ def _einsum(*operands: Any, **kwargs: Any) -> Any:
 
 #: 最近一次专用内核尝试的记录，由 :func:`last_kernel` 读出。
 #: ``None`` 表示本进程还没有任何调用走进专用分支。
+#: 默认路由资格缓存：``(方程, 形状, dtype 名)`` → 是否允许默认 mixed+dp。
+#: 资格只由方程文本/形状/dtype 决定（`_shape_paths.lookup` 也只看方程），与张量值无关；
+#: 缓存避免每次默认调用重复解析方程 + canonical_signature（实测 ~0.2–0.3 ms/次）。
+_DEFAULT_ROUTE_CACHE: dict[tuple[Any, ...], bool] = {}
+_DEFAULT_ROUTE_CACHE_LIMIT = 256
+
+
+def _default_route_allowed(subscripts: Any, operands: Sequence[Any]) -> bool:
+    """tune=false 默认路由是否允许 ``mixed+dp``（带纯元数据资格缓存）。"""
+    from . import _mixed as _mixed_module
+
+    if not isinstance(subscripts, str) or len(operands) < 2:
+        return False
+    try:
+        # 形状/dtype 本身可哈希（tuple/torch.Size、np.dtype/torch.dtype），免去
+        # 每次 int()/字符串归一化的开销（仍只依赖元数据，与张量值无关）。
+        key = (
+            subscripts,
+            tuple(op.shape for op in operands),
+            tuple(op.dtype for op in operands),
+        )
+    except Exception:  # noqa: BLE001 - 非法操作数直接不走默认 mixed
+        return False
+    hit = _DEFAULT_ROUTE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        allowed = (_shape_paths.lookup(subscripts) is None
+                   and _mixed_module.default_route_supported(subscripts, operands))
+    except Exception:  # noqa: BLE001
+        allowed = False
+    if len(_DEFAULT_ROUTE_CACHE) >= _DEFAULT_ROUTE_CACHE_LIMIT:
+        _DEFAULT_ROUTE_CACHE.clear()
+    _DEFAULT_ROUTE_CACHE[key] = allowed
+    return allowed
+
+
 _LAST_KERNEL: dict[str, Any] | None = None
 
 
 def last_kernel() -> dict[str, Any] | None:
     """最近一次调用的选路记录：``requested`` / ``ran`` / ``attempted`` / ``reasons``。
 
-    ``requested`` 是本次调用要求的**逻辑名**：``None`` = 调用方没给 ``kernel_force``
-    （按缺省 ``generic`` 执行）；``()`` = 明确要求 ``generic``（不试专用内核）；
-    ``("dedicated",)`` / ``("topology",)`` / ``("backend",)`` = 强制该条路线。
+    ``requested`` 是本次调用要求的**逻辑名**：缺省调用（未传 ``kernel_force`` 且
+    tune/profile 关闭）在运行期默认路由下是 ``("mixed",)``（§13.31，optimize=dp）；
+    ``()`` = 明确要求 ``generic``（不试专用内核）；``("dedicated",)`` /
+    ``("topology",)`` / ``("backend",)`` = 强制该条路线。内部
+    ``_kernel_force.parse(None)`` 的解析值仍是 ``generic``（供解析矩阵/兼容），
+    运行期默认路由由 ``_api.contract`` 的 ``default_route_supported`` 决定。
 
     **``None`` 只可能来自"调用方没给"**：``_kernel_force.forced_labels`` 永不返回
     ``None``，缺省同样解析成 ``()``。所以这两个字段是同一条事实的两种拼写，报告里
@@ -688,11 +798,31 @@ def last_kernel() -> dict[str, Any] | None:
 _SPECIALIZED_KERNEL_WARNED: set[tuple[str, str]] = set()
 
 
+def _cuda_torch_operands(operands: Sequence[Any]) -> bool:
+    """torch 张量且都在 CUDA 设备上（DCU 经 DTK 兼容层同样满足）。"""
+    if not operands:
+        return False
+    first = operands[0]
+    if not hasattr(first, "data_ptr") or not hasattr(first, "is_cuda"):
+        return False
+    try:
+        return bool(first.is_cuda) and all(
+            getattr(op, "is_cuda", False) and op.device == first.device
+            for op in operands)
+    except Exception:                       # noqa: BLE001 - 探测失败按非 CUDA 处理
+        return False
+
+
 def _specialized_kernel_attempts(
     operands: Sequence[Any],
 ) -> tuple[tuple[str, Any, Any], ...]:
-    """Return only the native entry points for this operand backend."""
-    if _cupy_operands(operands):
+    """Return only the native entry points for this operand backend.
+
+    ``torch.cuda`` 张量在 DCU 上经 DTK 的 CUDA 兼容层暴露，``_kernel_cuda`` 已能
+    直接吃 torch 张量（见该模块的 ``_is_torch_like``/``_device_ptr``），所以它也走
+    CUDA 入口；cupy 不可用时 torch 是 DCU 上唯一可达原生的路径。
+    """
+    if _cupy_operands(operands) or _cuda_torch_operands(operands):
         from . import _kernel_cuda
 
         return (
@@ -1819,10 +1949,15 @@ def contract(
         ``None`` (default) follows ``PYQCD_EINSUM_SPECIALIZE``; ``False`` forces
         the generic path for this call; ``True`` forces the specialized path.
     kernel_force : str | None
-        Which specialised kernel **must** run. All four values are forced ones —
+        Which kernel **must** run. All eight values are forced ones —
         there is no ``"auto"`` (automatic routing belongs to ``--tune``'s measured
-        winner, see :mod:`._kernel_force`): ``None`` (default) resolves to
-        ``"generic"``. ``"generic"`` skips the specialised kernels entirely (no
+        winner, see :mod:`._kernel_force`): ``None`` (default) uses the
+        runtime default route **``mixed`` + ``optimize=dp``** when tune/profile is
+        disabled (falling back to ``"generic"`` for ``out=``, ``specialize=False``,
+        single-operand / ellipsis / pure-elementwise / shape-specialised equations
+        and custom optimizers; a profile row may override it). Each process warns
+        once (precision loss + ``low/mixed/high/original`` trade-offs) on the first
+        default ``mixed`` call. ``"generic"`` skips the specialised kernels entirely (no
         warning). ``"dedicated"``/``"topology"`` allow exactly that kernel **of the
         operand backend** (``kupl_*`` for numpy, ``cuda_*`` for cupy); **one value
         only**, a comma-separated chain raises ``ValueError``. Forcing bypasses the
@@ -1831,7 +1966,15 @@ def contract(
         leaves the specialised dispatch altogether and calls the backend's own
         ``einsum``; it cannot be combined with the other labels. An explicit
         ``kernel_force`` wins over ``PYQCD_EINSUM_KERNEL_FORCE``; both are resolved
-        on every call. Forcing any value contradicts ``out=`` and
+        on every call. ``"mixed"`` is the piecewise mixed-precision route
+        (:mod:`._mixed`): the part of the equation that carries no output labels is
+        contracted in single precision (``auto``: ``dedicated`` when compute-bound,
+        ``generic`` when memory-bound), upcast, then finished in double against the
+        singled-out operands. ``"low"`` runs the whole equation on single-precision
+        ``dedicated`` (double inputs are cast/computed in single precision and the
+        result is converted back to the input double dtype; single-precision inputs
+        pass straight through to ``dedicated``). ``"high"`` points directly at the
+        backend's ``dedicated`` kernel without changing precision. Forcing any value contradicts ``out=`` and
         ``specialize=False``, which raise ``ValueError``.
         ``"generic"`` skips the shape lookup (``_specialize.match``) and the
         equivalence rewrite as well: both exist only to land on a specialised form,
@@ -1983,8 +2126,9 @@ def contract(
     specialize_on = _specialize.enabled(specialize)
 
     # 强制内核：显式 ``kernel_force=`` 优先于 ``PYQCD_EINSUM_KERNEL_FORCE``。取值**单值**：
-    # ``generic``（缺省）→ ``()``；``dedicated`` / ``topology`` / ``backend`` → 长度 1 的
-    # 元组。没有"未指定 → 自动分派"的档（自动选路交给 tune 的实测结论）。
+    # ``generic`` → ``()``；``dedicated`` / ``topology`` / ``backend`` → 长度 1 的元组；
+    # 未传参数/未设环境且 tune=false（§13.31）时，受支持表达式默认路由为
+    # ``mixed + optimize=dp``（不支持的调用保持旧 generic，见 default_mixed 下面）。
     #
     # ``caller_force_given`` 是"**用户真的给过**"的显式位，在解析与任何默认填充之前取：
     # 缺省取值同样解析成 ``generic``，拿解析结果反过来判断显式性，会把每一次默认调用都
@@ -1992,7 +2136,21 @@ def contract(
     # 提示也就永远走不到）。环境变量那一路不需要这个位：它与表冲突时照样由
     # ``_profile_check_conflict`` 抛 ``ProfileConflict``（见 ``caller_force == ()`` 分支）。
     caller_force_given = kernel_force is not None
+    env_force_text = os.environ.get(_kernel_force.KERNEL_FORCE_ENV)
+    env_force_given = bool(env_force_text is not None
+                           and str(env_force_text).strip())
     forced = _kernel_force.forced_labels(kernel_force)
+    default_mixed = False
+    if not caller_force_given and not env_force_given and not forced:
+        # 未指定 kernel_force 且无环境变量：tune=false 时默认 mixed + auto。
+        # 不支持 mixed 的调用（out=/specialize=False/非字符串/单算子/省略号等）
+        # 保持旧 generic 路径，不把默认值误当成显式强制而报错。
+        optimize_is_custom = (callable(requested_optimize)
+                              or isinstance(requested_optimize, (list, tuple)))
+        if (out is None and specialize_on and not optimize_is_custom
+                and _default_route_allowed(subscripts, operands)):
+            forced = (_kernel_force.MIXED_LABEL,)
+            default_mixed = True
     optimize = _resolve_optimize(requested_optimize, forced)
     if (optimize is True) or (optimize is None):
         optimize = "auto"
@@ -2026,7 +2184,13 @@ def contract(
             forced_by_profile = True
         if info.get("optimize") is not None:
             optimize = info["optimize"]
+    # tune=false 默认 mixed+dp；画像行若给出 optimize 则以上面已应用的为准。
+    if default_mixed and _profile_optimize_is_default(optimize):
+        optimize = "dp"
 
+    if (default_mixed and not forced_by_profile
+            and forced == (_kernel_force.MIXED_LABEL,)):
+        _announce_default_mixed_notice()
 
     if forced == (_kernel_force.BACKEND_LABEL,):
         # ``backend`` = "别走专用内核，直接调后端自己的 einsum"。它既不进专用
@@ -2042,6 +2206,103 @@ def contract(
         if info is not None:
             info["kernel"] = _kernel_force.BACKEND_LABEL
         return _profile_end(info, backend_result)
+
+    if forced == (_kernel_force.MIXED_LABEL,):
+        # ``mixed`` = 分段混合精度：把不含输出的主体那段降到单精度跑，最后一步仍用
+        # 双精度与「单拎出来的子项」缩并。与 ``original`` / ``backend`` 同一层：
+        # 不进 ``_specialize`` 分派、不做等价改写（改写会改变可单拎的结构）。
+        # 低精度引擎 ``auto``（算力主导→``dedicated``，内存主导→``generic``），
+        # 由 :mod:`._mixed` 负责在 dedicated 不可用时降级并记账。
+        mixed_module = _sibling("_mixed")
+        _LAST_KERNEL = {
+            "requested": requested_forced,
+            "ran": _kernel_force.MIXED_LABEL,
+            "attempted": (),
+            "reasons": {},
+        }
+        mixed_result = mixed_module.contract_mixed(
+            subscripts, operands, optimize=optimize, cache=cache)
+        # 内部两段各自又走了一次 ``contract``，会把 ``_LAST_KERNEL`` 覆盖成它们的
+        # 记录（``generic`` / ``dedicated``）。这里再写回**外层真实路线**，
+        # ``last_kernel()['ran']`` 才回答"这次调用走了 mixed"。
+        _LAST_KERNEL = {
+            "requested": requested_forced,
+            "ran": _kernel_force.MIXED_LABEL,
+            "attempted": (),
+            "reasons": {},
+        }
+        if info is not None:
+            info["kernel"] = _kernel_force.MIXED_LABEL
+        return _profile_end(info, mixed_result)
+
+    if forced == (_kernel_force.LOW_LABEL,):
+        # ``low`` = 单精度 dedicated：双精度输入降为单精度计算后回转双精度，单精度输入
+        # 退化为 dedicated。与 ``mixed`` 同一层（不进等价改写/专用匹配）。
+        low_module = _sibling("_low")
+        try:
+            low_result = low_module.contract_low(
+                subscripts, operands, optimize=optimize, cache=cache)
+        except _kernel_force.KernelUnavailableError as exc:
+            if forced_by_profile:
+                return _profile_retry(
+                    info, subscripts, operands, out=out, use_blas=use_blas,
+                    optimize=optimize, memory_limit=memory_limit,
+                    backend=requested_backend, specialize=specialize,
+                    kernel_force=requested_kernel_force,
+                    as_equivalence=as_equivalence, cache=cache, **kwargs)
+            _LAST_KERNEL = {
+                "requested": requested_forced, "ran": None,
+                "attempted": tuple(exc.attempted),
+                "reasons": dict(exc.reasons or {LOW_LABEL: str(exc)}),
+            }
+            raise _kernel_force.KernelUnavailableError(
+                _kernel_force.LOW_LABEL, subscripts,
+                dict(exc.reasons or {_kernel_force.LOW_LABEL: str(exc)}),
+                tuple(exc.attempted), dict(exc.resolved or {})) from exc
+        _LAST_KERNEL = {
+            "requested": requested_forced, "ran": _kernel_force.LOW_LABEL,
+            "attempted": (), "reasons": {},
+        }
+        if info is not None:
+            info["kernel"] = _kernel_force.LOW_LABEL
+        return _profile_end(info, low_result)
+
+    if forced == (_kernel_force.HIGH_LABEL,):
+        # ``high`` = 直接指向 dedicated 内核：按操作数后端解析成 ``*_dedicated`` 真试一次。
+        record: dict[str, Any] = {
+            "requested": requested_forced, "ran": None, "attempted": (),
+            "reasons": {}}
+        concrete = _resolve_forced_label("dedicated", operands)
+        reasons: dict[str, str] = {}
+        resolved: dict[str, tuple[str, ...]] = {}
+        if concrete is not None:
+            by_label = {entry[0]: entry
+                        for entry in _specialized_kernel_attempts(operands)}
+            _label, module, attempt = by_label[concrete]
+            high_result, reason = _attempt_kernel(
+                concrete, module, attempt, subscripts, operands)
+            record["attempted"] = (concrete,)
+            if high_result is not None:
+                record["ran"] = _kernel_force.HIGH_LABEL
+                record["reasons"] = {}
+                _LAST_KERNEL = record
+                if info is not None:
+                    info["kernel"] = _kernel_force.HIGH_LABEL
+                return _profile_end(info, high_result)
+            reasons = {concrete: reason}
+            resolved = {_kernel_force.HIGH_LABEL: (concrete,)}
+        record["reasons"] = dict(reasons)
+        _LAST_KERNEL = record
+        if forced_by_profile:
+            return _profile_retry(
+                info, subscripts, operands, out=out, use_blas=use_blas,
+                optimize=optimize, memory_limit=memory_limit,
+                backend=requested_backend, specialize=specialize,
+                kernel_force=requested_kernel_force,
+                as_equivalence=as_equivalence, cache=cache, **kwargs)
+        raise _kernel_force.KernelUnavailableError(
+            _kernel_force.HIGH_LABEL, subscripts, reasons,
+            tuple(record["attempted"]), resolved)
 
     if forced == (_kernel_force.ORIGINAL_LABEL,):
         # ``original`` = "交给 opt_einsum"，与 ``backend`` 同一地位（都绕过专用内核
@@ -2123,6 +2384,8 @@ def contract(
                 record: dict[str, Any] = {
                     "requested": requested_forced, "ran": None, "attempted": (),
                     "reasons": {}}
+                if forced_by_profile:
+                    record["profile_forced"] = True
                 _LAST_KERNEL = record
                 if specialized is not None and out is None:
                     if forced == ():

@@ -28,9 +28,12 @@ python -m pyqcd.einsum.test --equation "ab,bc,cd->ad" \
 | omitting `--tune` | no sweep; use the profile table or the built-in default |
 
 The sweep is **not** a Cartesian product: it walks a branch-dependent **ordered** list
-(29 groups for each specialisable branch, 28 for the plain branch). The first group is
-`original` (`opt_einsum`, the only route that honours all seven `optimize` values), so the
-bound is pinned to "how fast this equation can be" from the start. A group is cut short as
+(50 groups for each specialisable branch, 49 for the plain branch). The order is
+`low`, `mixed`, `high`, `original`, `dedicated`, `generic`, `topology`, `backend`;
+`low` and `mixed` are marked `精度损失=是` (precision loss) and do **not** update
+`min_wall_ms`, so the pruning bound is pinned by the accurate routes (starting with
+`high` / `original`, where `original` = `opt_einsum` honours all seven `optimize`
+values). A group is cut short as
 soon as it exceeds **that best time itself** (`min_wall_ms`, 1x); the `pruned` reason
 reports both `wall_ms` and `min_wall_ms`. **Every group prints a `tune comb :` line the
 moment it finishes** (index/total, the three axes, wall_ms, peak, status, reason verbatim),
@@ -49,7 +52,7 @@ predecessor's footprint.
 | `--optimize` | `greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none` | `auto` is the built-in default selector, **not** a writable value |
 | `--warmup` | integer | default **1**; `0` remains allowed when cold-start cost is deliberately included. A positive value on an accelerated device is raised to 2 |
 | `--rounds` | integer | default **3**; the fastest observed sample is the reported time, so scheduler jitter is less likely to hide the best run |
-| `--kernel-force` | `generic` / `dedicated` / `topology` / `original` / `backend` | a single value, default `generic`; `original` hands the contraction to `opt_einsum.contract` (it honours `--optimize`, translating `branch_1`/`branch_2`/`branch_all`/`none` to `branch-1`/`branch-2`/`branch-all`/`False`); comma lists and `auto` are rejected |
+| `--kernel-force` | `low` / `mixed` / `high` / `original` / `dedicated` / `generic` / `topology` / `backend` | a single value; when omitted with tune=false the default route is `mixed + optimize=dp` (first call per process warns once about precision loss and introduces the four kernels); `original` hands the contraction to `opt_einsum.contract` (it honours `--optimize`, translating `branch_1`/`branch_2`/`branch_all`/`none` to `branch-1`/`branch-2`/`branch-all`/`False`); comma lists and `auto` are rejected |
 | `--shape` | `[..],[..]->[..]` | omitted: sizes are inferred from the corpus roles of the equation |
 | `--explain` | `auto` / `true` / `false` | with `--shape` omitted, a hit reached through an equivalent spelling prints `shape source: corpus(equivalence) via <equation>` |
 
@@ -92,15 +95,15 @@ tune init : mode=all  equation=ab,bc,cd->ad  operands=3  dtype=complex128  devic
 tune init : shapes ok  total_elements=192  est_bytes=0MiB
 tune init : branch probe done  raw_ok=false  equiv_ok=false  branch=B3
 tune init : kernel admission done  unavailable=topology
-tune axes : kernel_force=original,dedicated,generic,topology,backend  as_equivalence=false,true  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none
+tune axes : kernel_force=low,mixed,high,original,dedicated,generic,topology,backend  as_equivalence=false,true  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none  precision_loss=low,mixed
 tune branch: branch=B3  raw_ok=false  equiv_ok=false  target_equation=-
-tune plan : planned=28  kept=28  trimmed=0  skipped-kernels=-
+tune plan : planned=49  kept=49  trimmed=0  skipped-kernels=-
 ```
 
 * `tune axes` — the three swept axes. `optimize` only ever holds the seven leaves
   `greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none`;
-  `kernel_force` only ever holds `original` / `dedicated` / `generic` / `topology` /
-  `backend`.
+  `kernel_force` only ever holds `low` / `mixed` / `high` / `original` / `dedicated` / `generic` /
+  `topology` / `backend`; `low` and `mixed` carry `精度损失=是`.
 * `tune branch` — whether the equation itself, or an equivalent spelling of it, is
   specialisable. That is what decides whether a `topology` group exists at all.
 * `tune plan` — how many groups were planned and how many survive kernel admission; a

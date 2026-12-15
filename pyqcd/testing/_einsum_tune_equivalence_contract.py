@@ -475,7 +475,7 @@ def test_tune_refuses_more_than_the_combination_cap():
     """把某一维加宽到超过 30 组：必须报用法错误（退出码 2），且不跑任何一组。"""
     cli = _require_tune()
     limit = int(getattr(cli, "TUNE_MAX_COMBOS", 0))
-    # 上限随清单组数一起变（B1/B2 = 29、B3 = 28）：它必须**严格大于**任何分支的
+    # 上限随清单组数一起变（B1/B2 = 50、B3 = 49）：它必须**严格大于**任何分支的
     # 完整组数，否则一份合法清单会被自己的上限拒掉。这里不复述具体数字，只钉这条
     # 不变量——具体组数由 `_einsum_tune_plan_contract` 负责。
     assert limit > max(cli.tune_plan_sizes_trimmed({}).values()), (

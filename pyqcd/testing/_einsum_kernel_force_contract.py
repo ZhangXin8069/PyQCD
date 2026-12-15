@@ -25,9 +25,9 @@
    （``requested == ('topology',)``）。
 7. **冲突早失败**：``out=`` / ``specialize=False`` 与具体标签组合必须抛
    ``ValueError``，且**一次内核都没试**（``_LAST_KERNEL`` 未被写过）。
-8. **缺省即 ``generic``**：不传 ``kernel_force=`` 时一次内核都不试、**不发任何告警**
-   （没有"尝试 → 告警 → 回落"这条自动分派链了），结果与 numpy 一致；真正下发过的
-   标签只在显式强制时出现，跑不成是 ``KernelUnavailableError`` 而不是静默回落。
+8. **缺省路由**：不传 ``kernel_force=`` 且 tune=false 时运行期默认 ``mixed + optimize=dp``
+   （§13.31；不再默认 generic）；结果按 mixed 单精度口径校验，且无"专用 kernel 没跑成"
+   告警；内部 ``_kernel_force.parse(None)`` 仍保留 generic 解析矩阵供兼容。
 
 不做任何计时/性能断言：本模块只关心"选了哪条路"，不关心它有多快。
 
@@ -566,13 +566,12 @@ def test_kernel_force_conflicts_fail_early():
 
 # ── 8. 缺省即 generic：一次内核都不试 ───────────────────────────────────────
 
-def test_kernel_force_default_is_generic_without_dispatch():
-    """不传 ``kernel_force=``：缺省即 ``generic``——不匹配、不试内核、不告警。
+def test_kernel_force_default_is_mixed_without_dispatch():
+    """不传 ``kernel_force=``：tune=false 缺省路由是 ``mixed + optimize=dp``。
 
-    旧行为（"未指定 → 自动分派 → 失败则告警一次并回落"）已随 ``auto`` 一并删除：
-    自动选路交给 ``--tune`` 的实测结论（配置表），运行时不再猜分派次序。所以缺省调用
-    的观测是"请求 generic、一次都没下发、零告警"，而**真正下发**只在显式强制时发生，
-    且跑不成时抛 ``KernelUnavailableError`` 而不是静默回落。
+    mixed 是有效强制语义的分段内核，但不是专用内核尝试（attempted 为空）；结果
+    按 mixed 单精度中间量口径检验（非 double 的 1e-12），且不得有"专用 kernel
+    没跑成"的告警。
     """
     _require_specialized_path()
     operands = _operands()
@@ -583,15 +582,13 @@ def test_kernel_force_default_is_generic_without_dispatch():
         record = _api.last_kernel()
 
         assert record is not None, record
-        # ``requested`` 报的是**解析后的路线**：generic 不产生专用尝试，故为 ()。
-        assert record["requested"] == (), ("缺省即 generic", record)
-        assert record["ran"] is None and record["attempted"] == (), record
-        assert record["reasons"] == {}, record
-        # 缺省路径是正常路径，不该有任何告警（尤其不该有"没跑成"）。
-        assert not caught, [str(w.message) for w in caught]
+        assert record["requested"] == (_kernel_force.MIXED_LABEL,), (
+            "缺省即 mixed", record)
+        assert record["ran"] == _kernel_force.MIXED_LABEL, record
+        assert record["attempted"] == () and record["reasons"] == {}, record
         assert not _skip_warnings(caught), [str(w.message) for w in caught]
         rel = _rel_max(result, expected)
-        assert rel <= 1e-12, rel
+        assert rel <= 1e-4, rel
 
         # 对照（"牙齿"）：显式强制 dedicated 时**真的下发**，跑不成就是硬错误。
         # 把该入口桩成 None，模拟"本机跑不了这个内核"。
@@ -628,7 +625,7 @@ TESTS = (
     test_kernel_force_bypasses_negative_cache,
     test_kernel_force_parameter_beats_environment,
     test_kernel_force_conflicts_fail_early,
-    test_kernel_force_default_is_generic_without_dispatch,
+    test_kernel_force_default_is_mixed_without_dispatch,
 )
 
 

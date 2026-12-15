@@ -3,12 +3,11 @@
 这条规则替换了两件事，所以必须有契约盯住——两件事都属于"报告看起来正常、结论却是
 错的"那一类：
 
-1. **清单是有序的，不再是笛卡尔积**：三个分支各有**固定组数**（``B1`` = 29、
-   ``B2`` = 29、``B3`` = 28）且**逐项顺序**固定（``original`` → ``dedicated`` →
-   ``generic`` → ``topology`` → ``backend``，每个内核内 ``greedy/branch_1/
-   branch_2/dp/branch_all/optimal/none``）。顺序即执行顺序，而执行顺序决定剪枝的
-   上界何时被压低——换一次
-   顺序，结论就换一套，而报告里看不出来。
+1. **清单是有序的，不再是笛卡尔积**：三个分支各有**固定组数**（``B1`` = 50、
+   ``B2`` = 50、``B3`` = 49）且**逐项顺序**固定（``low`` → ``mixed`` → ``high`` →
+   ``original`` → ``dedicated`` → ``generic`` → ``topology`` → ``backend``，每个内核内
+   ``greedy/branch_1/branch_2/dp/branch_all/optimal/none``）。顺序即执行顺序，而执行
+   顺序决定剪枝的上界何时被压低——换一次顺序，结论就换一套，而报告里看不出来。
 2. **``min_wall_ms`` 剪枝**：初值 = ``--tune-timeout``；任一组的单次 ``contract()``
    耗时超过当前上界即**终止该组**（原文 ``耗时大于min_wall_ms,此组被终止``）、继续下
    一组、**不写缓存**；某组测到更小耗时则立刻把上界降为该值。``best`` 就是记录的最小
@@ -62,15 +61,11 @@ SHAPES = [(6, 6), (6, 6), (6, 6)]
 
 #: 清单的**逐项顺序**（契约自己照抄一遍，不复用实现的常量：复用就验不出顺序）。
 #:
-#: 2026-11-21 用户裁定 ``original`` 排**第一位**（它是唯一能吃满 ``optimize`` 七档的
-#: 路线，先测它就能让 ``min_wall_ms`` 一开始被压到"这条方程到底能有多快"的量级），
-#: 之后才是 ``dedicated`` / ``generic``。
+#: 2026-12-15 用户裁定 ``low`` 第一、``mixed`` 第二、``high`` 第三、``original``
+#: 第四，之后是 ``dedicated`` / ``generic``。
 SPEC_PREFIX = tuple(
-    ("original", "false", optimize)
-    for optimize in ("greedy", "branch_1", "branch_2", "dp", "branch_all",
-                     "optimal", "none")) + tuple(
     (kernel, "false", optimize)
-    for kernel in ("dedicated", "generic")
+    for kernel in ("low", "mixed", "high", "original", "dedicated", "generic")
     for optimize in ("greedy", "branch_1", "branch_2", "dp", "branch_all",
                      "optimal", "none"))
 #: 尾部只剩 ``backend``（后端自带 einsum，永远可跑，作为兜底基准），测满 7 个 optimize。
@@ -83,9 +78,9 @@ SPEC_EXTRA = {
     _tune_axes.TUNE_BRANCH_EQUIVALENT: (("topology", "true", "none"),),
     _tune_axes.TUNE_BRANCH_NONE: (),
 }
-SPEC_SIZES = {_tune_axes.TUNE_BRANCH_RAW: 29,
-              _tune_axes.TUNE_BRANCH_EQUIVALENT: 29,
-              _tune_axes.TUNE_BRANCH_NONE: 28}
+SPEC_SIZES = {_tune_axes.TUNE_BRANCH_RAW: 50,
+              _tune_axes.TUNE_BRANCH_EQUIVALENT: 50,
+              _tune_axes.TUNE_BRANCH_NONE: 49}
 
 #: 剪枝时必须逐字出现的原文（用户口径）。
 TERMINATION_TEXT = "耗时大于min_wall_ms,此组被终止"
@@ -163,7 +158,8 @@ def _delayed_contract(delays: Sequence[float], counter: dict[str, int]):
 
 
 def _run(work: str, tag: str, *, delays: Sequence[float],
-         timeout: float = TIMEOUT) -> dict[str, Any]:
+         timeout: float = TIMEOUT, combos: Sequence[tuple[str, str, str]] | None = None,
+         **run_kwargs: Any) -> dict[str, Any]:
     """在临时子目录里跑一次小清单 ``run_tune``（注入耗时、注入小清单）。
 
     ``isolate=False`` 是**必须**的：本契约用 ``patch.object(pe, "contract", ...)`` 注入
@@ -176,9 +172,10 @@ def _run(work: str, tag: str, *, delays: Sequence[float],
     os.makedirs(directory, exist_ok=True)
     counter = {"index": 0, "calls_per_group": 2, "seen": []}
     stderr = io.StringIO()
+    selected = list(COMBOS) if combos is None else list(combos)
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(
-            cli, "tune_combos", lambda *args, **kwargs: list(COMBOS)))
+            cli, "tune_combos", lambda *args, **kwargs: selected))
         stack.enter_context(patch.object(
             pe, "contract", _delayed_contract(delays, counter)))
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -188,7 +185,8 @@ def _run(work: str, tag: str, *, delays: Sequence[float],
                             profile_kwargs={"profile": True,
                                             "profile_dir": os.path.join(directory,
                                                                         "cache")},
-                            timeout=timeout, isolate=False, language="zh-cn")
+                            timeout=timeout, isolate=False, language="zh-cn",
+                            **run_kwargs)
         # 报告文本也一起收：本契约要断言"逐组那一行 + 表尾"的原文，那是
         # ``print_tune`` 的产物（``run_tune`` 只返回字典、不打印）。
         cli.print_tune(tune, "zh-cn", verbose=False)
@@ -211,7 +209,7 @@ def _optimize_column(rows: Sequence[dict[str, Any]]) -> list[str]:
 
 # ── 1. 三支组数与逐项顺序 ────────────────────────────────────────────────────
 def test_tune_plan_sizes_and_order_per_branch():
-    """契约 1/5：``B1``/``B2`` = 29 组、``B3`` = 28 组，且顺序与清单逐项一致。
+    """契约 1/5：``B1``/``B2`` = 50 组、``B3`` = 49 组，且顺序与清单逐项一致。
 
     顺序是**执行顺序**（前缀 → 分支专属 → 尾部）：报告里的"哪一组先压低了上界"
     直接由它决定，所以逐项比对，而不是只比集合或组数。
@@ -226,12 +224,19 @@ def test_tune_plan_sizes_and_order_per_branch():
         assert cli._tune_axes.tune_plan_size(branch) == size, branch
     # 三个分支合起来覆盖了这两条 axis 取值（清单不许漏档）。
     sizes = [len(cli.tune_plan(branch)) for branch in cli.TUNE_BRANCHES]
-    assert sizes == [29, 29, 28], ("三个分支的组数", sizes)
-    # ``original`` 必须在**第一位**：它是唯一吃满 optimize 七档的路线，先跑它才能
-    # 让 min_wall_ms 一开始就被压到"这条方程能有多快"的量级（2026-11-21 用户裁定）。
+    assert sizes == [50, 50, 49], ("三个分支的组数", sizes)
+    # 块序（2026-12-15 用户裁定）：low 第一、mixed 第二、high 第三、original 第四，
+    # 每块 7 个 optimize 叶子。
     for branch in cli.TUNE_BRANCHES:
-        assert cli.tune_plan(branch)[0][0] == "original", (
-            f"{branch} 的第一组必须是 original，实际 {cli.tune_plan(branch)[0]}")
+        plan = cli.tune_plan(branch)
+        for index, kernel in enumerate(("low", "mixed", "high", "original",
+                                        "dedicated", "generic")):
+            block = plan[index * 7:(index + 1) * 7]
+            assert all(item[0] == kernel for item in block), (
+                f"{branch} 的 {index * 7 + 1}–{(index + 1) * 7} 组必须是 {kernel}，"
+                f"实际 {block}")
+        assert [plan[i * 7][0] for i in range(6)] == [
+            "low", "mixed", "high", "original", "dedicated", "generic"]
     # ``topology`` 只在能特化的分支出现，且 ``B2`` 那一组必须带 as_equivalence=true。
     assert ("topology", "false", "none") in cli.tune_plan(
         cli.TUNE_BRANCH_RAW), "B1 必须试 topology（原方程能特化）"
@@ -247,7 +252,7 @@ def test_tune_plan_sizes_and_order_per_branch():
     assert none["branch"] == "B3" and not none["raw_ok"] and not none["equiv_ok"], none
     # ``original`` 缺 ``opt_einsum`` 时必须在**准入**判掉，不能留到逐组跑。
     #
-    # 为什么这条要单独钉：``original`` 现在是**第一组**，而它是唯一依赖可选包的内核。
+    # 为什么这条要单独钉：``original`` 现在是**第四块**，且是唯一依赖可选包的内核。
     # 缺包时如果不准入，用户最先看到的会是七行
     # ``状态=error  原因=KernelUnavailableError: …``（2026-11-21 干净 venv 实测），
     # 看起来像七个独立失败；准入判掉之后是**一行** ``skip  kernel_force=original
@@ -360,10 +365,33 @@ def test_tune_prunes_slower_combinations_without_writing_them():
     assert "tune best :" in stderr, stderr[-800:]
 
 
+def test_lossy_kernels_marked_and_excluded_from_min_wall():
+    """``low`` / ``mixed`` 标注精度损失，且不更新 ``min_wall_ms`` 剪枝上界。"""
+    cli = _require_plan()
+    combos = (("low", "false", "greedy"),
+              ("mixed", "false", "greedy"),
+              ("high", "false", "greedy"))
+    # 有损档最快（2/3 ms），精确档 high 最慢（20 ms）：上界必须由 high 的 20 ms 设定。
+    delays = (0.002, 0.003, 0.020)
+    with _isolated() as work:
+        tune = _run(work, "lossy", delays=delays, combos=combos, atol=1e-4)
+    rows = {row["kernel_force"]: row for row in tune["rows"]}
+    assert rows["low"]["precision_loss"] is True, rows["low"]
+    assert rows["mixed"]["precision_loss"] is True, rows["mixed"]
+    assert rows["high"]["precision_loss"] is False, rows["high"]
+    assert tune["min_wall_config"] == ["high", "false", "greedy"], tune
+    assert float(tune["min_wall_ms"]) >= 19.0, tune["min_wall_ms"]
+    stderr = tune["_stderr"]
+    assert "精度损失=是" in stderr and "精度损失=否" in stderr, stderr[-800:]
+    # 表尾汇总表也有这一列。
+    assert "精度损失" in stderr, stderr[-800:]
+
+
 TESTS = (
     test_tune_plan_sizes_and_order_per_branch,
     test_tune_min_wall_starts_at_timeout_and_shrinks,
     test_tune_prunes_slower_combinations_without_writing_them,
+    test_lossy_kernels_marked_and_excluded_from_min_wall,
 )
 
 

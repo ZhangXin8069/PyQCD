@@ -18,6 +18,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <type_traits>
 #include <vector>
 
 #include "einsum_cuda.h"
@@ -47,6 +48,11 @@ static_assert(sizeof(cuDoubleComplex) == 2 * sizeof(double),
  */
 
 namespace {
+
+/* `mixed` 内核（Python `pyqcd/einsum/_mixed.py`）在 CUDA 上的落地方式：源张量是
+ * 双精度、步表与 GEMM 全是单精度。这个枚举只描述"源那一侧比计算类型宽一档"，
+ * 与 KUPL `convert_gather.h` 的 `ConvertSource` 逐值同义。 */
+enum class ConvertSource { kNone = -1, kFloat64 = 0, kComplex128 = 1 };
 
 constexpr int kMaxRank = QCD_CUDA_DEDICATED_MAX_RANK;
 constexpr int kMaxSlots = QCD_CUDA_DEDICATED_MAX_SLOTS;
@@ -302,8 +308,24 @@ struct PackScratchLayout {
     std::size_t a_offset = 0;
     std::size_t b_offset = 0;
     std::size_t c_offset = 0;
+    std::size_t t_offset = 0;
     std::size_t total_bytes = 0;
 };
+
+/* 细长归约（K 大、输出小）的复数 GEMM 走 TT 转置输出再转回：实测 DCU 上
+ * b=3,m=1600,n=100,k=10000 由 9.35 ms 降到 6.16 ms，b=1 由 3.27 降到 2.10 ms。
+ * 只在复数类型执行（实数档未验证，保持原路径）；scratch 只为这些小输出分配。 */
+bool transposed_gemm_candidate(const Step& step) {
+    if (step.batch <= 0 || step.m <= 1 || step.n <= 1 || step.k < 1024) {
+        return false;
+    }
+    std::int64_t elements = 0;
+    if (!checked_mul(step.batch, step.m, &elements) ||
+        !checked_mul(elements, step.n, &elements)) {
+        return false;
+    }
+    return elements <= 2000000;
+}
 
 int pack_scratch_layout(const Step& step, std::size_t element, PackScratchLayout* layout) {
     if (layout == nullptr) {
@@ -351,6 +373,22 @@ int pack_scratch_layout(const Step& step, std::size_t element, PackScratchLayout
             return QCD_STATUS_INVALID;
         }
         layout->c_offset = used;
+        if (bytes > std::numeric_limits<std::size_t>::max() - used) {
+            return QCD_STATUS_INVALID;
+        }
+        used += bytes;
+    }
+    if (!checked_align_up(used, kArenaAlignment, &used)) {
+        return QCD_STATUS_INVALID;
+    }
+    if (transposed_gemm_candidate(step)) {
+        std::int64_t elements = 0;
+        if (!checked_mul(step.batch, step.m, &elements) ||
+            !checked_mul(elements, step.n, &elements) ||
+            !checked_bytes(elements, element, &bytes)) {
+            return QCD_STATUS_INVALID;
+        }
+        layout->t_offset = used;
         if (bytes > std::numeric_limits<std::size_t>::max() - used) {
             return QCD_STATUS_INVALID;
         }
@@ -484,8 +522,14 @@ const Shape& slot_shape(const Table& table, int slot) {
     return table.slots[static_cast<std::size_t>(slot - table.num_operands)];
 }
 
-/* 解析 + 全量校验：任何不合规都返回非 0，绝不半途执行。 */
-int parse_table(const void* data, long long length, int dtype_id, Table* table) {
+/* 解析 + 全量校验：任何不合规都返回非 0，绝不半途执行。
+ *
+ * `force_pack` 是 `mixed` 的转换模式：**外部**操作数（a_slot/b_slot < num_operands）
+ * 一律 pack。理由不是布局（恒等轴序本来可以直连 GEMM），而是这一刻必须产出一份
+ * 单精度的已搬好布局的副本——pack 本来就要写一遍目标缓冲，把 dtype 转换折进去
+ * 等于免掉 Python 侧那一次整块 cast 的读+写。中间槽已经是计算精度，不再 pack。 */
+int parse_table(const void* data, long long length, int dtype_id, bool force_pack,
+                Table* table) {
     if (data == nullptr || table == nullptr || length <= 0 ||
         static_cast<std::uint64_t>(length) > kMaxTableBytes) {
         return QCD_STATUS_INVALID;
@@ -661,6 +705,16 @@ int parse_table(const void* data, long long length, int dtype_id, Table* table) 
             step.b_extent[axis] = right.extents[b_axes[axis]];
             step.b_source_steps[axis] = right_strides[b_axes[axis]];
             if (b_axes[axis] != axis) {
+                step.pack_b = true;
+            }
+        }
+        /* 转换模式下外部操作数必须过 pack（见 parse_table 的 force_pack 注释）；
+         * 中间槽已按计算精度产出，恒等轴序照旧直连。 */
+        if (force_pack) {
+            if (a_slot < table->num_operands) {
+                step.pack_a = true;
+            }
+            if (b_slot < table->num_operands) {
                 step.pack_b = true;
             }
         }
@@ -1009,6 +1063,39 @@ __global__ void reduce_n1_kernel(const T* a, const T* b, T* c, std::int64_t tota
     }
 }
 
+/* N == 1 的并行归约版：一个 block 负责一个输出（`elements` 个输出 → `elements` 个
+ * block），block 内 256 线程把 k 维分段累加再共享内存树归约。旧版每输出只给 1 个
+ * 线程串行扫 k：step 7（48 输出 × k=10000）实测 1.66 ms，纯粹是单线程延迟受限。 */
+template <typename T>
+__global__ void reduce_n1_block_kernel(const T* a, const T* b, T* c,
+                                       std::int64_t m, std::int64_t k) {
+    using Accum = typename AccumTraits<T>::accum;
+    constexpr int kBlockThreads = 256;
+    __shared__ Accum partial[kBlockThreads];
+    const std::int64_t index = static_cast<std::int64_t>(blockIdx.x);
+    const std::int64_t group = index / m;
+    const std::int64_t row = index - group * m;
+    const T* left = a + (group * m + row) * k;
+    const T* right = b + group * k;
+    Accum total = zero_accum(Accum{});
+    for (std::int64_t inner = threadIdx.x; inner < k; inner += kBlockThreads) {
+        total = accum_add(total,
+                          accum_mul(to_accum(left[inner]), to_accum(right[inner])));
+    }
+    partial[threadIdx.x] = total;
+    __syncthreads();
+    for (int stride = kBlockThreads / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride) {
+            partial[threadIdx.x] =
+                accum_add(partial[threadIdx.x], partial[threadIdx.x + stride]);
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        from_accum(partial[0], c + index);
+    }
+}
+
 /* M == 1：C[b][n] = Σ_k A[b][k] · B[b][k][n]，同样双精度累加。 */
 template <typename T>
 __global__ void reduce_m1_kernel(const T* a, const T* b, T* c, std::int64_t total,
@@ -1336,6 +1423,32 @@ struct GemmDispatch<cuFloatComplex> {
         }
         return map_cublas(status);
     }
+    /* TT：row-major A[M,K]·B[K,N] 的转置输出（写入 temp，布局 [B,N,M]）。
+     * 对细长归约（K 大、输出小）实测 rocBLAS 的 TT 内核比 N,N 快 ~1.5×
+     * （9.35→6.16 ms），调用方随后用 transpose_cm_kernel 转回 [B,M,N]。 */
+    static int run_transposed(cublasHandle_t handle, std::int64_t batch, std::int64_t m,
+                              std::int64_t n, std::int64_t k, const cuFloatComplex* a,
+                              const cuFloatComplex* b, cuFloatComplex* temp) {
+        const cuFloatComplex alpha = make_cuFloatComplex(1.0F, 0.0F);
+        const cuFloatComplex beta = make_cuFloatComplex(0.0F, 0.0F);
+        cublasStatus_t status = CUBLAS_STATUS_INVALID_VALUE;
+        if (batch == 1) {
+            status = cublasCgemm(
+                handle, CUBLAS_OP_T, CUBLAS_OP_T, static_cast<int>(m),
+                static_cast<int>(n), static_cast<int>(k), &alpha, a,
+                static_cast<int>(k), b, static_cast<int>(n), &beta, temp,
+                static_cast<int>(m));
+        } else if (batch > 1) {
+            status = cublasCgemmStridedBatched(
+                handle, CUBLAS_OP_T, CUBLAS_OP_T, static_cast<int>(m),
+                static_cast<int>(n), static_cast<int>(k), &alpha, a,
+                static_cast<int>(k), static_cast<long long>(m) * k, b,
+                static_cast<int>(n), static_cast<long long>(k) * n, &beta, temp,
+                static_cast<int>(m), static_cast<long long>(m) * n,
+                static_cast<int>(batch));
+        }
+        return map_cublas(status);
+    }
 };
 
 template <>
@@ -1365,9 +1478,77 @@ struct GemmDispatch<cuDoubleComplex> {
         }
         return map_cublas(status);
     }
+    /* TT：row-major A[M,K]·B[K,N] 的转置输出（写入 temp，布局 [B,N,M]）。
+     * 对细长归约（K 大、输出小）实测 rocBLAS 的 TT 内核比 N,N 快 ~1.5×
+     * （9.35→6.16 ms），调用方随后用 transpose_cm_kernel 转回 [B,M,N]。 */
+    static int run_transposed(cublasHandle_t handle, std::int64_t batch, std::int64_t m,
+                              std::int64_t n, std::int64_t k, const cuDoubleComplex* a,
+                              const cuDoubleComplex* b, cuDoubleComplex* temp) {
+        const cuDoubleComplex alpha = make_cuDoubleComplex(1.0, 0.0);
+        const cuDoubleComplex beta = make_cuDoubleComplex(0.0, 0.0);
+        cublasStatus_t status = CUBLAS_STATUS_INVALID_VALUE;
+        if (batch == 1) {
+            status = cublasZgemm(
+                handle, CUBLAS_OP_T, CUBLAS_OP_T, static_cast<int>(m),
+                static_cast<int>(n), static_cast<int>(k), &alpha, a,
+                static_cast<int>(k), b, static_cast<int>(n), &beta, temp,
+                static_cast<int>(m));
+        } else if (batch > 1) {
+            status = cublasZgemmStridedBatched(
+                handle, CUBLAS_OP_T, CUBLAS_OP_T, static_cast<int>(m),
+                static_cast<int>(n), static_cast<int>(k), &alpha, a,
+                static_cast<int>(k), static_cast<long long>(m) * k, b,
+                static_cast<int>(n), static_cast<long long>(k) * n, &beta, temp,
+                static_cast<int>(m), static_cast<long long>(m) * n,
+                static_cast<int>(batch));
+        }
+        return map_cublas(status);
+    }
 };
 
 /* ------------------------------------------------------------------ 步执行 */
+
+template <typename T>
+__global__ void transpose_cm_kernel(const T* src, T* dst, std::int64_t batch,
+                                    std::int64_t m, std::int64_t n) {
+    const std::int64_t total = batch * m * n;
+    const std::int64_t step = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t index = static_cast<std::int64_t>(blockIdx.x) * blockDim.x +
+                             threadIdx.x;
+         index < total; index += step) {
+        const std::int64_t plane = m * n;
+        const std::int64_t b = index / plane;
+        const std::int64_t rem = index - b * plane;
+        const std::int64_t mi = rem / n;
+        const std::int64_t ni = rem - mi * n;
+        dst[index] = src[(b * n + ni) * m + mi];
+    }
+}
+
+template <typename T>
+int run_complex_transposed_gemm(cublasHandle_t handle, const Step& step,
+                                const T* left, const T* right, T* temp, T* result) {
+    int status = GemmDispatch<T>::run_transposed(
+        handle, step.batch, step.m, step.n, step.k, left, right, temp);
+    if (status != QCD_STATUS_OK) {
+        return status;
+    }
+    std::int64_t elements = 0;
+    if (!checked_mul(step.batch, step.m, &elements) ||
+        !checked_mul(elements, step.n, &elements)) {
+        return QCD_STATUS_INVALID;
+    }
+    if (elements == 0) {
+        return QCD_STATUS_OK;
+    }
+    std::int64_t blocks = (elements + 255) / 256;
+    if (blocks > 65535) {
+        blocks = 65535;
+    }
+    transpose_cm_kernel<T><<<static_cast<unsigned int>(blocks), 256>>>(
+        temp, result, step.batch, step.m, step.n);
+    return map_launch(cudaGetLastError());
+}
 
 /* 一步的数值执行：先走缩放/归约短路径，其余交给 cuBLAS。
  *
@@ -1377,7 +1558,7 @@ struct GemmDispatch<cuDoubleComplex> {
  * m==1 / n==1 是广播归约（**双精度累加**，见 AccumTraits），其余才进 GEMM。 */
 template <typename T>
 int run_step_math(cublasHandle_t handle, const Step& step, const T* left, const T* right,
-                  T* result) {
+                  T* result, void* transposed_tmp = nullptr) {
     if (step.batch == 0) {
         return QCD_STATUS_OK;
     }
@@ -1412,6 +1593,11 @@ int run_step_math(cublasHandle_t handle, const Step& step, const T* left, const 
                          "(double accumulate)\n",
                          static_cast<long long>(elements),
                          static_cast<long long>(step.k));
+        }
+        if (elements <= 65535 && step.k >= 128) {
+            reduce_n1_block_kernel<T><<<static_cast<unsigned int>(elements), 256>>>(
+                left, right, result, step.m, step.k);
+            return map_launch(cudaGetLastError());
         }
         reduce_n1_kernel<T><<<reduce_blocks(elements), kReduceThreads>>>(
             left, right, result, elements, step.m, step.k);
@@ -1459,8 +1645,309 @@ int run_step_math(cublasHandle_t handle, const Step& step, const T* left, const 
             static_cast<int>(step.k));
         return map_launch(cudaGetLastError());
     }
+    if (transposed_tmp != nullptr) {
+        if constexpr (std::is_same<T, cuFloatComplex>::value ||
+                      std::is_same<T, cuDoubleComplex>::value) {
+            return run_complex_transposed_gemm<T>(
+                handle, step, left, right, static_cast<T*>(transposed_tmp), result);
+        }
+    }
     return GemmDispatch<T>::run(handle, step.batch, step.m, step.n, step.k, left, right,
                                 result);
+}
+
+/* ------------------------------------------ 转换 pack（mixed 的 GPU 免 cast 路径）
+
+`qcd_cuda_permute` 是**等宽**搬运：目标缓冲与源张量同一个 dtype。`mixed` 要的是
+"读 complex128、写 complex64"，所以这里单独给一个逐元素转换的 gather。它只在
+`ConvertSource != kNone` 时被 `run_typed` 调用，且只作用于外部操作数——中间槽本来就是
+计算精度，走原 provider 不变。
+
+几何与 `pack_kernel` 完全一致（同一个 `source_offset` 里程计、同一个 `qcd_cuda_copy_spec`），
+唯一差别是目的元素存储类型。两个符号（`source_offset` / `grid_size`）定义在本文件
+后段的 provider 区，故先声明。 */
+__device__ __forceinline__ int64_t source_offset(
+    int64_t linear, const int64_t* shape, const int64_t* stride, int32_t rank);
+unsigned int grid_size(int64_t elements);
+
+/* 逐元素窄化：`float64 -> float32` 与 `complex128 -> complex64`（实虚部各自窄化）。
+ * 用萃取结构而不是重载函数：返回类型不参与重载解析，靠函数名分派容易选错。 */
+template <typename Dst, typename Src>
+struct ConvertValue {
+    __device__ static Dst apply(Src value) { return static_cast<Dst>(value); }
+};
+
+template <>
+struct ConvertValue<cuFloatComplex, cuDoubleComplex> {
+    __device__ static cuFloatComplex apply(cuDoubleComplex value) {
+        return make_cuFloatComplex(static_cast<float>(cuCreal(value)),
+                                   static_cast<float>(cuCimag(value)));
+    }
+};
+
+/* 快路径的最大秩：局部 odometer 数组定长（更高秩回落逐元素 ``source_offset`` 版本）。 */
+constexpr int32_t kFastPackMaxRank = 16;
+
+/* pack 专用网格上限：每个线程处理多段连续步（grid-stride），把"每线程一次"的
+ * 初始坐标分解摊薄到整段；4096 块 × 256 线程 = 1.05e6 线程对内存受限 kernel 足够。 */
+constexpr int64_t kPackGridBlocks = 4096;
+
+unsigned int pack_grid_size(int64_t elements) {
+    const int64_t blocks = (elements + 256 - 1) / 256;
+    const int64_t clamped = blocks > kPackGridBlocks ? kPackGridBlocks : blocks;
+    return static_cast<unsigned int>(clamped < 1 ? 1 : clamped);
+}
+
+/* 快路径 pack / 转换 gather：混合基数里程计按线程步长 ``step`` 预分解一次，
+ * 之后逐次只做"加 + 进位"（无除法），目标写保持合并访问。
+ * 旧实现每元素做 ``rank`` 次 64 位除法（DCU 上 4.8e7 元素的 unpack 实测 2.78 ms，
+ * 约 17 ns/元素）。 */
+template <typename Dst, typename Src, bool Convert>
+__device__ __forceinline__ Dst pack_load(const Src* src, int64_t offset) {
+    if constexpr (Convert) {
+        return ConvertValue<Dst, Src>::apply(src[offset]);
+    } else {
+        return src[offset];
+    }
+}
+
+template <typename Dst, typename Src, bool Convert>
+__global__ void pack_fast_kernel(const Src* src, Dst* dst, qcd_cuda_copy_spec spec) {
+    const int64_t total = spec.elements;
+    const int64_t step = static_cast<int64_t>(gridDim.x) * blockDim.x;
+    int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (index >= total) {
+        return;
+    }
+    const int32_t rank = spec.rank;
+    int64_t coordinate[kFastPackMaxRank];
+    int64_t offset = 0;
+    int64_t remaining = index;
+    for (int32_t axis = rank - 1; axis >= 0; --axis) {
+        const int64_t extent = spec.shape[axis];
+        const int64_t c = remaining % extent;
+        remaining /= extent;
+        coordinate[axis] = c;
+        offset += c * spec.src_stride[axis];
+    }
+    int64_t step_digit[kFastPackMaxRank];
+    const bool advance = step < total;
+    if (advance) {
+        int64_t r = step;
+        for (int32_t axis = rank - 1; axis >= 0; --axis) {
+            const int64_t extent = spec.shape[axis];
+            step_digit[axis] = r % extent;
+            r /= extent;
+        }
+    }
+    for (;;) {
+        dst[index] = pack_load<Dst, Src, Convert>(src, offset);
+        if (!advance || index + step >= total) {
+            break;
+        }
+        index += step;
+        int64_t carry = 0;
+        for (int32_t axis = rank - 1; axis >= 0; --axis) {
+            const int64_t extent = spec.shape[axis];
+            int64_t value = coordinate[axis] + step_digit[axis] + carry;
+            if (value >= extent) {
+                value -= extent;
+                carry = 1;
+            } else {
+                carry = 0;
+            }
+            offset += (value - coordinate[axis]) * spec.src_stride[axis];
+            coordinate[axis] = value;
+        }
+    }
+}
+
+/* —— 连续块（run）拷贝快路径 ——
+ * 若尾部若干轴在源里的步长正好等于目标规范步长（源里这些轴本来就是连续的），
+ * 把它们合成一段长度 run 的连续块；外层坐标只剩非连续轴。每个外层块一次
+ * 混合基数分解（每轴一次除法），块内是纯连续拷贝（可合并访存）。这覆盖
+ * "大张量末轴连续、外层轴置换"的 pack/unpack（step5/9 的 unpack run=10000、
+ * step6 的 pack_a run=100 等），比逐元素 odometer 的通用 gather 高效得多。 */
+struct RunLayout {
+    int outer_rank = 0;
+    std::int64_t run = 0;
+    std::int64_t outer_count = 0;
+};
+
+bool detect_run_layout(const qcd_cuda_copy_spec& spec, RunLayout* layout) {
+    if (spec.rank <= 0 || spec.elements <= 0 || layout == nullptr) {
+        return false;
+    }
+    std::int64_t dst_stride = 1;
+    std::int64_t run = 1;
+    int run_axes = 0;
+    for (int axis = spec.rank - 1; axis >= 0; --axis) {
+        const std::int64_t extent = spec.shape[axis];
+        if (extent == 1) {
+            ++run_axes;
+            continue;
+        }
+        if (spec.src_stride[axis] != dst_stride) {
+            break;
+        }
+        run *= extent;
+        dst_stride *= extent;
+        ++run_axes;
+    }
+    if (run_axes == 0 || run < 2) {
+        return false;
+    }
+    const int outer_rank = spec.rank - run_axes;
+    std::int64_t outer_count = 1;
+    for (int axis = 0; axis < outer_rank; ++axis) {
+        if (!checked_mul(outer_count, spec.shape[axis], &outer_count)) {
+            return false;
+        }
+    }
+    if (outer_count <= 0 || outer_count * run != spec.elements) {
+        return false;
+    }
+    if (outer_rank > 0 && outer_count > 0x7fffffffLL) {
+        return false;
+    }
+    layout->outer_rank = outer_rank;
+    layout->run = run;
+    layout->outer_count = outer_count;
+    return true;
+}
+
+__device__ __forceinline__ int64_t run_outer_offset(
+    int64_t outer, const qcd_cuda_copy_spec& spec, int outer_rank) {
+    int64_t remaining = outer;
+    int64_t base = 0;
+    for (int axis = outer_rank - 1; axis >= 0; --axis) {
+        const int64_t extent = spec.shape[axis];
+        const int64_t coordinate = remaining % extent;
+        remaining /= extent;
+        base += coordinate * spec.src_stride[axis];
+    }
+    return base;
+}
+
+template <typename Dst, typename Src, bool Convert>
+__global__ void pack_run_flat_kernel(const Src* src, Dst* dst, int64_t run) {
+    const int64_t step = static_cast<int64_t>(gridDim.x) * blockDim.x;
+    for (int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         index < run; index += step) {
+        dst[index] = pack_load<Dst, Src, Convert>(src, index);
+    }
+}
+
+template <typename Dst, typename Src, bool Convert>
+__global__ void pack_run_block_kernel(const Src* src, Dst* dst,
+                                      qcd_cuda_copy_spec spec,
+                                      int outer_rank, int64_t run) {
+    const int64_t outer = static_cast<int64_t>(blockIdx.x);
+    const Src* source = src + run_outer_offset(outer, spec, outer_rank);
+    Dst* target = dst + outer * run;
+    for (int64_t index = threadIdx.x; index < run; index += blockDim.x) {
+        target[index] = pack_load<Dst, Src, Convert>(source, index);
+    }
+}
+
+template <typename Dst, typename Src, bool Convert>
+__global__ void pack_run_warp_kernel(const Src* src, Dst* dst,
+                                     qcd_cuda_copy_spec spec,
+                                     int outer_rank, int64_t run,
+                                     int64_t outer_count) {
+    __shared__ int64_t warp_base[8];
+    const int lane = static_cast<int>(threadIdx.x & 31);
+    const int warp_in_block = static_cast<int>(threadIdx.x >> 5);
+    const int warps_per_block = static_cast<int>(blockDim.x >> 5);
+    const int64_t outer = static_cast<int64_t>(blockIdx.x) * warps_per_block
+                          + warp_in_block;
+    if (lane == 0 && outer < outer_count) {
+        warp_base[warp_in_block] = run_outer_offset(outer, spec, outer_rank);
+    }
+    __syncthreads();
+    if (outer >= outer_count) {
+        return;
+    }
+    const Src* source = src + warp_base[warp_in_block];
+    Dst* target = dst + outer * run;
+    for (int64_t index = lane; index < run; index += 32) {
+        target[index] = pack_load<Dst, Src, Convert>(source, index);
+    }
+}
+
+template <typename Dst, typename Src, bool Convert>
+int launch_pack_with_layout(const void* src, void* dst, qcd_cuda_copy_spec spec,
+                            const RunLayout& layout, cudaStream_t stream) {
+    const Src* source = static_cast<const Src*>(src);
+    Dst* target = static_cast<Dst*>(dst);
+    if (layout.outer_count == 1) {
+        pack_run_flat_kernel<Dst, Src, Convert><<<pack_grid_size(layout.run), 256, 0,
+                                                   stream>>>(source, target, layout.run);
+    } else if (layout.run >= 1024) {
+        pack_run_block_kernel<Dst, Src, Convert><<<
+            static_cast<unsigned int>(layout.outer_count), 256, 0, stream>>>(
+            source, target, spec, layout.outer_rank, layout.run);
+    } else {
+        const int64_t blocks = (layout.outer_count + 7) / 8;
+        pack_run_warp_kernel<Dst, Src, Convert><<<static_cast<unsigned int>(blocks), 256, 0,
+                                                   stream>>>(
+            source, target, spec, layout.outer_rank, layout.run, layout.outer_count);
+    }
+    return map_launch(cudaGetLastError());
+}
+
+template <typename Dst, typename Src>
+__global__ void convert_pack_kernel(const Src* src, Dst* dst, qcd_cuda_copy_spec spec) {
+    const int64_t step = static_cast<int64_t>(gridDim.x) * blockDim.x;
+    for (int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         index < spec.elements; index += step) {
+        const int64_t offset = source_offset(index, spec.shape, spec.src_stride, spec.rank);
+        dst[index] = ConvertValue<Dst, Src>::apply(src[offset]);
+    }
+}
+
+template <typename Dst, typename Src>
+int launch_convert_pack(const void* src, void* dst, qcd_cuda_copy_spec spec,
+                        cudaStream_t stream) {
+    if (spec.elements == 0) {
+        return QCD_STATUS_OK;
+    }
+    if (src == nullptr || dst == nullptr) {
+        return QCD_STATUS_INVALID;
+    }
+    RunLayout layout;
+    if (detect_run_layout(spec, &layout)) {
+        return launch_pack_with_layout<Dst, Src, true>(src, dst, spec, layout, stream);
+    }
+    if (spec.rank <= kFastPackMaxRank) {
+        pack_fast_kernel<Dst, Src, true><<<pack_grid_size(spec.elements), 256, 0, stream>>>(
+            static_cast<const Src*>(src), static_cast<Dst*>(dst), spec);
+    } else {
+        convert_pack_kernel<Dst, Src><<<grid_size(spec.elements), 256, 0, stream>>>(
+            static_cast<const Src*>(src), static_cast<Dst*>(dst), spec);
+    }
+    return map_launch(cudaGetLastError());
+}
+
+/* 只有两对合法：``float32 <- float64`` 与 ``complex64 <- complex128``。用 ``if
+ * constexpr`` 把另一对**在编译期**排除 —— 否则 ``launch_convert_pack<T>`` 的
+ * dispatch 分支会为每个 T 实例化全部组合，``static_cast<float>(double2)`` 直接编不过。 */
+template <typename T>
+int convert_pack_for(const void* src, void* dst, qcd_cuda_copy_spec spec,
+                     ConvertSource source, cudaStream_t stream) {
+    if constexpr (std::is_same<T, float>::value) {
+        if (source != ConvertSource::kFloat64) {
+            return QCD_STATUS_INVALID;
+        }
+        return launch_convert_pack<float, double>(src, dst, spec, stream);
+    } else if constexpr (std::is_same<T, cuFloatComplex>::value) {
+        if (source != ConvertSource::kComplex128) {
+            return QCD_STATUS_INVALID;
+        }
+        return launch_convert_pack<cuFloatComplex, cuDoubleComplex>(src, dst, spec, stream);
+    } else {
+        return QCD_STATUS_INVALID;
+    }
 }
 
 /* ------------------------------------------------------------------ 执行 */
@@ -1505,9 +1992,14 @@ bool ranges_overlap(std::size_t left_offset, std::size_t left_bytes,
     return left_offset - right_offset < right_bytes;
 }
 
+/* 转换只作用于**外部**操作数：中间槽由 GEMM 直接产出计算精度，再转一次是空转。 */
+bool needs_convert(ConvertSource convert, int slot, int num_operands) {
+    return convert != ConvertSource::kNone && slot >= 0 && slot < num_operands;
+}
+
 template <typename T>
 int run_typed(const Table& table, void* const* operands, void* out, cublasHandle_t handle,
-              const ArenaPlan& plan) {
+              ConvertSource convert, const ArenaPlan& plan) {
     const std::size_t element = sizeof(T);
     const bool trace = trace_enabled();
     const int total_slots = table.num_operands + table.num_slots;
@@ -1615,6 +2107,12 @@ int run_typed(const Table& table, void* const* operands, void* out, cublasHandle
             step.pack_b ? arena.at(pack_scratch_offset + scratch.b_offset) : nullptr;
         void* const pack_c =
             step.pack_c ? arena.at(pack_scratch_offset + scratch.c_offset) : nullptr;
+        void* const transposed_tmp =
+            (transposed_gemm_candidate(step) &&
+             (std::is_same<T, cuFloatComplex>::value ||
+              std::is_same<T, cuDoubleComplex>::value))
+                ? arena.at(pack_scratch_offset + scratch.t_offset)
+                : nullptr;
         /* pack/unpack 的 dtype id 与步表同值：qcd_cuda_permute 对 QCD_DTYPE_* 四种
          * 精度都实例化了搬运 kernel（含复数按交错实虚对逐元素拷贝）。 */
         const int native_dtype = table.dtype_id;
@@ -1628,7 +2126,11 @@ int run_typed(const Table& table, void* const* operands, void* out, cublasHandle
                                 &spec)) {
                 return QCD_STATUS_INVALID;
             }
-            status = qcd_cuda_permute(native_dtype, left, pack_a, spec, nullptr);
+            if (needs_convert(convert, step.a_slot, table.num_operands)) {
+                status = convert_pack_for<T>(left, pack_a, spec, convert, nullptr);
+            } else {
+                status = qcd_cuda_permute(native_dtype, left, pack_a, spec, nullptr);
+            }
             if (status != QCD_STATUS_OK) {
                 return status;
             }
@@ -1644,7 +2146,11 @@ int run_typed(const Table& table, void* const* operands, void* out, cublasHandle
                                 &spec)) {
                 return QCD_STATUS_INVALID;
             }
-            status = qcd_cuda_permute(native_dtype, right, pack_b, spec, nullptr);
+            if (needs_convert(convert, step.b_slot, table.num_operands)) {
+                status = convert_pack_for<T>(right, pack_b, spec, convert, nullptr);
+            } else {
+                status = qcd_cuda_permute(native_dtype, right, pack_b, spec, nullptr);
+            }
             if (status != QCD_STATUS_OK) {
                 return status;
             }
@@ -1669,7 +2175,8 @@ int run_typed(const Table& table, void* const* operands, void* out, cublasHandle
                     return status;
                 }
             } else {
-                status = run_step_math<T>(handle, step, packed_left, packed_right, result);
+                status = run_step_math<T>(handle, step, packed_left, packed_right, result,
+                                          transposed_tmp);
                 if (status != QCD_STATUS_OK) {
                     return status;
                 }
@@ -1750,7 +2257,19 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
     const bool trace = trace_enabled();
     const TraceClock::time_point parse_begin =
         trace ? TraceClock::now() : TraceClock::time_point{};
-    const int parsed = parse_table(steps, steps_len, dtype_id, &table);
+    /* ``mixed``：源 dtype 比计算 dtype 宽一档。表按**计算** dtype 解析（计划按单精度
+     * 记账，字节数、arena、GEMM 形状都用它），执行期在 pack 时逐元素窄化。 */
+    int compute_dtype = dtype_id;
+    ConvertSource convert = ConvertSource::kNone;
+    if (dtype_id == QCD_DTYPE_COMPLEX128_TO_COMPLEX64) {
+        compute_dtype = QCD_DTYPE_COMPLEX64;
+        convert = ConvertSource::kComplex128;
+    } else if (dtype_id == QCD_DTYPE_FLOAT64_TO_FLOAT32) {
+        compute_dtype = QCD_DTYPE_FLOAT32;
+        convert = ConvertSource::kFloat64;
+    }
+    const bool force_pack = convert != ConvertSource::kNone;
+    const int parsed = parse_table(steps, steps_len, compute_dtype, force_pack, &table);
     if (parsed != QCD_STATUS_OK) {
         return parsed;
     }
@@ -1764,7 +2283,7 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
     ArenaPlan arena_plan;
     bool arena_planned = false;
     if (trace) {
-        const std::size_t element = dtype_element_size(dtype_id);
+        const std::size_t element = dtype_element_size(compute_dtype);
         if (element == 0) {
             return QCD_CUDA_DEDICATED_UNSUPPORTED;
         }
@@ -1776,7 +2295,7 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
         std::fprintf(stderr,
                      "[cuda-dedicated] planned workspace dtype=%d slots=%d "
                      "slot_arena=%zu pack_scratch=%zu arena=%zu\n",
-                     dtype_id, table.num_slots, arena_plan.slot_arena_bytes,
+                     compute_dtype, table.num_slots, arena_plan.slot_arena_bytes,
                      arena_plan.pack_scratch_bytes, arena_plan.total_bytes);
     }
     if (exceeds_complex128_gemm_budget(table)) {
@@ -1784,11 +2303,11 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
     }
     /* dtype 白名单与运行期 cuBLAS 能力必须一致：缺符号即判 UNSUPPORTED（fail open），
      * 由上层回落通用路径，绝不在 GEMM 调用点失败、也绝不降精度。 */
-    if (!gemm_available(dtype_id)) {
+    if (!gemm_available(compute_dtype)) {
         return QCD_CUDA_DEDICATED_UNSUPPORTED;
     }
     if (!arena_planned) {
-        const std::size_t element = dtype_element_size(dtype_id);
+        const std::size_t element = dtype_element_size(compute_dtype);
         const int plan_status = plan_arena(table, element, &arena_plan);
         if (plan_status != QCD_STATUS_OK) {
             return plan_status;
@@ -1809,15 +2328,16 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
     if (handle_status != QCD_STATUS_OK) {
         return handle_status;
     }
-    switch (dtype_id) {
+    switch (compute_dtype) {
         case QCD_DTYPE_FLOAT32:
-            return run_typed<float>(table, operands, out, state.handle, arena_plan);
+            return run_typed<float>(table, operands, out, state.handle, convert, arena_plan);
         case QCD_DTYPE_FLOAT64:
-            return run_typed<double>(table, operands, out, state.handle, arena_plan);
+            return run_typed<double>(table, operands, out, state.handle, convert, arena_plan);
         case QCD_DTYPE_COMPLEX64:
-            return run_typed<cuFloatComplex>(table, operands, out, state.handle, arena_plan);
+            return run_typed<cuFloatComplex>(table, operands, out, state.handle, convert,
+                                             arena_plan);
         case QCD_DTYPE_COMPLEX128:
-            return run_typed<cuDoubleComplex>(table, operands, out, state.handle,
+            return run_typed<cuDoubleComplex>(table, operands, out, state.handle, convert,
                                               arena_plan);
         default:
             return QCD_CUDA_DEDICATED_UNSUPPORTED;
@@ -1891,7 +2411,7 @@ __device__ __forceinline__ int64_t source_offset(
 }
 
 template <typename Type>
-__global__ void pack_kernel(
+__global__ void pack_slow_kernel(
     const Type* src, Type* dst, qcd_cuda_copy_spec spec) {
     const int64_t step = static_cast<int64_t>(gridDim.x) * blockDim.x;
     for (int64_t index = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -2153,8 +2673,18 @@ int launch_pack(
             return cuda_status(cudaGetLastError());
         }
     }
-    pack_kernel<Type><<<grid_size(spec.elements), kPackThreads, 0, stream>>>(
-        static_cast<const Type*>(src), static_cast<Type*>(dst), spec);
+    RunLayout layout;
+    if (detect_run_layout(spec, &layout)) {
+        return launch_pack_with_layout<Type, Type, false>(src, dst, spec, layout, stream);
+    }
+    if (spec.rank <= kFastPackMaxRank) {
+        pack_fast_kernel<Type, Type, false><<<pack_grid_size(spec.elements), kPackThreads, 0,
+                                             stream>>>(
+            static_cast<const Type*>(src), static_cast<Type*>(dst), spec);
+    } else {
+        pack_slow_kernel<Type><<<grid_size(spec.elements), kPackThreads, 0, stream>>>(
+            static_cast<const Type*>(src), static_cast<Type*>(dst), spec);
+    }
     return cuda_status(cudaGetLastError());
 }
 
@@ -2441,7 +2971,406 @@ int zero_output(
         dst, 0, static_cast<std::size_t>(matrices) * element_size, stream));
 }
 
+/* ---- fused c128 -> c64 small-M transposed-B GEMM（输入主导混合精度首步） ----
+ * 计算 C[M,N] (c64 row-major) = A[M,K] (c128 row-major) * B[N,K]^T (c128 row-major)。
+ * 专为生产 "hjl,ekfl->hjekf" 这类形状：巨大右张量 B 读一次并同时在 shared 里窄化，
+ * 不再产生整份 c64 副本（避免 4.1GB 读 + 2.05GB 写 + 2.05GB 读的 cast 流量）。
+ * M 很小（<=16）时每线程负责一列，M 个复数累加器驻留寄存器。 */
+constexpr int kFusedTileN = 256;
+constexpr int kFusedTileK = 8;
+constexpr int kFusedMaxM = 16;
+
+template <int M>
+__global__ void fused_c128_gemm_c64_kernel(const double2* __restrict__ a,
+                                          const double2* __restrict__ b,
+                                          float2* __restrict__ c,
+                                          int64_t n, int64_t k) {
+    __shared__ float2 b_tile[kFusedTileN][kFusedTileK + 1];
+    __shared__ float2 a_tile[M][kFusedTileK];
+    const int tid = static_cast<int>(threadIdx.x);
+    const int64_t n0 = static_cast<int64_t>(blockIdx.x) * kFusedTileN;
+    float acc_r[M];
+    float acc_i[M];
+#pragma unroll
+    for (int m = 0; m < M; ++m) {
+        acc_r[m] = 0.0f;
+        acc_i[m] = 0.0f;
+    }
+    const int64_t K = k;
+    for (int64_t k0 = 0; k0 < K; k0 += kFusedTileK) {
+        const int kt = static_cast<int>(K - k0 < kFusedTileK ? K - k0 : kFusedTileK);
+        if (tid < M * kFusedTileK) {
+            const int m = tid / kFusedTileK;
+            const int kl = tid % kFusedTileK;
+            if (kl < kt) {
+                const double2 v = a[static_cast<int64_t>(m) * K + k0 + kl];
+                a_tile[m][kl] = make_float2(static_cast<float>(v.x),
+                                            static_cast<float>(v.y));
+            }
+        }
+        for (int idx = tid; idx < kFusedTileN * kFusedTileK; idx += 256) {
+            const int nl = idx / kFusedTileK;
+            const int kl = idx % kFusedTileK;
+            const int64_t col = n0 + nl;
+            if (col < n && kl < kt) {
+                const double2 v = b[col * K + k0 + kl];
+                b_tile[nl][kl] = make_float2(static_cast<float>(v.x),
+                                             static_cast<float>(v.y));
+            }
+        }
+        __syncthreads();
+        const int64_t col = n0 + tid;
+        if (col < n) {
+            for (int kl = 0; kl < kt; ++kl) {
+                const float2 bv = b_tile[tid][kl];
+#pragma unroll
+                for (int m = 0; m < M; ++m) {
+                    const float2 av = a_tile[m][kl];
+                    acc_r[m] += av.x * bv.x - av.y * bv.y;
+                    acc_i[m] += av.x * bv.y + av.y * bv.x;
+                }
+            }
+        }
+        __syncthreads();
+    }
+    const int64_t col = n0 + tid;
+    if (col < n) {
+#pragma unroll
+        for (int m = 0; m < M; ++m) {
+            c[static_cast<int64_t>(m) * n + col] =
+                make_float2(acc_r[m], acc_i[m]);
+        }
+    }
+}
+
+template <int M>
+int launch_fused_c128_gemm(const double2* a, const double2* b, float2* c,
+                           int64_t n, int64_t k, cudaStream_t stream) {
+    const int64_t blocks = (n + kFusedTileN - 1) / kFusedTileN;
+    if (blocks <= 0 || blocks > 2147483647LL) {
+        return QCD_STATUS_INVALID;
+    }
+    fused_c128_gemm_c64_kernel<M><<<static_cast<unsigned int>(blocks),
+                                    kFusedTileN, 0, stream>>>(a, b, c, n, k);
+    return map_launch(cudaGetLastError());
+}
+
+int dispatch_fused_c128_gemm(int m, const double2* a, const double2* b,
+                             float2* c, int64_t n, int64_t k,
+                             cudaStream_t stream) {
+    switch (m) {
+        case 1: return launch_fused_c128_gemm<1>(a, b, c, n, k, stream);
+        case 2: return launch_fused_c128_gemm<2>(a, b, c, n, k, stream);
+        case 3: return launch_fused_c128_gemm<3>(a, b, c, n, k, stream);
+        case 4: return launch_fused_c128_gemm<4>(a, b, c, n, k, stream);
+        case 5: return launch_fused_c128_gemm<5>(a, b, c, n, k, stream);
+        case 6: return launch_fused_c128_gemm<6>(a, b, c, n, k, stream);
+        case 7: return launch_fused_c128_gemm<7>(a, b, c, n, k, stream);
+        case 8: return launch_fused_c128_gemm<8>(a, b, c, n, k, stream);
+        case 9: return launch_fused_c128_gemm<9>(a, b, c, n, k, stream);
+        case 10: return launch_fused_c128_gemm<10>(a, b, c, n, k, stream);
+        case 11: return launch_fused_c128_gemm<11>(a, b, c, n, k, stream);
+        case 12: return launch_fused_c128_gemm<12>(a, b, c, n, k, stream);
+        case 13: return launch_fused_c128_gemm<13>(a, b, c, n, k, stream);
+        case 14: return launch_fused_c128_gemm<14>(a, b, c, n, k, stream);
+        case 15: return launch_fused_c128_gemm<15>(a, b, c, n, k, stream);
+        case 16: return launch_fused_c128_gemm<16>(a, b, c, n, k, stream);
+        default: return QCD_STATUS_INVALID;
+    }
+}
+
+/* ---- batched color-basis contraction (double, GPU 融合) ----
+ * C[N,batch,M] = A[batch,M,K] @ B[N,batch,K]^T，全部 c128 row-major。
+ * 对应 ``zyxcd,nzyxd->nzyxc``（batch=zyx 格点，M=c，N=n，K=d）这类色基顶点收缩：
+ * 每个线程处理固定 batch 下 kBasisRowsPerThread 个 N 行，A 的小块只读一次并在寄存器
+ * 中跨 N 复用（减少 A 的 L2/指令流量），再逐行算 M 个输出。 */
+constexpr int kBasisThreads = 256;
+constexpr int kBasisRowsPerThread = 8;
+
+template <int M, int K>
+__global__ void batched_basis_c128_kernel(const double2* __restrict__ a,
+                                          const double2* __restrict__ b,
+                                          double2* __restrict__ c,
+                                          int64_t batch, int64_t n) {
+    const int64_t col = static_cast<int64_t>(blockIdx.x) * kBasisThreads + threadIdx.x;
+    if (col >= batch) {
+        return;
+    }
+    const int64_t row0 = static_cast<int64_t>(blockIdx.y) * kBasisRowsPerThread;
+    const double2* ap = a + col * static_cast<int64_t>(M * K);
+    double2 av[M * K];
+#pragma unroll
+    for (int i = 0; i < M * K; ++i) {
+        av[i] = ap[i];
+    }
+#pragma unroll
+    for (int r = 0; r < kBasisRowsPerThread; ++r) {
+        const int64_t row = row0 + r;
+        if (row >= n) {
+            break;
+        }
+        const int64_t pair = row * batch + col;
+        const double2* bp = b + pair * static_cast<int64_t>(K);
+        double2* cp = c + pair * static_cast<int64_t>(M);
+        double2 bv[K];
+#pragma unroll
+        for (int k = 0; k < K; ++k) {
+            bv[k] = bp[k];
+        }
+#pragma unroll
+        for (int m = 0; m < M; ++m) {
+            double re = 0.0;
+            double im = 0.0;
+#pragma unroll
+            for (int k = 0; k < K; ++k) {
+                const double2 x = av[m * K + k];
+                const double2 y = bv[k];
+                re += x.x * y.x - x.y * y.y;
+                im += x.x * y.y + x.y * y.x;
+            }
+            cp[m] = make_double2(re, im);
+        }
+    }
+}
+
+template <int M, int K>
+int launch_basis_c128(const double2* a, const double2* b, double2* c,
+                      int64_t batch, int64_t n, cudaStream_t stream) {
+    const int64_t blocks_x = (batch + kBasisThreads - 1) / kBasisThreads;
+    const int64_t blocks_y =
+        (n + kBasisRowsPerThread - 1) / kBasisRowsPerThread;
+    if (blocks_x <= 0 || blocks_x > 2147483647LL || n <= 0 ||
+        blocks_y <= 0 || blocks_y > 65535) {
+        return QCD_STATUS_INVALID;
+    }
+    dim3 grid(static_cast<unsigned int>(blocks_x), static_cast<unsigned int>(blocks_y));
+    batched_basis_c128_kernel<M, K><<<grid, kBasisThreads, 0, stream>>>(
+        a, b, c, batch, n);
+    return map_launch(cudaGetLastError());
+}
+
+template <int M>
+int launch_basis_c128_k(const double2* a, const double2* b, double2* c,
+                        int64_t batch, int64_t n, int k, cudaStream_t stream) {
+    switch (k) {
+        case 1: return launch_basis_c128<M, 1>(a, b, c, batch, n, stream);
+        case 2: return launch_basis_c128<M, 2>(a, b, c, batch, n, stream);
+        case 3: return launch_basis_c128<M, 3>(a, b, c, batch, n, stream);
+        case 4: return launch_basis_c128<M, 4>(a, b, c, batch, n, stream);
+        default: return QCD_STATUS_INVALID;
+    }
+}
+
+int dispatch_basis_c128(int m, int k, const double2* a, const double2* b,
+                        double2* c, int64_t batch, int64_t n,
+                        cudaStream_t stream) {
+    switch (m) {
+        case 1: return launch_basis_c128_k<1>(a, b, c, batch, n, k, stream);
+        case 2: return launch_basis_c128_k<2>(a, b, c, batch, n, k, stream);
+        case 3: return launch_basis_c128_k<3>(a, b, c, batch, n, k, stream);
+        case 4: return launch_basis_c128_k<4>(a, b, c, batch, n, k, stream);
+        default: return QCD_STATUS_INVALID;
+    }
+}
+
 }  // namespace
+
+extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_fused_c128_gemm(
+    const void* a,
+    const void* b,
+    void* c,
+    long long m,
+    long long n,
+    long long k,
+    void* stream) {
+    try {
+        if (a == nullptr || b == nullptr || c == nullptr || m <= 0 || n <= 0 ||
+            k <= 0 || m > kFusedMaxM) {
+            return QCD_STATUS_INVALID;
+        }
+        const std::uintptr_t bits_a = reinterpret_cast<std::uintptr_t>(a);
+        const std::uintptr_t bits_b = reinterpret_cast<std::uintptr_t>(b);
+        const std::uintptr_t bits_c = reinterpret_cast<std::uintptr_t>(c);
+        if ((bits_a % 16u) != 0 || (bits_b % 16u) != 0 || (bits_c % 8u) != 0) {
+            return QCD_STATUS_INVALID;
+        }
+        return dispatch_fused_c128_gemm(
+            static_cast<int>(m), reinterpret_cast<const double2*>(a),
+            reinterpret_cast<const double2*>(b), reinterpret_cast<float2*>(c), n, k,
+            reinterpret_cast<cudaStream_t>(stream));
+    } catch (...) {
+        return QCD_STATUS_INTERNAL;
+    }
+}
+
+extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_batched_basis_c128(
+    const void* a,
+    const void* b,
+    void* c,
+    long long batch,
+    long long m,
+    long long n,
+    long long k,
+    void* stream) {
+    try {
+        if (a == nullptr || b == nullptr || c == nullptr || batch <= 0 || m <= 0 ||
+            n <= 0 || n > 65535 || k <= 0 || m > 4 || k > 4) {
+            return QCD_STATUS_INVALID;
+        }
+        const std::uintptr_t bits_a = reinterpret_cast<std::uintptr_t>(a);
+        const std::uintptr_t bits_b = reinterpret_cast<std::uintptr_t>(b);
+        const std::uintptr_t bits_c = reinterpret_cast<std::uintptr_t>(c);
+        if ((bits_a % 16u) != 0 || (bits_b % 16u) != 0 || (bits_c % 16u) != 0) {
+            return QCD_STATUS_INVALID;
+        }
+        const int64_t max_i64 = std::numeric_limits<int64_t>::max();
+        const int64_t m64 = static_cast<int64_t>(m);
+        const int64_t n64 = static_cast<int64_t>(n);
+        const int64_t k64 = static_cast<int64_t>(k);
+        const int64_t b64 = static_cast<int64_t>(batch);
+        if (b64 > max_i64 / (m64 * k64) || n64 > max_i64 / b64 ||
+            b64 > max_i64 / n64 || n64 * b64 > max_i64 / k64 ||
+            n64 * b64 > max_i64 / m64) {
+            return QCD_STATUS_INVALID;
+        }
+        return dispatch_basis_c128(
+            static_cast<int>(m), static_cast<int>(k),
+            reinterpret_cast<const double2*>(a),
+            reinterpret_cast<const double2*>(b),
+            reinterpret_cast<double2*>(c), b64, n64,
+            reinterpret_cast<cudaStream_t>(stream));
+    } catch (...) {
+        return QCD_STATUS_INTERNAL;
+    }
+}
+
+/* ---- inner-product contraction (double, GPU 融合) ----
+ * C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T，全部 c128 row-major。
+ * 对应 ``nzyxc,mzyxc->nm`` 这类模式内积：8×8 输出块、K_TILE=64、每输出 4 路
+ * K 线程分组（256 线程/block，64 blocks 填满 DCU），shared 分 real/imag 避免
+ * bank conflict，barriers 从 384 降到 ~98。 */
+constexpr int kInnerTile = 8;
+constexpr int kInnerK = 64;
+constexpr int kInnerParts = 4;
+constexpr int kInnerThreads = kInnerTile * kInnerTile * kInnerParts;
+
+__global__ void inner_contract_c128_kernel(const double2* __restrict__ a,
+                                           const double2* __restrict__ b,
+                                           double2* __restrict__ c,
+                                           int64_t rows_a, int64_t rows_b,
+                                           int64_t k) {
+    __shared__ double a_re[kInnerTile][kInnerK + 1];
+    __shared__ double a_im[kInnerTile][kInnerK + 1];
+    __shared__ double b_re[kInnerTile][kInnerK + 1];
+    __shared__ double b_im[kInnerTile][kInnerK + 1];
+    __shared__ double red_re[kInnerParts][kInnerTile * kInnerTile];
+    __shared__ double red_im[kInnerParts][kInnerTile * kInnerTile];
+    const int tid = static_cast<int>(threadIdx.x);
+    const int out = tid & (kInnerTile * kInnerTile - 1);
+    const int part = tid / (kInnerTile * kInnerTile);
+    const int tr = out / kInnerTile;
+    const int tc = out % kInnerTile;
+    const int64_t row = static_cast<int64_t>(blockIdx.y) * kInnerTile + tr;
+    const int64_t col = static_cast<int64_t>(blockIdx.x) * kInnerTile + tc;
+    const bool valid = row < rows_a && col < rows_b;
+    double re = 0.0;
+    double im = 0.0;
+    for (int64_t k0 = 0; k0 < k; k0 += kInnerK) {
+        const int kt = static_cast<int>(k - k0 < kInnerK ? k - k0 : kInnerK);
+        /* 8×64=512 元素，256 线程各装 2 个（A/B 同）。 */
+        for (int idx = tid; idx < kInnerTile * kInnerK; idx += kInnerThreads) {
+            const int t = idx / kInnerK;
+            const int kk = idx % kInnerK;
+            if (kk < kt) {
+                const int64_t arow = static_cast<int64_t>(blockIdx.y) * kInnerTile + t;
+                if (arow < rows_a) {
+                    const double2 av = a[arow * k + k0 + kk];
+                    a_re[t][kk] = av.x;
+                    a_im[t][kk] = av.y;
+                }
+                const int64_t brow = static_cast<int64_t>(blockIdx.x) * kInnerTile + t;
+                if (brow < rows_b) {
+                    const double2 bv = b[brow * k + k0 + kk];
+                    b_re[t][kk] = bv.x;
+                    b_im[t][kk] = bv.y;
+                }
+            }
+        }
+        __syncthreads();
+        if (valid) {
+            for (int kk = part; kk < kt; kk += kInnerParts) {
+                const double ar = a_re[tr][kk];
+                const double ai = a_im[tr][kk];
+                const double br = b_re[tc][kk];
+                const double bi = b_im[tc][kk];
+                re += ar * br - ai * bi;
+                im += ar * bi + ai * br;
+            }
+        }
+        __syncthreads();
+    }
+    red_re[part][out] = re;
+    red_im[part][out] = im;
+    __syncthreads();
+    if (part == 0 && valid) {
+        double sr = red_re[0][out];
+        double si = red_im[0][out];
+        for (int p = 1; p < kInnerParts; ++p) {
+            sr += red_re[p][out];
+            si += red_im[p][out];
+        }
+        c[row * rows_b + col] = make_double2(sr, si);
+    }
+}
+
+int dispatch_inner_contract_c128(const double2* a, const double2* b,
+                                 double2* c, int64_t rows_a, int64_t rows_b,
+                                 int64_t k, cudaStream_t stream) {
+    const int64_t blocks_x = (rows_b + kInnerTile - 1) / kInnerTile;
+    const int64_t blocks_y = (rows_a + kInnerTile - 1) / kInnerTile;
+    if (blocks_x <= 0 || blocks_x > 65535 || blocks_y <= 0 || blocks_y > 65535) {
+        return QCD_STATUS_INVALID;
+    }
+    dim3 grid(static_cast<unsigned int>(blocks_x), static_cast<unsigned int>(blocks_y));
+    inner_contract_c128_kernel<<<grid, kInnerThreads, 0, stream>>>(
+        a, b, c, rows_a, rows_b, k);
+    return map_launch(cudaGetLastError());
+}
+
+extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_inner_contract_c128(
+    const void* a,
+    const void* b,
+    void* c,
+    long long rows_a,
+    long long rows_b,
+    long long k,
+    void* stream) {
+    try {
+        if (a == nullptr || b == nullptr || c == nullptr || rows_a <= 0 ||
+            rows_b <= 0 || k <= 0) {
+            return QCD_STATUS_INVALID;
+        }
+        const std::uintptr_t bits_a = reinterpret_cast<std::uintptr_t>(a);
+        const std::uintptr_t bits_b = reinterpret_cast<std::uintptr_t>(b);
+        const std::uintptr_t bits_c = reinterpret_cast<std::uintptr_t>(c);
+        if ((bits_a % 16u) != 0 || (bits_b % 16u) != 0 || (bits_c % 16u) != 0) {
+            return QCD_STATUS_INVALID;
+        }
+        const int64_t max_i64 = std::numeric_limits<int64_t>::max();
+        if (rows_a > max_i64 / k || rows_b > max_i64 / k ||
+            rows_a > max_i64 / rows_b) {
+            return QCD_STATUS_INVALID;
+        }
+        return dispatch_inner_contract_c128(
+            reinterpret_cast<const double2*>(a),
+            reinterpret_cast<const double2*>(b),
+            reinterpret_cast<double2*>(c),
+            static_cast<int64_t>(rows_a), static_cast<int64_t>(rows_b),
+            static_cast<int64_t>(k), reinterpret_cast<cudaStream_t>(stream));
+    } catch (...) {
+        return QCD_STATUS_INTERNAL;
+    }
+}
 
 extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_apply(
     const void* steps,

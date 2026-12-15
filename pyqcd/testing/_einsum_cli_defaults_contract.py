@@ -170,7 +170,7 @@ def _main(directory: str, *extra: str) -> tuple[int, str, str]:
 # ── 1. argparse 缺省 = 未指定 ────────────────────────────────────────────────
 def test_parser_leaves_kernel_force_unset():
     """不传 ``--kernel-force`` 时是 ``None``（未指定），回落值仍由 ``DEFAULT_KERNEL`` 表达。"""
-    assert cli.DEFAULT_KERNEL == cli.GENERIC_LABEL, cli.DEFAULT_KERNEL
+    assert cli.DEFAULT_KERNEL == "mixed", cli.DEFAULT_KERNEL
     parser = cli.build_parser(language="en")
     args = parser.parse_args(["--equation", EQUATION])
     # ``None`` 是唯一能让 `_api` 区分"没给"与"显式 generic"的取值。

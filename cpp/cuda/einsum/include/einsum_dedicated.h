@@ -125,6 +125,40 @@ QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_apply(
  * 唯一用途是构造「缺符号」反例、实测回落路径；取值为空或打不开时退回默认搜索。 */
 QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_dtypes(void);
 
+/* 混合精度输入主导首步的融合转换 GEMM：c64 C[M,N] = A[M,K](c128) * B[N,K]^T(c128)。
+ * 专用于小 M（<=16）且右张量巨大的形状；成功返回 0，不支持返回 4（上层回落）。 */
+QCD_CUDA_DEDICATED_API int qcd_cuda_fused_c128_gemm(
+    const void* a,
+    const void* b,
+    void* c,
+    long long m,
+    long long n,
+    long long k,
+    void* stream);
+
+/* 双精度批处理色基收缩：C[N,batch,M] = A[batch,M,K] @ B[N,batch,K]^T（均 c128）。
+ * 对应 ``zyxcd,nzyxd->nzyxc`` 这类 QCD 顶点/基变换；M,K <= 4。成功返回 0。 */
+QCD_CUDA_DEDICATED_API int qcd_cuda_batched_basis_c128(
+    const void* a,
+    const void* b,
+    void* c,
+    long long batch,
+    long long m,
+    long long n,
+    long long k,
+    void* stream);
+
+/* 双精度重叠内积：C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T（均 c128）。
+ * 对应 ``nzyxc,mzyxc->nm`` 这类模式内积；8×8 tile、K_TILE=64、4 路 K 分组。成功返回 0。 */
+QCD_CUDA_DEDICATED_API int qcd_cuda_inner_contract_c128(
+    const void* a,
+    const void* b,
+    void* c,
+    long long rows_a,
+    long long rows_b,
+    long long k,
+    void* stream);
+
 #ifdef __cplusplus
 }
 #endif

@@ -28,8 +28,14 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ..einsum import contract
+from ..einsum import contract as _contract_impl
 from ..einsum import _kernel_kupl
+
+
+def contract(*args, **kwargs):
+    """语义恒等式用双精度 generic 路由（mixed 的 float32 中间量不满足 1e-12）。"""
+    kwargs.setdefault("kernel_force", "generic")
+    return _contract_impl(*args, **kwargs)
 
 DTYPES = (np.complex128, np.complex64, np.float64, np.float32)
 TOLERANCE = {"complex128": 1e-12, "float64": 1e-12,

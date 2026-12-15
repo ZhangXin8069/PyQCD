@@ -183,7 +183,7 @@ from pyqcd.testing._einsum_profile_robustness_contract import (
 from pyqcd.testing._einsum_tune_equivalence_contract import (
     test_einsum_tune_equivalence_contracts,
 )
-# `--tune` **分支化有序遍历 + min_wall_ms 剪枝**：B1/B2 = 29、B3 = 28 组
+# `--tune` **分支化有序遍历 + min_wall_ms 剪枝**：B1/B2 = 50、B3 = 49 组
 # 且逐项顺序固定；上界初值 = --tune-timeout、被更小实测值立刻压低；超过上界的组被终止
 # （原文 `耗时大于min_wall_ms,此组被终止`）、不写缓存；best = 最小耗时组。
 from pyqcd.testing._einsum_tune_plan_contract import (
@@ -292,7 +292,7 @@ from pyqcd.testing._einsum_record_table_contract import (
     test_einsum_record_table_contracts,
 )
 # 暂存落点与新口径契约（2026-11-20 用户实测）：生产形状操作数 1.95 GiB 而 `/tmp`
-# 只剩 1.3 GiB → 写第 3 个操作数 ENOSPC → 29 组全部 error，且失败后没清理、残留
+# 只剩 1.3 GiB → 写第 3 个操作数 ENOSPC → 50/49 组全部 error，且失败后没清理、残留
 # 2.0 GiB 毒害下一轮。八项断言钉住：tmpfs 落点优先、显式配置压过一切、空间不足时
 # 跳过该落点、`required_bytes` 含余量、`_ensure_room` 的报错说清"要多少/剩多少/
 # 怎么办"、写盘失败自清、操作数生成不绕道 complex128。
@@ -304,6 +304,17 @@ from pyqcd.testing._einsum_tune_stage_contract import (
 # "更省内存"提示的半数门槛 / 自动 tune 同键只试一次。一条需求对一条断言。
 from pyqcd.testing._einsum_nine_items_acceptance_contract import (
     test_einsum_nine_items_acceptance_contracts,
+)
+# `mixed` 内核契约（2026-12-16，19 项）：题面示例分拆、complex128/float64 数值、单精度
+# 直跑、大中间体的低精度段分块（block_plan 触发/不触发、分块结果一致）、环境变量解析、
+# torch 张量、production 流量感知代价与引擎 auto、高精度模式（PRECISION=double）、
+# 低精度 dtype 映射。
+from pyqcd.testing._einsum_mixed_contract import (
+    test_einsum_mixed_contracts,
+)
+# `low` / `high` 契约（6 项，含 CUDA 融合 c128→c64 首步；无卡机器该项 SKIP）。
+from pyqcd.testing._einsum_low_high_contract import (
+    test_einsum_low_high_contracts,
 )
 
 #: 显式套件清单：供 ``from pyqcd.testing.conftest import TESTS`` 按名筛选
@@ -327,6 +338,8 @@ TESTS = (
     test_einsum_record_table_contracts,
     test_einsum_tune_stage_contracts,
     test_einsum_nine_items_acceptance_contracts,
+    test_einsum_mixed_contracts,
+    test_einsum_low_high_contracts,
     test_einsum_profile_readonly_contracts,
     test_einsum_profile_timing_contracts,
     test_einsum_optimize_none_contracts,

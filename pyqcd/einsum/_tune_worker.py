@@ -223,7 +223,7 @@ def run_job(job: dict[str, Any], mark_ready) -> dict[str, Any]:
     from pyqcd.einsum import _memory
 
     # ``exclude_mb``：这批操作数**本来就要占**的那部分。它们由父进程暂存、本进程用
-    # mmap 读（CPU）或整份拷进显存（GPU），29 组看到的是同一份数据——不扣的话每组
+    # mmap 读（CPU）或整份拷进显存（GPU），50/49 组看到的是同一份数据——不扣的话每组
     # 都报同一个大数（生产形状实测 ~3923 MB），那个数只回答"输入有多大"。
     # ``operands`` 的字节数就是这份常驻量最直接的量度。
     resident_mb = 0.0

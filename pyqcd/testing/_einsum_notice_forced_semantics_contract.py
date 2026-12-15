@@ -254,7 +254,7 @@ def _profile_generic_table():
 
 def test_default_generic_notice_has_no_automatic_attempt_wording() -> None:
     """① 默认 ``generic`` + 语料命中：真实调用不提示，任何一行都不许说"自动尝试"。"""
-    text, info, record = _run_contract("zh")
+    text, info, record = _run_contract("zh", kernel_force="generic")
     assert _notices(text) == [], (
         f"默认 kernel_force=generic 时不匹配、不下发内核，不该有专用路径提示：{text!r}")
     for line in text.splitlines():

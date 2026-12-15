@@ -21,11 +21,13 @@ python -m pyqcd.einsum.test --equation "ab,bc,cd->ad" \
 |---|---|
 | `--tune`（留空）/ `--tune true` | **完整模式**：先探测方程能否特化、等价改写后能否特化，选定分支后按**有序清单**逐组实跑 |
 | `--tune pass` | **快速通过**：直接走 `[if_equivalence=false, if_specialized=false]` 这条线，禁用 `--compare` 与全部与 tune 无关的功能，专注快速、无阻塞 |
-| 不给 `--tune` | 不遍历，按配置表或内置缺省执行 |
+| 不给 `--tune` | 不遍历；无可用配置表时按默认 `mixed + optimize=dp`（首进程调用警告一次并介绍 `low/mixed/high/original` 优劣） |
 
-遍历**不是**笛卡尔积：它按分支走一份**有序**清单（两个可特化分支各 29 组，普通分支
-28 组），第一组是 `original`（`opt_einsum`，唯一能吃满 `optimize` 七档的路线），
-所以上界一开始就被压到"这条方程到底能多快"的量级。任何一组一旦超过
+遍历**不是**笛卡尔积：它按分支走一份**有序**清单（两个可特化分支各 50 组，普通分支
+49 组），顺序为 `low` → `mixed` → `high` → `original` → `dedicated` → `generic` →
+`topology` → `backend`；`low`（单精度 dedicated）与 `mixed`（分段混合精度）标 `精度损失=是`
+且不更新 `min_wall_ms`，剪枝上界由精确档（`high` / `original` 等）确立，`original`
+（`opt_einsum`）是唯一能吃满 `optimize` 七档的路线。任何一组一旦超过
 **当前最快耗时本身**（`min_wall_ms`，1×）就被当场终止，被终止那组的 `原因=` 里给出
 `wall_ms` 与 `min_wall_ms` 两个数。**每一组跑完就实时打一行 `tune comb :`**（序号/总数
 + 三轴配置 + wall_ms + 峰值 + 状态 + 原因原文），不用等整轮结束就知道跑到哪了。
@@ -42,7 +44,7 @@ python -m pyqcd.einsum.test --equation "ab,bc,cd->ad" \
 | `--optimize` | `greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none` | `auto` 是内置的缺省选择器，**不是**可写取值 |
 | `--warmup` | 整数 | 缺省 **1**；明确要把冷启动计入耗时时仍可传 `0`。正数在加速设备上会被抬到 2 |
 | `--rounds` | 整数 | 缺省 **3**；报告取最快样本，降低调度抖动掩盖最优观测值的概率 |
-| `--kernel-force` | `generic` / `dedicated` / `topology` / `original` / `backend` | 只接受单值，缺省 `generic`；`original` 把收缩交给 `opt_einsum.contract`（同样吃 `--optimize`，`branch_1`/`branch_2`/`branch_all`/`none` 会被转成 `branch-1`/`branch-2`/`branch-all`/`False`）；逗号链式与 `auto` 一律拒绝 |
+| `--kernel-force` | `low` / `mixed` / `high` / `original` / `dedicated` / `generic` / `topology` / `backend` | 只接受单值；未指定且 tune=false 时默认 `mixed + optimize=dp`（首进程调用警告一次精度损失并介绍四内核优劣）；`original` 把收缩交给 `opt_einsum.contract`（同样吃 `--optimize`，`branch_1`/`branch_2`/`branch_all`/`none` 会被转成 `branch-1`/`branch-2`/`branch-all`/`False`）；逗号链式与 `auto` 一律拒绝 |
 | `--shape` | `[..],[..]->[..]` | 省略时按该方程在语料里的 roles 反推尺寸 |
 | `--explain` | `auto` / `true` / `false` | 省略 `--shape` 且经等价写法命中时，打印 `shape source: corpus(equivalence) via <方程>` |
 
@@ -77,15 +79,15 @@ tune init : mode=all  equation=ab,bc,cd->ad  operands=3  dtype=complex128  devic
 tune init : shapes ok  total_elements=192  est_bytes=0MiB
 tune init : branch probe done  raw_ok=false  equiv_ok=false  branch=B3
 tune init : kernel admission done  unavailable=topology
-tune axes : kernel_force=original,dedicated,generic,topology,backend  as_equivalence=false,true  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none
+tune axes : kernel_force=low,mixed,high,original,dedicated,generic,topology,backend  as_equivalence=false,true  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none  precision_loss=low,mixed
 tune branch: branch=B3  raw_ok=false  equiv_ok=false  target_equation=-
-tune plan : planned=28  kept=28  trimmed=0  skipped-kernels=-
+tune plan : planned=49  kept=49  trimmed=0  skipped-kernels=-
 ```
 
 * `tune axes` —— 被遍历的三个轴。`optimize` 只会出现七个叶子
   `greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none`；
-  `kernel_force` 只会出现 `original` / `dedicated` / `generic` / `topology` /
-  `backend`。
+  `kernel_force` 只会出现 `low` / `mixed` / `high` / `original` / `dedicated` / `generic` /
+  `topology` / `backend`；`low` / `mixed` 还带 `精度损失=是`。
 * `tune branch` —— 方程本身或它的等价写法能否特化，这决定清单里有没有 `topology` 组。
 * `tune plan` —— 计划多少组、经内核准入后还剩多少组；对本形状不可用的内核在这里被
   剔除并如实报告一次，因此"少了一组"不会被误读成静默跳过。
@@ -162,3 +164,26 @@ def check(equation, *operands):
 - 因此任何"在某某加速卡上快多少"的说法，换到你的机器上通常不成立。
 
 要数字，就自己跑一次 tune——那条命令打印的就是你这台机器、这个形状的最快实测墙钟。
+
+## 分段混合精度（`mixed`）
+
+`kernel_force="mixed"` 在双精度输入（`complex128` / `float64`）上把方程拆成两段：
+把"含不参与缩并维度"的子项 `S` 单拎出来留在双精度，其余部分降到低一档精度
+（`complex64` / `float32`）交给专用内核执行（在 pack 阶段逐元素转换，不额外复制整份
+低精度输入），最后升回双精度与 `S` 收尾。切分由代价模型自动选择，无收益时弃权
+（按双精度直跑）。它也已加入 `--tune` 网格（每个分支多 7 组）。
+
+三点必须知道的边界：
+
+- **精度**：缺省单精度中间量的物理下限使相对 diff-norm 在 `5e-7` 量级，达不到 `1e-9`；
+  设 `PYQCD_EINSUM_MIXED_PRECISION=double` 可让低精度段不降档（只保留切分/分块/快速
+  执行器），实测相对误差可达 `2.15e-15` 且仍保持 22× 加速与 0.225× 峰值内存；
+- **收益区间**：中间体主导的收缩受益最大（时间可降一个量级以上）；输入主导的实例
+  （如 4.1 GB 大张量主导）也能受益（代价模型计入转置拷贝流量，实测约 2×）；GPU 上
+  受显存带宽限制；
+- **内存**：低精度段的最大中间体超过 64 MiB 且达到输入总元素数 25% 时会自动**分块**（把一组标签固定为
+  标量逐块收缩，先整体 cast 一次再切片），把峰值压到数分之一（实测把 2292 MB 压到
+  301 MB，时间基本不变）；可用 `PYQCD_EINSUM_MIXED_BLOCK=off` 关闭。小中间体的方程
+  不分块，峰值可能高于或低于 opt_einsum 的缓冲复用；GPU 上每块 launch 有额外开销，
+  因此 GPU 的分块目标更小（4 块）。
+  需要峰值数字请在 `python -m pyqcd.einsum.bench_mixed --case <实例> --memory` 下实测。

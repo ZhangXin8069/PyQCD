@@ -186,8 +186,10 @@ def test_builtin_optimizer_caching_is_unchanged():
     for name in ("dp", "greedy", "auto"):
         with _plan_cache_isolation() as cache:
             with patch.object(_api, "contract_path", wraps=_api.contract_path) as planning:
-                first = _quiet(lambda: contract(EXPR, *operands, optimize=name))
-                second = _quiet(lambda: contract(EXPR, *operands, optimize=name))
+                first = _quiet(lambda: contract(
+                    EXPR, *operands, optimize=name, kernel_force="generic"))
+                second = _quiet(lambda: contract(
+                    EXPR, *operands, optimize=name, kernel_force="generic"))
             assert planning.call_count == 1, (name, planning.call_count)
             assert len(cache) == 1, (name, list(cache))
             key = next(iter(cache))
@@ -196,7 +198,8 @@ def test_builtin_optimizer_caching_is_unchanged():
         _assert_matches_off_path(first, operands)
     with _plan_cache_isolation() as cache:
         for name in ("dp", "greedy", "auto"):
-            _quiet(lambda: contract(EXPR, *operands, optimize=name))
+            _quiet(lambda: contract(
+                EXPR, *operands, optimize=name, kernel_force="generic"))
         assert len(cache) == 3, f"不同优化器名不得共享计划: {list(cache)}"
 
 

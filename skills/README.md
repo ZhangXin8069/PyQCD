@@ -37,6 +37,7 @@
 | Skill 目录 | 创建者 | 功能 | 最近一次更改时间 | 入口 |
 |---|---|---|---|---|
 | [`form/`](form/) | `root` | 审计并维护 PyQCD 命名、目录、交付格式、具名例外和本地验证入口。 | `2026-09-28 04:24:32 +08:00` | [`SKILL.md`](form/SKILL.md) |
+| [`pyqcd-env-scnq/`](pyqcd-env-scnq/) | `root` | 复现 SC 集群（login02/kshctest/kshdtest01）的 PyQCD 运行环境：解释器选择、LP64 OpenBLAS 与 KUPL 构建、DCU torch 动态库修复、Slurm 模板。 | `2026-12-16` | [`SKILL.md`](pyqcd-env-scnq/SKILL.md) |
 
 ## 维护边界
 

@@ -34,7 +34,13 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ..einsum import contract, contract_expression, contract_path
+from ..einsum import contract as _contract_impl, contract_expression, contract_path
+
+
+def contract(*args, **kwargs):
+    """opt_einsum 数值/路径对照使用 generic 双精度路由（mixed 精度另测）。"""
+    kwargs.setdefault("kernel_force", "generic")
+    return _contract_impl(*args, **kwargs)
 
 DTYPES = (np.complex128, np.complex64, np.float64, np.float32)
 TOLERANCE = {"complex128": 1e-12, "float64": 1e-12,

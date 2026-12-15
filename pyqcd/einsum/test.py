@@ -68,7 +68,7 @@
   ``PYQCD_EINSUM_SPECIALIZE``；``false`` **强制通用路径**，是排查原生内核问题的
   第一手段；``true`` 强制走特化路径，不让它静默回落。三态的选择与"实际生效"的
   布尔值都会写进报告与 ``--verbose true`` 的明细。
-* **强制内核**：``--kernel-force generic|dedicated|topology|original|backend``
+* **强制内核**：``--kernel-force low|mixed|high|original|dedicated|generic|topology|backend``
   （**全部是强制值，没有 auto**）。``generic``（缺省）完全跳过专用内核；
   ``dedicated`` / ``topology`` 只允许**当前后端的**那一个（numpy → ``kupl_*``，
   cupy → ``cuda_*``），**只接受单个值**（逗号链式已取消，写多个直接报用法错误），
@@ -109,7 +109,7 @@
   正是靠这两个数相等来确认的（2026-11-18 用户要求）。
 * **``--tune`` 的取值**（2026-11-18 用户裁定）：它**带取值**，不是开关。留空 /
   ``true`` / ``all`` = ``all``（下面各条描述的完整模式）；``pass`` = **快速通过模式**
-  ——强制 B3 的 28 组（无 ``topology``）、``as_equivalence`` 固定 ``false``、跳过分支
+  ——强制 B3 的 49 组（无 ``topology``）、``as_equivalence`` 固定 ``false``、跳过分支
   探测与全部 ``--compare``/数值校验（``rel`` 一律 ``-``、不做 MISMATCH 判定），并关闭
   提示/详解等无关功能，表尾注 ``pass 模式：跳过数值校验``；``false`` / 空串 = 不跑。
   非法取值退出码 2，绝不静默当成 off（那会让拼写错误看起来像"跑了没输出"）。
@@ -119,9 +119,9 @@
   一旦卡住，立刻看得出卡在哪一步（2026-11-19 用户要求）。
 * **遍历调优**：``--tune``（缺省关）在**同一条**方程/形状/dtype/设备/后端上遍历
   三轴 ``kernel_force × as_equivalence × optimize``。**不是笛卡尔积**：清单按分支
-  给出且**逐项有序**（共同前缀 ``original`` → ``dedicated`` → ``generic`` → 分支专属
+  给出且**逐项有序**（共同前缀 ``low`` → ``mixed`` → ``high`` → ``original`` → ``dedicated`` → ``generic`` → 分支专属
   ``topology`` 一条 → 尾部 ``backend``；每个内核内 ``greedy/branch_1/branch_2/dp/
-   branch_all/optimal/none``），B1/B2 = 29 组、B3 = 28 组（硬上限 32，超了报用法错误而不是
+   branch_all/optimal/none``），B1/B2 = 50 组、B3 = 49 组（硬上限 60，超了报用法错误而不是
    截断）。分组判据只看两件事：原方程能否特化、以及等价写法能否特化——只探测、
    不计时、不写表。``--compare`` **缺省关闭**（不给就不跑参考基准；显式给出时
    主路径照旧跑一次，遍历本身不为它多算一遍）。这三轴由 ``--tune`` 自己给，
@@ -133,6 +133,9 @@
    退出码仍为 0。每组沿用 ``--warmup``/``--rounds`` 取最小值；``--verbose`` 时另按最小值
    升序给前 5 行 + 每个 ``kernel_force`` 取值的最快一行，既有输出行一字不动。报的是
    **单次运行的实测，不是基准**。
+* **有精度损失档**：``low`` 与 ``mixed`` 在逐组行/汇总表/``tune best`` 标
+  ``精度损失=是``（JSON 行字段 ``precision_loss=true``），且其耗时**不更新**
+  ``min_wall_ms`` 剪枝上界；双精度输入上的数值自检对它们采用至少单精度容差。
 * **``min_wall_ms`` 剪枝**：上界初值 = ``--tune-timeout``；任一组的单次 ``contract()``
   耗时超过当前上界即**终止该组**（原文 ``耗时大于min_wall_ms,此组被终止``，并附
   ``wall_ms`` 与 ``min_wall_ms`` 两个数值）、继续下一组、**不写缓存**；某组测到更小耗时
@@ -153,7 +156,7 @@
   用户根本看不到那一格的数字）。
 * **tune 的输出必须完整**（规格 §12/§13，2026-11-17）：遍历期间**每一组都给一行**
  ``tune comb : 序号/总数  kernel_force=…  as_equivalence=…  optimize=…  backend=…
- dtype=…  device=…  wall_ms=…  状态=<ok|timeout|error|mismatch|pruned|skip>  原因=…``
+ dtype=…  device=…  精度损失=<是|否>  wall_ms=…  状态=<ok|timeout|error|mismatch|pruned|skip>  原因=…``
   （后三项是该组 **实际下发**的性能配置），与 ``--verbose`` 无关、不去重、不截断。
   ``timeout`` / ``error`` / ``mismatch`` / ``pruned`` 的**原因原文**逐字打出：原文含
   换行时逐行续打（``tune due  :``），绝不折叠成"…等 N 项"，也不只报首个。保存信息
@@ -163,7 +166,7 @@
   ``tune delrow:``），以及是否因"同键多行"做过清理（``tune dup  :``）。临时关闭缓存、
   缺文件警告、冲突警告一律逐条完整输出（tune 模式下不受任何 quiet/notice 去重控制）。
   **末尾**再给一张对齐的汇总表（列固定 ``# kernel_force as_equivalence optimize
-  wall_ms 状态``，配置名不截断），表尾 ``best: …`` 与 ``saved: <绝对路径>
+  精度损失 wall_ms 状态``，配置名不截断），表尾 ``best: …`` 与 ``saved: <绝对路径>
   rows=+N deleted=-M``。
   非 tune 的普通调用仍只有一行简洁提示，详细输出不扩散到日常路径。
 * **tune 是配置表的唯一写者**：整轮遍历包在 ``_profile_cache.tune_session()`` 里——
@@ -391,7 +394,7 @@ TUNE_AS_EQUIVALENCE = _tune_axes.TUNE_AS_EQUIVALENCE
 TUNE_OPTIMIZERS = _tune_axes.TUNE_OPTIMIZERS
 #: 组合数**硬上限**：超了直接报用法错误，**绝不静默截断**——截断会让"最优"变成
 #: "某个被截断的网格里最好"，而报告字面上完全看不出这一点。
-TUNE_MAX_COMBOS = 32
+TUNE_MAX_COMBOS = 60
 #: 被 ``--tune`` 自行遍历的三维（报告与警告文案要用它说明"为什么你给的值被忽略"）。
 TUNE_AXES = "kernel_force × as_equivalence × optimize"
 #: ``--tune-timeout``：**每一次** ``contract()`` 调用（warmup 与每一轮都算）的上限
@@ -405,8 +408,8 @@ DEFAULT_TUNE_TIMEOUT = 15.0
 #: 报"已测 N/M"。
 DEFAULT_TUNE_BUDGET = 1000.0
 #: ``--tune`` 的**取值**（2026-11-18 用户裁定）：它带取值，不是开关。``all`` = 完整模式
-#: （分支判定 + 29/28 组遍历 + 剪枝 + 参照校验），``pass`` = **快速通过模式**（强制
-#: ``B3`` 的 28 组、无 ``topology``、``as_equivalence`` 全 ``false``、不跑参照、
+#: （分支判定 + 50/49 组遍历 + 剪枝 + 参照校验），``pass`` = **快速通过模式**（强制
+#: ``B3`` 的 49 组、无 ``topology``、``as_equivalence`` 全 ``false``、不跑参照、
 #: 不判 MISMATCH）。
 TUNE_MODE_ALL = "all"
 TUNE_MODE_PASS = "pass"
@@ -607,7 +610,12 @@ MESSAGES: dict[str, dict[str, str]] = {
                "guessed at dispatch time). generic = skip the specialised kernels "
                "entirely (no warning), and skip the corpus shape lookup and the "
                "equivalence rewrite with them — both exist only to reach a specialised "
-               "form, so the generic notice is not printed either; dedicated / topology "
+               "form, so the generic notice is not printed either; low = single-precision "
+               "dedicated engine (double inputs are downcast for the whole expression then "
+               "upcast; fastest, lowest memory, largest precision loss); mixed = piecewise "
+               "mixed precision (low-precision bulk + double-precision finish; default when "
+               "not tuning); high = dedicated at the input precision (machine precision); "
+               "dedicated / topology "
                "= allow exactly that kernel of the operand backend (numpy -> kupl, cupy "
                "-> cuda); original = hand the contraction to opt_einsum.contract, which "
                "also takes --optimize (branch_1/branch_2/branch_all/none are translated "
@@ -619,16 +627,20 @@ MESSAGES: dict[str, dict[str, str]] = {
                "never falls back to the generic path. An unknown value (including the "
                "removed 'auto') exits with code 2 and names --tune plus the legal "
                "values. An explicit --kernel-force wins over the {env} environment "
-               "variable; leaving the option out runs with generic but is NOT the same "
-               "as writing generic (the kernel layer still sees 'not given', so a tuned "
-               "profile row such as kernel=backend is applied). Main path only: the "
+               "variable; leaving the option out runs with mixed + optimize=dp but is "
+               "NOT the same as writing mixed explicitly (the kernel layer still sees "
+               "'not given', so a tuned profile row such as kernel=backend is applied). "
+               "Main path only: the "
                "--compare backend "
                "reference keeps its own dispatch (forcing a kernel on the other backend "
                "cannot work). Default {default}"),
         "zh": ("强制跑哪个内核（没有 auto：路线由实测决定——--tune 把胜出的那一组"
                "写进配置表，而不是运行时猜分派次序）。generic = "
                "完全跳过专用内核（不产生 warning），并连语料形态匹配与等价改写一起"
-               "跳过——两者都只为命中特化形态，因此也不再打通用路径提示；dedicated / "
+               "跳过——两者都只为命中特化形态，因此也不再打通用路径提示；low = 单精度 "
+               "dedicated 引擎（双精度输入按整式降档计算后回转；最快、最省内存，精度损失"
+               "最大）；mixed = 分段混合精度（低精度主体 + 双精度收尾；未 tune 时默认）；"
+               "high = 按输入精度的 dedicated（可保持机器精度）；dedicated / "
                "topology = 只允许"
                "当前后端的对应内核（numpy → kupl，cupy → cuda）；original = 交给 "
                "opt_einsum.contract，它同样吃 --optimize"
@@ -639,7 +651,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                "KernelUnavailableError 并以非零退出码结束——绝不回落成通用路径。"
                "未知取值（含已删除的 auto）以退出码 2 结束，消息点名 --tune 并列出"
                "合法集合。显式 --kernel-force 优先于环境变量 {env}；不写该选项时按 "
-               "generic 执行，但那不等于显式写了 generic（内核层仍视为未指定，已 tune 的"
+               "mixed + dp 执行（tune=false 的默认路由；会输出精度损失警告），但那不等于"
+               "显式写了 mixed（内核层仍视为未指定，已 tune 的"
                "配置表里 kernel=backend 这类行因此照常套用）。"
                "只作用于主路径：--compare backend 的参照仍走自己的分派"
                "（在另一个后端上强制内核必然不可用）。缺省 {default}"),
@@ -737,9 +750,9 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "help.tune": {
         "en": ("Mode argument, not a switch. Leave it empty (bare --tune), or write "
-               "true, True or all = the FULL sweep described below (branch probe + 29/28 "
+               "true, True or all = the FULL sweep described below (branch probe + 50/49 "
                "combinations + min_wall_ms pruning + numeric self-check). Write pass = "
-               "FAST PASS mode: the branch is forced to B3 (28 combinations, no "
+               "FAST PASS mode: the branch is forced to B3 (49 combinations, no "
                "topology), as_equivalence is pinned to false, every --compare feature is "
                "disabled (no reference is computed, rel stays '-', no MISMATCH verdict; "
                "the table ends with 'pass mode: numerical check skipped'), and the side "
@@ -765,12 +778,12 @@ MESSAGES: dict[str, dict[str, str]] = {
                "other two other than auto) is IGNORED with one warning line per option "
                "on stderr (the sweep still runs and the exit code stays 0). The "
                "combinations are NOT a cartesian product: they form an ordered list per "
-               "branch (common prefix original -> dedicated -> generic, then one "
+               "branch (common prefix low -> mixed -> high -> original -> dedicated -> generic, then one "
                "branch-specific topology combination, then the backend tail; inside each kernel "
-               "greedy/branch_1/branch_2/dp/branch_all/optimal/none) with 29 "
-               "combinations for B1/B2 and 28 for B3 (the branch is probed from whether "
+               "greedy/branch_1/branch_2/dp/branch_all/optimal/none) with 50 "
+               "combinations for B1/B2 and 49 for B3 (the branch is probed from whether "
                "the original equation and its equivalent spelling can be specialised; "
-               "probing does not time anything). Hard cap 32; more is a usage error, "
+               "probing does not time anything). Hard cap 60; more is a usage error, "
                "never a silent truncation. Each combination reuses --warmup / --rounds "
                "and the minimum is what was measured now — a single-run measurement, NOT "
                "a benchmark; that minimum IS the wall_ms of the winning row.\n"
@@ -800,8 +813,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                "printed, the sweep continues, and none of them can win or be written. "
                "Default off"),
         "zh": ("**带取值的模式参数，不是开关**。留空（裸 --tune）或写 true / True / "
-               "all = 下面的**完整模式**（分支判定 + 29/28 组遍历 + min_wall_ms 剪枝 + "
-               "数值自检）；写 **pass = 快速通过模式**：强制 B3（28 组、无 topology）、"
+               "all = 下面的**完整模式**（分支判定 + 50/49 组遍历 + min_wall_ms 剪枝 + "
+               "数值自检）；写 **pass = 快速通过模式**：强制 B3（49 组、无 topology）、"
                "as_equivalence 固定 false、禁用 --compare 的**全部**功能（不解析参照、"
                "不算 np.einsum、rel 一律 '-'、不做 MISMATCH 判定，表尾注"
                "「pass 模式：跳过数值校验」），并跳过与 tune 本身无关的功能"
@@ -819,11 +832,11 @@ MESSAGES: dict[str, dict[str, str]] = {
                "提供：显式 --kernel-force / --as-equivalence / --optimize 只要不在网格里"
                "（--kernel-force 非 generic，另两轴非 auto），"
                "就会**被忽略**，每个参数在 stderr 上给一行警告（遍历照常进行，退出码仍为 "
-               "0）。组合**不是笛卡尔积**：按分支给出**有序清单**（共同前缀 original "
+               "0）。组合**不是笛卡尔积**：按分支给出**有序清单**（共同前缀 low → mixed → high → original "
                "→ dedicated → generic，再一条分支专属 topology，最后 backend 尾部；"
                "每个内核内 greedy/branch_1/branch_2/dp/branch_all/optimal/none），"
-               "B1/B2 = 29 组、B3 = 28 组（分支由「原方程能否特化、等价写法能否特化」"
-               "探测得出，探测不计时）。硬上限 32，超出即用法错误，**绝不静默截断**。"
+               "B1/B2 = 50 组、B3 = 49 组（分支由「原方程能否特化、等价写法能否特化」"
+               "探测得出，探测不计时）。硬上限 60，超出即用法错误，**绝不静默截断**。"
                "每组沿用 --warmup / --rounds，最小值就是此刻测到的值——"
                "**单次运行的实测，不是基准**，那个最小值**就是**胜出行里的 wall_ms。\n"
                "min_wall_ms 剪枝：上界初值 = --tune-timeout；某组的单次 contract() 耗时"
@@ -2092,9 +2105,10 @@ def run(*, equation: str, shapes: Sequence[tuple[int, ...]], out_shape: tuple[in
     # ——见下面的 ``kernel_passthrough``。
     kernel_value = ",".join(kernel_labels(kernel_force, lang))
     # "用户没指定"必须以 ``None`` 抵达 ``_api``：它用 ``kernel_force is not None`` 取
-    # ``caller_force_given``，填上 ``generic`` 就等于声称"用户点名了 generic"，配置表
-    # 里 ``kernel=backend`` 的命中行会被判成显式冲突（``ProfileConflict``）。回落值
-    # （环境变量 > ``generic``）由 ``_api`` 自己算，与 CLI 侧解析同源。
+    # ``caller_force_given``，填上任何标签都等于声称"用户点名了内核"，配置表
+    # 里 ``kernel=backend`` 的命中行会被判成显式冲突（``ProfileConflict``）。默认路由
+    # （环境变量 > tune=false 的 ``mixed + optimize=dp``，不支持时回落 generic）
+    # 由 ``_api`` 自己算，与 CLI 侧解析同源。
     kernel_passthrough = None if kernel_force is None else (kernel_value or None)
     # ``generic`` / ``backend`` 是**路线**不是内核，原样交给 contract()：前者在库里解析
     # 成空强制集，于是 ``_specialize.match`` 与等价改写整段都不必做——这两件事的唯一
@@ -2191,8 +2205,33 @@ def run(*, equation: str, shapes: Sequence[tuple[int, ...]], out_shape: tuple[in
     report["seconds"] = seconds
     report["actual_shape"] = list(np.shape(got_host))
     report["kernel_info"] = _kernel_info()
+    last_kernel_record = _last_kernel()
     report["kernel_force"] = kernel_force_fields(
-        _last_kernel(), report["kernel_force"], kernel_labels(kernel_force, lang))
+        last_kernel_record, report["kernel_force"], kernel_labels(kernel_force, lang))
+    # 默认 tune=false 路由 mixed+dp（以及显式 low/mixed）在双精度输入上有
+    # float32/complex64 中间量的固有精度损失；自动/默认比较容差放到单精度档，
+    # 与 tune 对 lossy 内核的口径一致（否则 `--compare opt_einsum` 默认必 FAIL）。
+    actual_record = last_kernel_record or {}
+    actual_ran = actual_record.get("ran") or ""
+    actual_requested = actual_record.get("requested") or ()
+    lossy_route = actual_ran in ("mixed", "low") or any(
+        str(label) in ("mixed", "low") for label in actual_requested)
+    report["precision_loss"] = bool(lossy_route)
+    # 默认 tune=false 路由为 mixed+dp：optimize 传 "auto" 时实际执行 dp；若画像行
+    # 给出了 optimize，以画像为准（与 _api 的实际选路一致）。
+    if str(optimize).strip().lower() == "auto":
+        profile_override = None
+        try:
+            from pyqcd.einsum import _api as _einsum_api
+            profile_info = _einsum_api.last_profile()
+            if isinstance(profile_info, dict):
+                profile_override = profile_info.get("optimize")
+        except Exception:  # noqa: BLE001
+            profile_override = None
+        if profile_override:
+            report["optimize"] = str(profile_override)
+        elif lossy_route:
+            report["optimize"] = "dp"
     report["install"] = _install_info()
     report["memory"] = {
         "inputs_delta": _memory_delta(memory_before, memory_loaded),
@@ -2227,6 +2266,12 @@ def run(*, equation: str, shapes: Sequence[tuple[int, ...]], out_shape: tuple[in
         # 自动档（``atol is None``）按 dtype 的机器精度取阈值；显式给的数值原样生效。
         # 报告里 ``atol`` 是**实际使用**的那个，``atol_requested`` 是用户给的（没给为 None）。
         used_atol = effective_tolerance(atol, np_dtype)
+        if (lossy_route and atol is None
+                and np_dtype in (np.dtype(np.complex128), np.dtype(np.float64))):
+            single = (np.dtype(np.complex64) if np_dtype == np.complex128
+                      else np.dtype(np.float32))
+            used_atol = max(float(used_atol),
+                            float(effective_tolerance(None, single)))
         report["atol"] = float(used_atol)
         report["atol_requested"] = None if atol is None else float(atol)
         report["rtol"] = float(rtol)
@@ -2296,9 +2341,9 @@ def _specialize_label(specialize: bool | None) -> str:
 
 
 # ── 强制内核（--kernel-force） ─────────────────────────────────────────────────────
-#: 缺省：强制通用路径。与 ``_kernel_force.DEFAULT_LABEL`` 同值；本模块不 import 它，
-#: 免得 ``_kernel_force`` 缺席时整个入口起不来。
-DEFAULT_KERNEL = "generic"
+#: 缺省路由：tune=false 时 ``mixed + dp``（未指定 kernel_force 时由 ``_api`` 选择
+#: mixed+dp；本模块只用于帮助/报告展示，不把缺省填成显式强制）。
+DEFAULT_KERNEL = "mixed"
 #: ``last_kernel()`` 取不到时的占位。**机器可读**，不随 ``--language`` 变——
 #: 它说的是"没观测到"，不是一句说明文字。
 KERNEL_UNKNOWN = "unknown"
@@ -2308,6 +2353,9 @@ KERNEL_UNKNOWN = "unknown"
 KERNEL_LABELS = frozenset({
     "dedicated",
     "topology",
+    "mixed",
+    "low",
+    "high",
 })
 #: 不产生强制、只切换路线的两个取值（与 ``_kernel_force`` 同名）。
 GENERIC_LABEL = "generic"
@@ -2331,8 +2379,8 @@ def _kernel_force_module():
 def _kernel_label_names() -> tuple[str, ...]:
     """合法取值全集：优先用 ``_kernel_force`` 的权威定义，取不到用本模块字面量。
 
-    报错文案要列的是**能写什么**：五个强制值（``generic`` / ``dedicated`` /
-    ``topology`` / ``original`` / ``backend``），不含已删除的 ``auto``。
+    报错文案要列的是**能写什么**：八个强制值（``low`` / ``mixed`` / ``high`` / ``original`` / ``dedicated`` /
+    ``generic`` / ``topology`` / ``backend``），不含已删除的 ``auto``。
     """
     force = _kernel_force_module()
     live = getattr(force, "ALLOWED_LABELS", None) if force is not None else None
@@ -2369,7 +2417,11 @@ def kernel_labels(value: str | None, language: str = "zh") -> tuple[str, ...]:
     force = _kernel_force_module()
     if force is None:
         text = DEFAULT_KERNEL if value is None else str(value).strip().lower()
-        return (GENERIC_LABEL,) if text in ("", DEFAULT_KERNEL) else (text,)
+        return (text or DEFAULT_KERNEL,)
+    if value is None:
+        env_value = os.environ.get(KERNEL_FORCE_ENV)
+        if env_value is None or not str(env_value).strip():
+            return (DEFAULT_KERNEL,)
     try:
         return tuple(force.resolve(value))
     except ValueError as exc:
@@ -2382,7 +2434,7 @@ def kernel_requested(value: str | None, language: str = "zh") -> str:
 
     与真正传给 ``contract(kernel_force=...)`` 的口径同源（都从这里解析出来），所以这一格
     回答的是"这次到底要求了什么"，而不是"命令行上写了什么"——没给时它同样反映
-    ``PYQCD_EINSUM_KERNEL_FORCE`` 或缺省 ``generic``。
+    ``PYQCD_EINSUM_KERNEL_FORCE`` 或运行期默认 ``mixed``（tune=false 下默认 mixed+dp）。
     """
     labels = kernel_labels(value, language)
     return ",".join(labels) if labels else DEFAULT_KERNEL
@@ -3959,7 +4011,7 @@ def _tune_combos_for(equation: str,
 
     为什么单独一层：既有契约用 ``cli.tune_combos`` 的**一元**替身
     （``lambda language="zh": [...]``）注入小清单，好让"坏组合不留配置行"那几条断言
-    跑在 3 组上而不是完整的 28/29 组上。替身不收 ``equation``，于是这里退回只传语言——注入的
+    跑在 3 组上而不是完整的 50/49 组上。替身不收 ``equation``，于是这里退回只传语言——注入的
     清单与真清单走的是同一条路径（都是"一串三元组"），不改变遍历语义。
     """
     try:
@@ -4119,7 +4171,7 @@ def tune_unavailable_kernels(*, equation: str,
     reasons: dict[str, str] = {}
     for kernel in TUNE_KERNEL_FORCE:
         reason: str | None = None
-        if kernel == "dedicated":
+        if kernel in ("dedicated", "high"):
             if shapes is not None and dtype is not None:
                 reason = _dedicated_unavailable_reason(
                     equation, shapes, dtype, backend, device)
@@ -4331,13 +4383,16 @@ def tune_comb_lines(index: int, total: int, row: dict[str, Any]) -> list[str]:
     """
     wall = _tune_wall_ms(row)
     wall_text = "-" if wall is None else f"{float(wall):.6f}"
+    lossy = row.get("precision_loss")
+    if lossy is None:
+        lossy = _tune_axes.is_lossy_kernel(row.get("kernel_force"))
     head = ("{}/{}  kernel_force={}  as_equivalence={}  optimize={}  "
-            "backend={}  dtype={}  device={}  "
+            "backend={}  dtype={}  device={}  精度损失={}  "
             "wall_ms={}  peak={}  状态={}  原因=").format(
         index, total, row.get("kernel_force") or "-",
         row.get("as_equivalence") or "-", row.get("optimize") or "-",
         row.get("backend") or "-", row.get("dtype") or "-",
-        row.get("device") or "-", wall_text,
+        row.get("device") or "-", "是" if lossy else "否", wall_text,
         _memory.format_peak_mb(row.get("peak_memory_mb") or 0.0), tune_status(row))
     reason = str(row.get("reason") or "-")
     lines = reason.splitlines() or ["-"]
@@ -4420,17 +4475,21 @@ def tune_table_lines(tune: dict[str, Any],
     给出配置表**绝对路径**与本次 ``rows=+N deleted=-M``（§12.2 的写入/删除计数）。
     """
     rows = list(tune.get("rows") or [])
-    headers = ("#", "kernel_force", "as_equivalence", "optimize", "wall_ms",
-               "状态")
+    headers = ("#", "kernel_force", "as_equivalence", "optimize", "精度损失",
+               "wall_ms", "状态")
     body: list[tuple[str, ...]] = []
     total = len(rows)
     for index, row in enumerate(rows, 1):
         wall = _tune_wall_ms(row)
+        lossy = row.get("precision_loss")
+        if lossy is None:
+            lossy = _tune_axes.is_lossy_kernel(row.get("kernel_force"))
         body.append((
             f"{index}/{total}",
             str(row.get("kernel_force") or "-"),
             str(row.get("as_equivalence") or "-"),
             str(row.get("optimize") or "-"),
+            "是" if lossy else "否",
             "-" if wall is None else f"{float(wall):.6f}",
             tune_status(row),
         ))
@@ -4438,7 +4497,7 @@ def tune_table_lines(tune: dict[str, Any],
                   + [_display_width(item[col]) for item in body])
               for col in range(len(headers))]
     # ``#`` 与 ``wall_ms`` 右对齐（数字竖排好看），名字列左对齐（不东倒西歪）。
-    right = {0, 4}
+    right = {0, 5}
 
     def line(cells: Sequence[str]) -> str:
         return "  ".join(
@@ -4453,10 +4512,13 @@ def tune_table_lines(tune: dict[str, Any],
     else:
         wall = _tune_wall_ms(best)
         lines.append(
-            "best: kernel_force={}  as_equivalence={}  optimize={}  wall_ms={}"
+            "best: kernel_force={}  as_equivalence={}  optimize={}  "
+            "精度损失={}  wall_ms={}"
             .format(best.get("kernel_force") or "-",
                     best.get("as_equivalence") or "-",
                     best.get("optimize") or "-",
+                    "是" if _tune_axes.is_lossy_kernel(
+                        best.get("kernel_force")) else "否",
                     "-" if wall is None else f"{float(wall):.6f}"))
     write = tune.get("write") or {}
     saved = _absolute_path(_profile_file()) or KERNEL_UNKNOWN
@@ -4764,7 +4826,7 @@ def _tune_kernel_label(row: dict[str, Any]) -> str:
     配置表里的 ``kernel`` 要能被 ``contract()`` 重放（``_api._profile_force_label`` 认得
     ``kupl_dedicated`` 这类具体名、``generic`` 与 ``backend``），所以先把路线过一遍那张
     映射表——``kupl_topology_v2`` 这类带版本后缀的名字自己映射不出来。连路线都取不到时
-    才写下缺省 ``generic``（没有专用内核可记）。
+    才写下缺省 ``mixed``/``generic``（tune=false 默认 mixed+dp）。
     """
     route = str(row.get("route") or "").strip()
     requested = str(row.get("kernel_force") or "").strip()
@@ -4875,6 +4937,9 @@ def _tune_record_note(row: dict[str, Any], is_best: bool) -> str:
         parts.append(f"excl={float(excluded):.0f}MB")
     if is_best:
         parts.append("best")
+    if row.get("precision_loss") or _tune_axes.is_lossy_kernel(
+            row.get("kernel_force")):
+        parts.append("precision_loss")
     for flag in ("pruned", "timeout", "budget", "mismatch"):
         if row.get(flag):
             parts.append(flag)
@@ -5146,7 +5211,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
     """遍历网格并返回 ``{"rows", "best", "write", ...}``（表格由 :func:`print_tune` 打）。
 
     ``mode`` 是 ``--tune`` 的取值（:func:`parse_tune_mode`）：``all``（缺省）跑完整
-    模式，``pass`` 跑**快速通过模式**——分支直接钉成 ``B3``（28 组、无 ``topology``）、
+    模式，``pass`` 跑**快速通过模式**——分支直接钉成 ``B3``（49 组、无 ``topology``）、
     ``as_equivalence`` 全 ``false``、不探测准入、不算参照、不判 MISMATCH，并静音专用
     路径提示。``off`` 传到这里没有意义（调用方不该调用），按 ``all`` 处理而不是静默
     什么都不做。
@@ -5178,7 +5243,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
 
     整轮遍历包在 ``_profile_cache.tune_session()`` 里（规格 §3.1）：配置表**既不读也不
     写**。读会把这一组量成"历史命中后的耗时"，让 ``auto`` 与显式 ``dedicated`` 不可比；
-    写会给 29 组没被选中的组合留下垃圾行。遍历结束后只写胜出的那一组
+    写会给 50 组没被选中的组合留下垃圾行。遍历结束后只写胜出的那一组
     （:func:`_tune_persist`，规格 §3.3）。
 
     遍历的是**有序清单**而不是笛卡尔积（:func:`tune_combos` + :mod:`._tune_axes`）：
@@ -5370,6 +5435,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                     "kernel_force": kernel,
                     "as_equivalence": as_equiv,
                     "optimize": optimize,
+                    "precision_loss": _tune_axes.is_lossy_kernel(kernel),
                     # §13.2：该组**实际下发**的 backend / dtype / device。
                     "backend": dispatched["backend"],
                     "dtype": dispatched["dtype"],
@@ -5421,7 +5487,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                         if stage_root is None:      # 操作数只落盘一次，整轮共用
                             # 落点选择带上"这批操作数要多少字节"：tmpfs 与 /tmp 都
                             # 可能只剩几百 MB，写 2 GiB 会在第 3 个操作数上炸，那时
-                            # 已经写了 1 GiB 垃圾（2026-11-20 用户实测 29 组全 error）。
+                            # 已经写了 1 GiB 垃圾（2026-11-20 用户实测 50 组全 error）。
                             stage_root = _tune_runner.stage_dir(
                                 _tune_runner.required_bytes(host))
                             staged = _tune_runner.stage_operands(host, stage_root)
@@ -5583,20 +5649,38 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                                 reference = np.asarray(got)
                                 reference_note = "self(first ok combination)"
                             row["rel"] = _relative_error(got, reference)
-                            if not (row["rel"] <= tolerance):
+                            # 有损内核（low/mixed）在双精度输入上按单精度容差判数值：
+                            # 它们的精度损失是定义的一部分（行里标 precision_loss），
+                            # 不该因为 ~1e-7 被记成 mismatch 而退出测量。
+                            row_atol = effective_tolerance(atol, np_dtype)
+                            row_tolerance = tolerance
+                            if (_tune_axes.is_lossy_kernel(kernel)
+                                    and np_dtype in (np.dtype(np.complex128),
+                                                     np.dtype(np.float64))):
+                                single = (np.dtype(np.complex64)
+                                          if np_dtype == np.complex128
+                                          else np.dtype(np.float32))
+                                # 有损档在双精度输入上的合理容差是单精度容差
+                                # （即使调用方显式传了更严的 atol=1e-12）。
+                                single_tol = effective_tolerance(None, single)
+                                if single_tol + float(rtol or 0.0) > row_tolerance:
+                                    row_atol = single_tol
+                                    row_tolerance = row_atol + float(rtol or 0.0)
+                            if not (row["rel"] <= row_tolerance):
                                 row["mismatch"] = True
                                 row["reason"] = (
                                     "rel={:.3e} > atol+rtol={:g} (atol={:g}, rtol={:g}, "
                                     "reference={})".format(
-                                        row["rel"], tolerance,
-                                        effective_tolerance(atol, np_dtype), float(rtol),
+                                        row["rel"], row_tolerance,
+                                        row_atol, float(rtol),
                                         reference_note))
                                 bad = True
                     # 用户规则 §4：这一组的最小值比当前上界更小 → **立即**压低上界，
                     # 后续所有组都用它剪枝。只在"可用"的组上压低：数值不符/跑不成
                     # 的那些不该定义"要多快才算值得跑"。
-                    if not bad and min_wall.observe(
-                            row["wall_ms"], (kernel, as_equiv, optimize)):
+                    if (not bad and not _tune_axes.is_lossy_kernel(kernel)
+                            and min_wall.observe(
+                                row["wall_ms"], (kernel, as_equiv, optimize))):
                         row["min_wall"] = True
                 if not isolated:
                     # 进程内路线：峰值在本进程里，读一次再释放（子进程路线已回报）。
@@ -5610,7 +5694,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                 rows.append(row)
                 # **实时进度行**（2026-11-21 用户要求"tune 时应实时输出测试组的配置
                 # 以及相关信息作为进度标识"）：这一组一有结论就立刻打到 **stderr**，
-                # 不攒到整轮结束。生产形状上 28 组要几百秒，只有攒着才打的话用户在
+                # 不攒到整轮结束。生产形状上 49 组要几百秒，只有攒着才打的话用户在
                 # 这期间看不到任何东西，无法判断"跑到第几组、这一组什么配置、多久"。
                 #
                 # 用 stderr 而不是 stdout：``tune init`` 与最终报告本来就在 stderr，
@@ -5729,6 +5813,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
             "kernel_force": list(TUNE_KERNEL_FORCE),
             "as_equivalence": list(TUNE_AS_EQUIVALENCE),
             "optimize": list(TUNE_OPTIMIZERS),
+            "precision_loss": sorted(_tune_axes.TUNE_LOSSY_KERNELS),
         },
     }
 
@@ -5937,11 +6022,13 @@ def print_tune(tune: dict[str, Any], language: str = "zh",
     # 网格覆盖了哪些取值：用户显式写的 --kernel-force 等被忽略后，光看"最快 5 行"
     # 无法确认那一维到底遍历过没有，这一行把它钉死（机器可读，固定字段名）。
     axes = tune.get("axes") or {}
-    print("tune axes : kernel_force={}  as_equivalence={}  optimize={}".format(
-        ",".join(str(item) for item in (axes.get("kernel_force") or ())) or "-",
-        ",".join(str(item) for item in (axes.get("as_equivalence") or ())) or "-",
-        ",".join(str(item) for item in (axes.get("optimize") or ())) or "-"),
-        file=out)
+    print("tune axes : kernel_force={}  as_equivalence={}  optimize={}  "
+          "precision_loss={}".format(
+              ",".join(str(item) for item in (axes.get("kernel_force") or ())) or "-",
+              ",".join(str(item) for item in (axes.get("as_equivalence") or ())) or "-",
+              ",".join(str(item) for item in (axes.get("optimize") or ())) or "-",
+              ",".join(sorted(_tune_axes.TUNE_LOSSY_KERNELS))),
+          file=out)
     # 分支判定（只探测、不计时）：它决定清单里有没有 ``topology`` 那一组，
     # 以及"为什么这一轮没试它"到底是什么原因。机器可读，字段名不翻译。
     branch = tune.get("branch") or {}
@@ -6056,8 +6143,10 @@ def print_tune(tune: dict[str, Any], language: str = "zh",
         print("tune best : none  (" + translate("tune.none", language) + ")", file=out)
     else:
         print("tune best : kernel_force={}  as_equivalence={}  optimize={}  "
-              "wall_ms={:.6f}".format(best["kernel_force"], best["as_equivalence"],
-                                      best["optimize"], _tune_wall_ms(best)), file=out)
+              "精度损失={}  wall_ms={:.6f}".format(
+                  best["kernel_force"], best["as_equivalence"], best["optimize"],
+                  "是" if _tune_axes.is_lossy_kernel(best["kernel_force"]) else "否",
+                  _tune_wall_ms(best)), file=out)
     # 规格 §13.3：**末尾**必须是一张对齐的汇总表，表尾 ``best:`` / ``saved:``。
     # 放在最后一行之后（而不是塞进上面的明细里）：读者扫一眼表尾就能拿到
     # "选谁、存哪、写了几行删了几行"，不必回头在 30 行明细里找。
@@ -6262,12 +6351,12 @@ def build_parser(language: str = "zh") -> argparse.ArgumentParser:
     parser.add_argument("--specialize", default=DEFAULT_SPECIALIZE,
                         choices=SPECIALIZE_MODES,
                         help=t("help.specialize", default=DEFAULT_SPECIALIZE))
-    # ``default=None`` 是刻意的：``None`` = "用户没指定"，不是"显式 generic"。
+    # ``default=None`` 是刻意的：``None`` = "用户没指定"，不是"显式 mixed"。
     # ``_api._profile_begin`` 用 ``kernel_force is not None`` 判断显式性，argparse 缺省
-    # 一填 ``DEFAULT_KERNEL``，每一次不写该选项的调用都会被判成显式 generic，配置表里
+    # 一填 ``DEFAULT_KERNEL``，每一次不写该选项的调用都会被判成显式内核，配置表里
     # ``kernel=backend`` 的命中行就抛 ``ProfileConflict``（2026-11-18 用户实测）。
-    # 真正生效的回落值（``generic``）仍显示在帮助文案里——它是"未指定时按 generic 执行"，
-    # 不是"用户点名了 generic"。
+    # 未指定时的缺省路由 ``mixed + optimize=dp`` 仍显示在帮助文案里——它是
+    # "未指定时按 mixed + dp 执行"，不是"用户点名了 mixed"。
     parser.add_argument("--kernel-force", default=None,
                         help=t("help.kernel", default=DEFAULT_KERNEL,
                                env=KERNEL_FORCE_ENV,

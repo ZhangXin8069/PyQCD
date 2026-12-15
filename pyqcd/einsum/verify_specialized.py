@@ -49,10 +49,12 @@
 关闭时该段完全消失，MISS 的 ``原因`` 回到引入本功能之前的原文。它只是**附加信息**：
 不改 ``matched``、不改退出码、不改任何执行路径。
 
-强制内核（``--kernel-force {generic,dedicated,topology,backend}``，缺省 ``generic``）：
-取值语义与 ``python -m pyqcd.einsum.test --kernel-force`` 完全一致——``generic`` 跳过专用
-内核、``dedicated`` / ``topology`` 只允许**当前后端的**那一个（numpy → ``kupl_*``，cupy →
-``cuda_*``）、``backend`` 直接调后端自己的 ``einsum``。只接受**单个**取值，逗号链式已取消；
+强制内核（``--kernel-force {low,mixed,high,original,dedicated,generic,topology,backend}``，
+缺省 ``generic``）：取值语义与 ``python -m pyqcd.einsum.test --kernel-force`` 完全一致——
+``generic`` 跳过专用内核、``dedicated`` / ``topology`` 只允许**当前后端的**那一个
+（numpy → ``kupl_*``，cupy → ``cuda_*``）、``low`` 单精度 dedicated、``mixed`` 分段混合
+精度、``high`` 直派 dedicated、``original`` 交 opt_einsum、``backend`` 直接调后端自己的
+``einsum``。只接受**单个**取值，逗号链式已取消；
 显式取值压过 ``PYQCD_EINSUM_KERNEL_FORCE``；非法取值退出码 ``2`` 并列出合法集合。
 
 **执行边界**：本模块是纯查询（不生成操作数、不调 ``contract()``），所以它**不跑**
@@ -129,6 +131,9 @@ DEFAULT_KERNEL = "generic"
 KERNEL_LABELS = frozenset({
     "dedicated",
     "topology",
+    "mixed",
+    "low",
+    "high",
 })
 #: 不产生强制、只切换路线的两个取值（与 ``_kernel_force`` 同名）。
 GENERIC_LABEL = "generic"
@@ -247,8 +252,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                "数值验证：python -m pyqcd.testing.einsum.verify_specialized"),
     },
     "help.kernel": {
-        "en": ("which specialised kernel is requested: generic / dedicated / topology / "
-               "backend. "
+        "en": ("which specialised kernel is requested: low / mixed / high / original / "
+               "dedicated / generic / topology / backend. "
                "generic skips the specialised kernels entirely; "
                "dedicated / topology allow exactly that kernel of the operand backend "
                "(numpy -> kupl, cupy -> cuda) and report a failure instead of falling "
@@ -262,7 +267,8 @@ MESSAGES: dict[str, dict[str, str]] = {
                "guess). Omit the option and that line is absent, so the default report "
                "stays byte-identical. To really force one use "
                "python -m pyqcd.einsum.test --kernel-force <value>. Default {default}"),
-        "zh": ("要求哪个专用内核：generic / dedicated / topology / backend。"
+        "zh": ("要求哪个专用内核：low / mixed / high / original / dedicated / generic / "
+               "topology / backend。"
                "generic 完全跳过专用内核；dedicated / topology 只允许当前后端的对应内核"
                "（numpy → kupl，cupy → cuda），跑不成即报错而不回落，不会降级成 "
                "warning；backend 直接调后端自己的 einsum、不走专用分派。"

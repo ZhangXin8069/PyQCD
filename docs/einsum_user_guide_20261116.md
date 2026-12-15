@@ -6,7 +6,7 @@
 | 项 | 值 |
 |---|---|
 | 适用范围 | `python -m pyqcd.einsum.test`、`python -m pyqcd.einsum.verify_specialized`、`pyqcd.einsum.contract` |
-| 版本基线 | pyqcd 0.5.19（选项与行为按当前实现核对） |
+| 版本基线 | pyqcd 0.5.20（选项与行为按当前实现核对） |
 | 性能口径 | **本文不给出任何性能数字**；一切以你在目标机器上的实测为准 |
 | 已删除的历史名 | `profile.csv`（旧表名）、独立等价表、`--compare` 的 numpy 档、`dim=4` 等长探针与 `--optimize-topology-v2`；本文其余部分不再提 |
 
@@ -88,8 +88,9 @@ python -m pyqcd.einsum.test --equation "ij,jk->ik" --shape "[4,4],[4,4]->[4,4]"
 | 固定不动的维度 | 方程、形状、dtype、设备、后端 |
 | 遍历的三个轴 | `kernel_force × as_equivalence × optimize` |
 | 分支 | 探测得出（不计时）：**B1** 原方程可特化 / **B2** 只有等价写法可特化 / **B3** 都无法特化 |
-| 组数 | **B1、B2 各 29 组；B3 28 组**（冻结口径） |
-| 顺序 | 共同前缀（`original` → `dedicated` → `generic`，每个内核内 `greedy → branch_1 → branch_2 → dp → branch_all → optimal → none`）→ 一条分支专属 `topology` → `backend` 尾部（同样 7 个 optimize） |
+| 组数 | **B1、B2 各 50 组；B3 49 组**（冻结口径） |
+| 顺序 | 共同前缀（`low` → `mixed` → `high` → `original` → `dedicated` → `generic`，每个内核内 `greedy → branch_1 → branch_2 → dp → branch_all → optimal → none`）→ 一条分支专属 `topology` → `backend` 尾部（同样 7 个 optimize） |
+| 精度损失 | `low` 与 `mixed` 带精度损失：每组输出 `精度损失=是`，且**不更新** `min_wall_ms` 剪枝上界 |
 | 剪枝 | `min_wall_ms` 上界初值 = `--tune-timeout`；某组单次 `contract()` 超界即**终止该组**（标 `pruned`、绝不写表）并继续下一组；任何一组测到更小耗时都**立刻压低**上界，后续全部按新上界剪枝 |
 | 每组的数 | 沿用 `--warmup` / `--rounds`；该组样本最小值就是写进表里的 `wall_ms` |
 | 表读写 | 整轮在 tune session 里：表**既不读也不写**；结束后只写**胜出的那一组**，并删除同键其它所有行 |
@@ -98,12 +99,14 @@ python -m pyqcd.einsum.test --equation "ij,jk->ik" --shape "[4,4],[4,4]->[4,4]"
 ### 3.3 输出怎么读
 
 ```text
-tune comb : 1/28  kernel_force=original  as_equivalence=false  optimize=greedy  backend=numpy  wall_ms=<t1>  状态=ok  原因=-
-tune comb : 2/28  kernel_force=original  as_equivalence=false  optimize=branch_1  backend=numpy  状态=pruned  原因=耗时大于min_wall_ms,此组被终止  wall_ms=<t2>  min_wall_ms=<t1>
-tune prune: N 组因超过 min_wall_ms 被提前终止；最终上界 min_wall_ms=<t_best>，由 kernel_force=dedicated  as_equivalence=false  optimize=dp 设定
+tune comb : 1/50  kernel_force=low  as_equivalence=false  optimize=greedy  backend=numpy  dtype=complex128  device=cpu  精度损失=是  wall_ms=<t1>  peak=<p1>  状态=ok  原因=-
+tune comb : 2/50  kernel_force=low  as_equivalence=false  optimize=branch_1  backend=numpy  dtype=complex128  device=cpu  精度损失=是  wall_ms=<t2>  peak=<p2>  状态=ok  原因=-
+tune comb : 16/50  kernel_force=high  as_equivalence=false  optimize=greedy  backend=numpy  dtype=complex128  device=cpu  精度损失=否  wall_ms=<t_best>  peak=<p3>  状态=ok  原因=-
+tune comb : 17/50  kernel_force=high  as_equivalence=false  optimize=branch_1  backend=numpy  dtype=complex128  device=cpu  精度损失=否  状态=pruned  原因=耗时大于min_wall_ms,此组被终止  wall_ms=<t2>  min_wall_ms=<t_best>
+tune prune: N 组因超过 min_wall_ms 被提前终止；最终上界 min_wall_ms=<t_best>，由 kernel_force=high  as_equivalence=false  optimize=greedy 设定
 tune file : /tmp/xxx/pyqcd.einsum.profile.csv
-tune wrote: kind=config  shape='<shape>'  kernel=dedicated  optimize=dp  wall_ms=<t_best>  note=-
-tune best : kernel_force=dedicated  as_equivalence=false  optimize=dp  wall_ms=<t_best>
+tune wrote: kind=config  shape='<shape>'  kernel=mixed  optimize=dp  wall_ms=<t_best2>  note=-
+tune best : kernel_force=mixed  as_equivalence=false  optimize=dp  精度损失=是  wall_ms=<t_best2>
 ```
 
 - `tune comb`：第 n / N 组，**全列逐行打，与 `--verbose` 无关**；`状态` 是
@@ -134,6 +137,123 @@ python -m pyqcd.einsum.test --equation "<同一条>" --shape "<同一形状>"
 
 命中时打印一行 profile hit（含表文件的绝对路径与数据行号），`route` / `kernel` 证据行照旧。
 `--profile false` 只让本次不读表；`--explain true` 恢复详解；`--verbose true` 每次调用都打命中行。
+
+### 3.5b `mixed` 内核（分段混合精度）
+
+`kernel_force="mixed"`（也是 tune 网格里的一档，占 7 组）在**双精度**调用
+（`complex128` / `float64`）时把方程拆成两段：含"不参与缩并维度"的子项 `S` 与其余
+`R`，`R` 用低一档精度（`complex64` / `float32`）跑（低精度引擎 `auto`：算力主导走
+`dedicated` 原生步表并在 pack 时逐元素 conversion、**不额外复制整份低精度输入**；
+内存主导走 `generic`，如 4.1 GB 大张量主导的 `production` 实例），升回双精度后再与 `S`
+收尾：
+
+```
+B = labels(S) ∩ labels(R);  L = B ∪ (O ∩ labels(R))
+rest  : R     -> L     # 低精度
+final : S , L -> O     # 双精度
+```
+
+例：`agbh,cmdn,eqfr,ospt,ikjl,ce,mo,gi,kq,bdf,np,hj,lrt->as` 在 `S={agbh}` 上得到
+`L=gbhs`，即 `["cmdn,…,lrt->gbhs", "agbh,gbhs->as"]`。切分由代价模型自动挑
+（含两种模式 `outsider` / `prefix`、cast 流量项与内存次级准则）；判定无收益时如实
+**弃权**（`_mixed.last_mixed()['mode'] == 'declined'`，按双精度直跑、与 `generic`
+逐位一致）。
+
+- **单精度调用**（`complex64` / `float32`）下 `mixed` 是同精度直跑，不降精度。
+- **精度**：缺省 single 低精度中间量的物理下限使相对 diff-norm 在 `5e-7` 量级。需要
+  ~机器精度时设 `PYQCD_EINSUM_MIXED_PRECISION=double`：低精度段**不降档**（仅保留切分、
+  分块与快速执行器），实测 `distill6` rel **2.15e-15**，仍 **22.3×** 与峰值 **0.225×**；
+  `production` 上 **0.597 s vs opt_einsum 1.880 s = 3.15×**、rel 1.19e-15、峰值
+  104.9 MB vs 4008.9 MB（0.026×）；`last_mixed()['precision']` 如实记录 `single` / `double`。
+- **性能**：中间体主导的实例大幅受益（`distill6` 生产档实测 **40.7×**，峰值
+  **0.196×**）；输入主导的 `production` 实例（1 个 4.1 GB 大张量）CPU 经**低精度段
+  4 块 e 轴分块 cast（3 路并行 astype）+ 计算流水线**（每释放一块立即提交下一块
+  cast）+ 逐块求和**后，kshctest 8 线程默认路由两次独立实测
+  **0.617/0.660 s vs opt best expression 1.493/1.433 s = 2.42×/2.17×、峰值 0.369×**
+  （2 路 0.659 s/1.428 s = 2.17×/0.254×；§13.33 批 3+1 为 0.723 s/2.09×/0.370×；
+  此前整份 cast 0.927 s/0.510× 未达 ≤50%，已解决）——代价模型会计入大张量的转置拷贝
+  流量，并在低精度段内存主导时自动选通用低精度引擎（GPU prefix 默认 generic +
+  opt_einsum 表达式快路径；仅触发分块的形状保留 dedicated）；GPU 上 opt_einsum 的 torch 后端
+  不慢，`distill6` 的 DCU 实测（2026-12-15，TT 细长 GEMM 优化后）缺省 auto 3 块分块
+  **2.43×、峰值 0.433×**（`off` 时 **2.38×**、峰值 0.873×）。DCU `production` 经
+  **融合 c128→c64 首步 GEMM**
+  （`qcd_cuda_fused_c128_gemm`，直接读 4.1 GB `ekfl` 一次、边读边窄化，不产生整份 c64
+  副本）+ `e` 轴 4 块切片后实测 **2.36×、峰值 0.4976×**（0.010 vs 0.024 s，rel 6.45e-7；
+  单块 2.75× 但显存 0.5003× 边缘，缺省采用分块版）。触发条件：GPU 家族、
+  complex128→complex64、唯一 ≥2^26 元素操作数、首步 `Out=free(A)+free(B)` 且缩并轴
+  为两侧末尾连续轴、M≤16；否则静默回落 cast+generic。记账
+  `last_mixed()['fused_convert_gemm']`。GPU 上 `declined` 的方程先尝试批处理色基融合核
+  `qcd_cuda_batched_basis_c128`（`zyxcd,nzyxd->nzyxc` 形态，每线程 8 个 N 行复用
+  A 寄存器，DCU basis_vertex **0.555 ms vs opt 6.535 ms = 11.78×**，rel 1.2e-16）；
+  GPU 小输出重叠内积 `A[freeA,batch]*B[freeB,batch]->C[freeA,freeB]` 走
+  `qcd_cuda_inner_contract_c128`（8×8 tile + K 分组，DCU corr_overlap **0.518 ms vs
+  opt 2.002 ms = 3.86×**）；
+  输出元素 ≤ 输入 25% 的纯归约方程（如
+  `corr_overlap`）走 backend `torch.einsum`（DCU 2.05×）；其余保持 pyqcd generic
+  双精度直跑，`last_mixed()['declined_engine']` 记录实际引擎
+  （`cuda_fused_batch_c128` / `backend (...)` / `generic`）。GPU `generic` 低精度段
+  在 cast 后优先用缓存的 `opt_einsum.contract_expression` 快路径（省去 pyqcd
+  generic 逐步 Python 调度），`last_mixed()['low_engine_impl']` 记
+  `opt_expression` 或 `generic`，缺 opt_einsum/非 GPU/异常自动回落。GPU prefix 下
+  仅触发分块的形状（如 `spin2_c2_mid`）保留 dedicated；分段规划器选择缓存使
+  `optimize="auto"` 不再每次重算 greedy/branch_2/dp（DCU 小形状省 ~0.7 ms）。
+  prefix 第一段若只是单操作数纯转置（如 `flowed_seq` 的 `tambn->abmnt`），自动跳过
+  双精度转置并把原操作数直接纳入低精度段（`first_permutation_skipped` 记账）。
+- **分块低精度段（内存）**：低精度段最大中间体很大时（≥64 MiB 且 ≥ 输入总元素数 25%，如 `distill6` 的
+  366 MiB 级中间体），自动把标签固定成标量、逐块收缩（`('s','t')` 16 块）：`distill6`
+  峰值 2292 → 301 MB（对 opt_einsum 1537 MB 为 0.196×），时间基本不变。开关
+  `PYQCD_EINSUM_MIXED_BLOCK=auto`（缺省）/ `off` / `on`；支持 numpy / torch / cupy
+  （numpy 目标 16 块、GPU 目标 4 块——GPU 上每块 launch 有开销，要最快可设 `off`）。
+- **调低精度引擎**：环境变量 `PYQCD_EINSUM_MIXED_LOW=generic` 可改用通用路径做低精度段
+  （当 `dedicated` 原生库不可用时自动降级并记录）；在 `distill6` 上它还更快
+  （3.78 s vs 5.39 s，同样分块）。
+
+### 3.5c `low` 与 `high` 内核
+
+- `kernel_force="low"`：单精度 dedicated。输入 `complex64`/`float32` 时自动退化为
+  `dedicated`（dtype 不变）；输入 `complex128`/`float64` 时以 `complex64`/`float32`
+  的 `dedicated` 计算并把结果转回输入双精度 dtype。记账见 `_low.last_low()`：
+  `downgraded` / `precision_loss` / `low_dtype` / `native_convert` / `block`。
+  双精度输入有单精度量级的精度损失（典型 rel `5e-7~1e-6`）。
+- `kernel_force="high"`：直接指向当前后端的 `dedicated`（经 `_attempt_kernel` 真试
+  一次），保持输入精度与 dtype，`last_kernel()['ran'] == 'high'`，失败即抛
+  `KernelUnavailableError`。
+- tune 网格顺序为 `low → mixed → high → original → dedicated → generic → topology →
+  backend`；`low` 与 `mixed` 在逐组行、汇总表与 `tune best` 中标注 `精度损失=是`
+  （JSON 行字段 `precision_loss=true`），且**不更新** `min_wall_ms` 剪枝上界（有损档
+  的耗时不会误剪精确档）；数值自检对双精度输入上的有损档采用单精度容差。
+
+### 3.5d 默认路由（tune=false）：`mixed + dp` 与首调精度损失警告
+
+- **默认路由**：当 `tune=false`（未启用 tune/profile，即 `profile=False` /
+  `PYQCD_EINSUM_PROFILE=0` 且没有 tune 命中）且调用方**未指定** `kernel_force=`、
+  未设 `PYQCD_EINSUM_KERNEL_FORCE` 时，`contract()` 默认走 **`mixed` +
+  `optimize=dp`**（`optimize` 缺省 `auto` 在默认 mixed 路由下落到 `dp`；显式
+  `optimize=...` 仍按调用方值）。`out=`、`specialize=False`、非字符串方程、单算子、
+  省略号、纯外积/逐元素、形状特化路径（`x,ax,bx,cx->abc`）与自定义 callable/list
+  optimize 仍回落旧 `generic` 路径；profile/tune 命中仍可覆盖 kernel 与 optimize。
+- **首次调用警告**：每个进程**第一次**实际走默认 `mixed+dp` 路由时，通过
+  `warnings.warn(..., RuntimeWarning)` 输出一次**精度损失警告**（语言跟随
+  `--language`/`PYQCD_EINSUM_LANG`；不受 `PYQCD_EINSUM_NOTICE=0` 静音，可用 Python
+  warnings 过滤如 `-W ignore` 关闭；之后同进程不再重复）。警告说明：
+  - `mixed` 把主体收缩降为单精度（complex64/float32）计算后回转双精度；双精度输入
+    相对 diff-norm 约 `5e-7`（float32 中间量物理下限，不是机器精度）；需要机器精度用
+    `kernel_force='high'` 或 `PYQCD_EINSUM_MIXED_PRECISION=double`；
+  - 四个主要内核的优劣：
+    - **`low`**：单精度 dedicated（双精度输入整式降档后回转）；速度最快、内存/显存
+      最低，但精度损失最大（无高精度收尾，rel ~5e-7）；
+    - **`mixed`**：分段混合精度（主体单精度 + 双精度收尾/缓存 opt_einsum 表达式）；
+      速度与内存接近 `low`，精度损失 ~5e-7，是未 tune 时的默认均衡选择；
+    - **`high`**：直接指向 dedicated（保持输入精度，不降档）；无额外精度损失、快于
+      通用回退，但通常比 `low`/`mixed` 慢且内存更高；需要机器精度时选它；
+    - **`original`**：交给 `opt_einsum` 外部实现；兼容性与独立参照价值最高，但通常最慢
+      （尤其 GPU/多算子链），不享受 pyqcd 原生/降精度优化；
+  - 显式 `kernel_force=...` 可固定路线；可用 Python 警告过滤关闭本提示。
+- **CLI**：`python -m pyqcd.einsum.test`（`--tune` 缺省 false）默认报告
+  `kernel_force=mixed`、`optimize=dp`（JSON 与详情同口径）；有损路线在自动容差档
+  （未显式给 `--atol`）且双精度输入时把比较容差放到单精度档（与 tune 对 lossy 内核
+  口径一致），显式 `--atol` 仍严格；`report["precision_loss"]` 记录实际是否走有损路线。
+  默认 **不改** shape 特化/纯外积/单算子/`out=`/`specialize=False` 的旧路由。
 
 ### 3.6 `python -m pyqcd.einsum.test` 是什么
 
@@ -168,9 +288,9 @@ python -m pyqcd.einsum.test --equation "<同一条>" --shape "<同一形状>"
 
 | 选项 | 缺省 | 说明 |
 |---|---|---|
-| `--optimize` | 不写（内部按 `auto`） | 收缩序。对外叶子 **7 个**：`greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none`（`none` = 按方程原序，不加规划）。`auto` 是缺省选择器（按算子数让规划器兜底选择），不是可写的叶子：它不在 `--optimize` 的 `choices` 里，显式写它以退出码 2 结束 |
+| `--optimize` | 不写（内部默认 `mixed+dp`，见 §3.5d） | 收缩序。对外叶子 **7 个**：`greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none`（`none` = 按方程原序，不加规划）。`auto` 是缺省选择器（按算子数让规划器兜底选择），不是可写的叶子：它不在 `--optimize` 的 `choices` 里，显式写它以退出码 2 结束 |
 | `--specialize` | `auto` | `auto` 跟随 `PYQCD_EINSUM_SPECIALIZE`；`true` 强制允许特化（不保证命中，原生门照样会拒）；`false` 强制通用路径，是排查原生内核问题的第一手段 |
-| `--kernel-force` | `generic` | **只接受单个取值**：`generic`（完全跳过专用内核） / `dedicated` / `topology`（按操作数后端解析成 kupl/cuda） / `original`（交给 `opt_einsum.contract`） / `backend`（直接调后端 einsum）。强制而跑不成抛 `KernelUnavailableError`、退出码 2，**绝不回落**；强制尝试会旁路负缓存，保证真试一次 |
+| `--kernel-force` | `mixed`（未指定；tune=false 默认路由 `mixed + dp`，见 §3.5d） | **只接受单个取值**：`low`（单精度 dedicated：双精度降档计算后回转、单精度直跑） / `mixed`（分段混合精度，见下） / `high`（直接指向 dedicated） / `original`（交给 `opt_einsum.contract`） / `dedicated` / `topology`（按操作数后端解析成 kupl/cuda） / `generic`（完全跳过专用内核） / `backend`（直接调后端 einsum）。强制而跑不成抛 `KernelUnavailableError`、退出码 2，**绝不回落**；强制尝试会旁路负缓存，保证真试一次 |
 | `--as-equivalence` | `auto` | `auto` / `true` / `false` / `force`。`auto` 只在表里有等价行时改写；`force` 忽略负标记、真的重查一次。改写后返回的数组始终是**原方程**的答案 |
 | `--equivalence` | `auto` | 只影响**报告**的等价段：`auto` / `true` / `false`。不改 `contract()` 行为、不改数值 |
 | `--explain` | `auto` | 首次详解三段 `plan` / `kernel` / `why`；`auto` 跟随 `--verbose`，`true` 强制打印 |

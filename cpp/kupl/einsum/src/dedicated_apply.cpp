@@ -1,4 +1,10 @@
 #include "dedicated_apply.h"
+#include "convert_gather.h"
+
+/* ``mixed`` 的异宽 gather：本文件的匿名命名空间不在 pyqcd_einsum 内，
+ * 统一用 using 声明引入，避免每处都写限定名。 */
+using pyqcd_einsum::ConvertSource;
+using pyqcd_einsum::convert_gather_void;
 
 #include <algorithm>
 #include <chrono>
@@ -510,6 +516,12 @@ struct Step {
     CopyPlan copy_a;
     CopyPlan copy_b;
     CopyPlan copy_c;
+    /* ``mixed``（输入双精度 / 计算单精度）用：源侧元素宽度。**0 表示与
+     * ``element`` 相同**，即当前全部路径的缺省行为逐位不变；非零时才走
+     * ``convert_gather.h`` 的异宽拷贝。字段先加、执行期接线见
+     * ``docs``/任务书 §10.3 的三步。 */
+    std::size_t a_source_element = 0;
+    std::size_t b_source_element = 0;
     /* 规范序各轴长（按本操作数自己的规范序排列）。 */
     std::int64_t a_extent[kMaxRank] = {};
     std::int64_t b_extent[kMaxRank] = {};
@@ -601,7 +613,8 @@ const Shape& slot_shape(const Table& table, int slot) {
 }
 
 /* 解析 + 全量校验：任何不合规都返回非 0，绝不半途执行。 */
-int parse_table(const void* data, long long length, int dtype_id, bool baseline, Table* table) {
+int parse_table(const void* data, long long length, int dtype_id, bool baseline,
+                bool force_pack, Table* table) {
     if (data == nullptr || table == nullptr || length <= 0 ||
         static_cast<std::uint64_t>(length) > kMaxTableBytes) {
         return QCD_STATUS_INVALID;
@@ -824,6 +837,18 @@ int parse_table(const void* data, long long length, int dtype_id, bool baseline,
         }
         step.pack_a = step.a_direct == kDirectNone;
         step.pack_b = step.b_direct == kDirectNone;
+        /* ``mixed``：初始操作数的源 dtype 与计算 dtype 不同，必须过 pack 缓冲才有
+         * "边拷贝边转换"的落点——直通格直接读原缓冲，没有缓冲可写。 */
+        if (force_pack && a_slot < num_operands) {
+            /* 必须同时把 direct 判定压成 kDirectNone：GEMM 的 transA 是由 direct
+             * 推出来的，只置 pack_a 会让"已转置的 packed 缓冲"再叠一次转置。 */
+            step.a_direct = kDirectNone;
+            step.pack_a = true;
+        }
+        if (force_pack && b_slot < num_operands) {
+            step.b_direct = kDirectNone;
+            step.pack_b = true;
+        }
         if (baseline) {
             /* 旧口径：非恒等轴序一律 pack，不用 BLAS 的转置参数。 */
             if (step.a_direct != kDirectPlain) {
@@ -908,6 +933,9 @@ int parse_table(const void* data, long long length, int dtype_id, bool baseline,
             if (!copy_plan_valid(step.copy_a, rank_a)) {
                 return QCD_STATUS_INVALID;
             }
+            /* 源宽度缺省等于目标宽度（同 dtype 路径）；``mixed`` 接线后由计划头里的
+             * ``source_dtype`` 覆盖成 16（complex128 读 / complex64 写）。 */
+            step.a_source_element = element;
         }
         if (step.pack_b) {
             choose_copy_plan(step.b_source_steps, step.b_packed_steps, step.b_extent, rank_b,
@@ -1430,7 +1458,15 @@ void gemm_block(const CblasApi& api, int trans_a, int trans_b, std::int64_t batc
     const int blas_threads =
         api.get_num_threads != nullptr ? api.get_num_threads() : 1;
     const std::int64_t workers = std::min<std::int64_t>(batch, omp_threads);
-    if (batch > 1 && workers > 1 && omp_get_level() == 0 && !omp_in_parallel() &&
+    /* batch < omp_threads 时**不用** batch-parallel：workers 只有 batch 个，
+     * 每个 worker 又把 BLAS 线程钉成 1，等于只用 batch 个核。
+     * 实测（kshctest 8 线程，c64 GEMM 1600x10000x100，batch=3）：
+     *   batch-parallel（3 worker × 1 线程）  980 ms
+     *   串行 3 次 × 8 线程 BLAS              3 × 115 = 345 ms
+     * 单线程 cgemm 本身要 902 ms（8 线程的 7.9 倍）——batch 数不够铺满核时，
+     * 让每次 BLAS 调用吃满线程更快。batch >= omp_threads 才进并行区。 */
+    if (batch >= omp_threads && batch > 1 && workers > 1 && omp_get_level() == 0 &&
+        !omp_in_parallel() &&
         api.get_num_threads != nullptr && api.set_num_threads_local != nullptr &&
         checked_mul(m, n, &mac_per_batch) &&
         checked_mul(mac_per_batch, k, &mac_per_batch) &&
@@ -1481,7 +1517,8 @@ struct Slot {
 };
 
 template <typename T>
-int run_typed(const Table& table, void* const* operands, void* out) {
+int run_typed(const Table& table, void* const* operands, void* out,
+              ConvertSource convert) {
     const CblasApi& api = cblas_api();
     if (!BlasGate<T>::ready(api)) {
         return QCD_STATUS_INVALID;
@@ -1620,16 +1657,54 @@ int run_typed(const Table& table, void* const* operands, void* out) {
         if (step.pack_a) {
 
             T* buffer = reinterpret_cast<T*>(packed_a.data());
-            run_copy_plan(left, buffer, step.copy_a, step.a_source_steps,
-                          step.a_packed_steps, step.a_extent);
+            if (convert != ConvertSource::kNone &&
+                step.a_slot < table.num_operands) {
+                std::int64_t total = 0;
+                if (!checked_mul(step.batch, step.m, &total) ||
+                    !checked_mul(total, step.k, &total)) {
+                    return QCD_STATUS_INVALID;
+                }
+                if (convert_gather_void<T>(
+                        slots[static_cast<std::size_t>(step.a_slot)].external, convert,
+                        reinterpret_cast<const std::ptrdiff_t*>(step.a_source_steps),
+                        buffer,
+                        reinterpret_cast<const std::ptrdiff_t*>(step.a_packed_steps),
+                        step.a_extent, step.rank_a,
+                        static_cast<std::size_t>(total)) !=
+                    static_cast<std::size_t>(total)) {
+                    return QCD_STATUS_INVALID;
+                }
+            } else {
+                run_copy_plan(left, buffer, step.copy_a, step.a_source_steps,
+                              step.a_packed_steps, step.a_extent);
+            }
             packed_left = buffer;
         }
         const T* packed_right = right;
         if (step.pack_b) {
 
             T* buffer = reinterpret_cast<T*>(packed_b.data());
-            run_copy_plan(right, buffer, step.copy_b, step.b_source_steps,
-                          step.b_packed_steps, step.b_extent);
+            if (convert != ConvertSource::kNone &&
+                step.b_slot < table.num_operands) {
+                std::int64_t total = 0;
+                if (!checked_mul(step.batch, step.k, &total) ||
+                    !checked_mul(total, step.n, &total)) {
+                    return QCD_STATUS_INVALID;
+                }
+                const std::size_t wrote = convert_gather_void<T>(
+                        slots[static_cast<std::size_t>(step.b_slot)].external, convert,
+                        reinterpret_cast<const std::ptrdiff_t*>(step.b_source_steps),
+                        buffer,
+                        reinterpret_cast<const std::ptrdiff_t*>(step.b_packed_steps),
+                        step.b_extent, step.rank_b,
+                        static_cast<std::size_t>(total));
+                if (wrote != static_cast<std::size_t>(total)) {
+                    return QCD_STATUS_INVALID;
+                }
+            } else {
+                run_copy_plan(right, buffer, step.copy_b, step.b_source_steps,
+                              step.b_packed_steps, step.b_extent);
+            }
             packed_right = buffer;
         }
         const TraceClock::time_point packed =
@@ -1715,7 +1790,20 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
     const bool baseline = baseline_enabled();
     const TraceClock::time_point parse_begin =
         trace ? TraceClock::now() : TraceClock::time_point{};
-    const int parsed = parse_table(steps, steps_len, dtype_id, baseline, &table);
+    /* ``mixed``：源 dtype ≠ 计算 dtype。表按**计算** dtype 解析（计划字节本来就是
+     * 单精度那份），执行期在 pack 时逐元素转换。 */
+    int compute_dtype = dtype_id;
+    ConvertSource convert = ConvertSource::kNone;
+    if (dtype_id == QCD_DTYPE_COMPLEX128_TO_COMPLEX64) {
+        compute_dtype = QCD_DTYPE_COMPLEX64;
+        convert = ConvertSource::kComplex128;
+    } else if (dtype_id == QCD_DTYPE_FLOAT64_TO_FLOAT32) {
+        compute_dtype = QCD_DTYPE_FLOAT32;
+        convert = ConvertSource::kFloat64;
+    }
+    const bool force_pack = convert != ConvertSource::kNone;
+    const int parsed = parse_table(steps, steps_len, compute_dtype, baseline,
+                                   force_pack, &table);
     if (parsed != QCD_STATUS_OK) {
         return parsed;
     }
@@ -1726,15 +1814,15 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
     if (n_operands != table.num_operands) {
         return QCD_STATUS_INVALID;
     }
-    switch (dtype_id) {
+    switch (compute_dtype) {
         case QCD_DTYPE_FLOAT32:
-            return run_typed<float>(table, operands, out);
+            return run_typed<float>(table, operands, out, convert);
         case QCD_DTYPE_FLOAT64:
-            return run_typed<double>(table, operands, out);
+            return run_typed<double>(table, operands, out, convert);
         case QCD_DTYPE_COMPLEX64:
-            return run_typed<std::complex<float>>(table, operands, out);
+            return run_typed<std::complex<float>>(table, operands, out, convert);
         case QCD_DTYPE_COMPLEX128:
-            return run_typed<std::complex<double>>(table, operands, out);
+            return run_typed<std::complex<double>>(table, operands, out, convert);
         default:
             return QCD_DEDICATED_UNSUPPORTED;
     }

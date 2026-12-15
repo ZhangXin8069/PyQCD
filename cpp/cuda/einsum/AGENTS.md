@@ -95,6 +95,46 @@ nvcc -O3 -std=c++17 --shared -Xcompiler -fPIC -Xcompiler -fvisibility=hidden \
 - stream pool 由 `PYQCD_EINSUM_CUDA_STREAMS` 控制，最多 32 条且受 batch 数限制。
   pack 后记录 event，工作流分片并行，所有流完成后在默认流汇合。
 - 支持 complex128、complex64、float64、float32，混合精度 fail closed。
+- `mixed` 的 pack 期转换（`QCD_DTYPE_COMPLEX128_TO_COMPLEX64` / `FLOAT64_TO_FLOAT32`）：
+  `parse_table(..., force_pack, ...)` 强制外部操作数 pack，`pack_fast_kernel<Dst,Src,true>`
+  在 pack 时逐元素窄化（`rank≤16` 走无除法里程计快路径，更高秩回落逐元素版本）；
+  `pack_fast_kernel` 同样被普通 `qcd_cuda_permute` 使用。连续块 run 拷贝
+  （`pack_run_{flat,block,warp}_kernel` + `detect_run_layout`）与 `n==1` 的单 block
+  共享内存归约（`reduce_n1_block_kernel`）用于降低纯搬运/归约步延迟。
+- **融合 c128→c64 首步 GEMM**（2026-12-15，§13.19）：导出
+  `qcd_cuda_fused_c128_gemm(a,b,c,m,n,k,stream)` 计算
+  `C[M,N] c64 = A[M,K] c128 @ B[N,K]^T c128`（M≤16，输入 B 行主序巨大）；
+  256 线程/block 覆盖 256 列 N、KTILE=8 shared 分块、逐元素边读 c128 边窄化 c64，
+  避免 4.1GB 读 + 2.05GB 写 + 2.05GB 读的 cast 流量；DCU 上 `9×640000×400`
+  7.11–7.16 ms（初始 KTILE=16 为 14.79 ms）。Python 侧 `_fused_gpu_first_step` 在
+  输出 >2M 元素时沿 huge 操作数最外自由轴分块（production e 轴 4 块、每块 11 MiB，
+  剩余小方程逐块求和）：production mixed 端到端 **0.010 s = 2.36×**、峰值
+  **0.4976×**（单块 0.009 s/2.75×、0.5003× 边缘）。
+- **重叠内积融合核（2026-12-15，§13.29）**：导出
+  `qcd_cuda_inner_contract_c128(a,b,c,rows_a,rows_b,k,stream)` 计算
+  `C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T`（c128，`nzyxc,mzyxc->nm`）。
+  8×8 输出 tile（64 blocks 填满 gfx906 60 CUs）、K_TILE=64、每输出 4 路 K 分组
+  （256 线程/block），A/B real/imag 四个 `[8][65]` shared（奇数 stride 无 bank
+  conflict），块尾 `red[4][64]` 归并；DCU corr_overlap mixed **0.518 ms vs opt
+  2.002 ms = 3.86×**、rel 2.76e-15（§13.24 的 cuBLAS/8×16 朴素核均慢已弃用）。
+- **细长复数 GEMM 的转置输出（TT）**（2026-12-15）：`transposed_gemm_candidate(step)`
+  （`k>=1024 && m>1 && n>1 && batch*m*n<=2e6`）命中时，复数步用
+  `GemmDispatch<cuFloatComplex/cuDoubleComplex>::run_transposed`（`cublasC/ZgemmStridedBatched`
+  `OP_T,OP_T`）写入 scratch 暂存 `[B,N,M]`（`pack_scratch_layout` 追加 `t_offset`），
+  再由 `transpose_cm_kernel` 转回 canonical `[B,M,N]`。DCU 实测
+  `b=3,m=1600,n=100,k=10000`：9.35→6.16 ms（含转置 ~6.33 ms），是 CUDA/DCU 侧
+  `distill6` 稳定 ≥2×（2.43×）的关键；实数/其它形状保持原 `OP_N,OP_N` 路径。
+- **批处理色基 c128 收缩（2026-12-15，§13.22）**：导出
+  `qcd_cuda_batched_basis_c128(a,b,c,batch,m,n,k,stream)` 计算
+  `C[N,batch,M] = A[batch,M,K] @ B[N,batch,K]^T`（c128，M/K≤4），服务
+  ``zyxcd,nzyxd->nzyxc``（batch=4096、M=3、N=400、K=3）这类 QCD 色基顶点收缩。
+  每线程固定 batch 列、先把 A 的 `M×K` 小块载入寄存器，再循环
+  `kBasisRowsPerThread=8` 个 N 行（`grid=((batch+255)/256, ceil(N/8))`，
+  128-bit `double2` 访存、M×K 模板展开），A 的 load/指令流量降 4×。
+  DCU basis_vertex mixed **0.555 ms vs opt best 6.535 ms = 11.78×**、rel 1.17e-16
+  （§13.25；单行初版 §13.22 1.09 ms/5.90×）；Python 侧
+  `_mixed._fused_batched_basis_contract` 在 `_declined` 最先尝试，
+  `LAST_MIXED['declined_engine']='cuda_fused_batch_c128'`，失败/不匹配回落。
 
 ## 5. 已实现 / 未实现边界（如实登记）
 

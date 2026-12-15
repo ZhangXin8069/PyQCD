@@ -247,7 +247,7 @@ MISS 时本入口会查"换个写法能不能命中特化路径"（`pyqcd/einsum
 **它只改选路，不改数值。** 结果是哪条路算的永远等价，所以靠数值测试抓不到它的
 缺陷——判断它有没有生效只能看 `last_kernel()` 或报告里的 `kernel :` 行。
 
-### 取值（五种，全部是**强制**值——没有 `auto`）
+### 取值（六种，全部是**强制**值——没有 `auto`）
 
 | 取值 | 行为 | 失败时 |
 |---|---|---|
@@ -256,18 +256,21 @@ MISS 时本入口会查"换个写法能不能命中特化路径"（`pyqcd/einsum
 | `topology` | 只准**当前后端的** topology（同上，`kupl_` / `cuda_`） | 同上 |
 | `original` | 交给 `opt_einsum.contract`；吃 `--optimize`，但不进专用分派 | `opt_einsum` 缺失或后端不支持时抛错 |
 | `backend` | 直接调后端自己的 `einsum`，**不进**专用分派（与其它取值互斥） | 后端自己抛什么就是什么 |
+| `mixed` | 双精度输入时的**分段混合精度**（`_mixed.contract_mixed`）；单精度输入同精度直跑 | 同 `generic`（无额外失败面） |
+| `low` | 单精度 dedicated：双精度输入降档计算后回转双精度，单精度输入直跑 dedicated（`_low.contract_low`） | dedicated 不可用时抛 `KernelUnavailableError` |
+| `high` | 直接指向 dedicated 内核（保持输入精度/dtype） | dedicated 不可用时抛 `KernelUnavailableError` |
 
 `dedicated` / `topology` 是**逻辑名**（`_kernel_force.KERNEL_LABELS`），具体标签由操作数
 后端在运行时解析——不要再写死 `kupl_dedicated` 这类名字（已不合法）。每个入口只接受
 单个取值，逗号链已取消。写错取值不会静默忽略——`ValueError` 里列出合法集合
-`backend, dedicated, generic, original, topology`。
+`backend, dedicated, generic, high, low, mixed, original, topology`。
 
 > **为什么没有 `auto`（2026-11-18 用户决策）**：`kernel_force` 是**强制**属性，不该有
 > "未指定 → 自动分派"的隐藏档。自动选路交给 `--tune` 的**实测结论**：tune 在同一
-> 方程/形状/dtype/设备/后端上遍历分支化有序清单（`B1/B2 = 29` 组、`B3 = 28` 组），
+> 方程/形状/dtype/设备/后端上遍历分支化有序清单（`B1/B2 = 50` 组、`B3 = 49` 组），
 > 把胜出那一组写进配置表，普通调用按表施加。留 `auto` 会让
 > "运行时猜的分派次序"与"表里的实测结论"两套规则互相竞争，而报告里看不出谁说了算。
-> 写 `auto`（大写或任何未知拼写）直接报错，消息点名 **tune** 并列出五个合法值。
+> 写 `auto`（大写或任何未知拼写）直接报错，消息点名 **tune** 并列出八个合法值。
 > `0/false/off/no` 这类"关掉"的旧拼写只映射到 `generic`，不是 `auto` 的替身。
 
 **旧写法要迁移**（这几条现在直接报用法错误）：
@@ -279,9 +282,64 @@ MISS 时本入口会查"换个写法能不能命中特化路径"（`pyqcd/einsum
 
 > **与 `docs/einsum_production_optimization_20261112.md` 不冲突（2026-11-18 复核）**：
 > 那份文档通篇只用 `generic` / `dedicated` 表示**运行时路径**（`kupl_dedicated` 等），
-> 没有把旧值当合法输入写过。口径：**输入侧**只认上表五个强制值（`_kernel_force.ALLOWED_LABELS`），
+> 没有把旧值当合法输入写过。口径：**输入侧**只认上表八个强制值（`_kernel_force.ALLOWED_LABELS`），
 > **输出侧**（`LAST_INFO['path']` / `route :`）仍是 `kupl_*` / `cuda_*`。有疑义以代码为准，
 > 内部契约见 `pyqcd/einsum/AGENTS.md` §9.1b。
+
+### `mixed` 怎么调（2026-12-15 实测）
+
+- 双精度输入（complex128/float64）时把方程拆成"单拎子项 S"与"其余 R"：R 降到低一档
+  精度跑（引擎 `auto`：算力主导用 `dedicated`，numpy 走 KUPL 的 pack 期转换、
+  cupy/torch-CUDA 走 CUDA 侧的 `convert_pack_kernel`；内存主导用 `generic`），
+  升回双精度再与 S 收尾；单精度输入同精度直跑。
+- `last_mixed()` 给出 `mode`（`outsider`/`prefix`/`declined`）、`low_kernel`、
+  `native_convert`、`block`（分块标签/块数）。`declined` = 代价模型判定无收益，
+  按双精度直跑。
+- 环境变量：
+  - `PYQCD_EINSUM_MIXED_LOW=generic`：低精度段改用通用（原生 v2）执行器——在
+    `distill6` 上比 dedicated 快 1.43×（3.78 s vs 5.39 s）且峰值更低。
+  - `PYQCD_EINSUM_MIXED_BLOCK=auto|off|on`（缺省 `auto`）：低精度段最大中间体 ≥64 MiB
+    时把标签固定为标量分块收缩（`distill6` 峰值 2288 → 179 MB，时间基本不变）。
+- 生产档 `distill6`（Nev=100）终稿（CPU）：缺省 mixed **40.7×** vs opt_einsum、峰值
+  **0.196×**；DCU 终稿 **2.43×**、峰值 **0.433×**（TT 细长 GEMM 优化后，§logs 13.16）。
+  CPU `production` 经低精度段 e 轴 4 块分块 cast + 3 路并行计算流水线（每释放一块
+  立即提交下一块 cast，§logs 13.35；默认路由 kshctest 两次实测 **0.617/0.660 s vs
+  opt 1.493/1.433 s = 2.42×/2.17×、峰值 0.369×**；§13.33 批 3+1 为 2.09×/0.370×；
+  更早两路为 2.17×/0.254×，整份 cast 2.03×/0.510×）。
+  DCU `production` 经融合 c128→c64 首步 GEMM（`qcd_cuda_fused_c128_gemm`，+ e 轴分块）
+  **2.36× / 0.4976×**（0.010 vs 0.024 s，rel 6.45e-7，§logs 13.19）。
+  GPU 小输出纯归约 declined 走 backend（§logs 13.21）；§13.29 起 `corr_overlap` 走
+  CUDA 重叠内积融合核 `qcd_cuda_inner_contract_c128`（8×8 tile+K 分组，DCU **0.518 ms
+  vs opt 2.002 ms = 3.86×**、rel 2.8e-15）；
+  GPU declined 批处理色基收缩走 CUDA 融合核 `qcd_cuda_batched_basis_c128`
+  （DCU `basis_vertex` **0.555 ms vs opt 6.535 ms = 11.78×**，rel 1.2e-16，§logs 13.25；
+  §13.22 单行版 1.09 ms/5.90×）；
+  GPU prefix 低精度段默认 generic + 缓存 `opt_einsum.contract_expression`
+  （分块触发形状保留 dedicated），`_best_stage_planner` 缓存消除 auto 的 ~0.7 ms
+  重规划：DCU `spin2_c3` **1.577 ms vs opt 1.683 = 1.07×**（§13.28 跳过 generic mid 连续化）、
+  `spin2_c2` **4.76×**、`flowed_seq` **2.74×**（§13.27 纯转置跳过）、
+  `spin2_c2_mid` **2.86×**、`spin2_c3_large` 1.66×、`flowed_seq_large` **1.75×**
+  （§logs 13.23/13.27/13.28）；
+  **默认路由（tune=false，§logs 13.31）**：未指定 `kernel_force` 默认 `mixed + optimize=dp`；
+  进程首次调用输出一次精度损失警告并介绍 `low/mixed/high/original` 优劣；CLI 默认
+  报告 `kernel_force=mixed` / `optimize=dp`，自动容差档按单精度放宽（显式 atol 严格）；
+  mixed 契约 **19 项**；
+  prefix 首段 torch/cupy 中间体连续化修复 dedicated 回退（§logs 13.21）。
+  精度 rel ~5e-7~1.4e-6（float32 量级，不是 1e-9；需 ~机器精度设
+  `PYQCD_EINSUM_MIXED_PRECISION=double` → 2.15e-15 / 22–24× / 0.23–0.25×）。
+
+### `low` / `high` 怎么调（2026-12-15 新增）
+
+- `kernel_force="low"`：单精度 dedicated。单精度输入（complex64/float32）退化为
+  dedicated（dtype 不变）；双精度输入（complex128/float64）整式用单精度 dedicated
+  计算后回转输入双精度 dtype。`_low.last_low()` 记 `downgraded` / `precision_loss` /
+  `low_dtype` / `native_convert` / `block`；双精度输入 rel ~5e-7~1e-6。
+- `kernel_force="high"`：直接指向当前后端的 `dedicated`（保持输入精度），
+  `last_kernel()['ran'] == "high"`，`attempted` 为具体的 `kupl_dedicated` / `cuda_dedicated`。
+- 二者都走强制内核语义：跑不成抛 `KernelUnavailableError`，不静默回落。
+- tune 网格：`low` 第 1 块、`mixed` 第 2 块、`high` 第 3 块、`original` 第 4 块，其余
+  `dedicated` → `generic` → `topology` → `backend`；B1/B2 = 50、B3 = 49 组；
+  `low`/`mixed` 标 `精度损失=是`（JSON `precision_loss=true`）且不更新 `min_wall_ms`。
 
 `LAST_INFO['path']` / `kernel   :` 行里的 `kupl_dedicated`、`cuda_topology` 等**不受影响**：
 那是运行时真实路径名，不是输入。`backend` 与其它取值互斥，且它**不**沿用调用方的
@@ -312,10 +370,13 @@ last_kernel()   # {'requested': ('topology',), 'ran': 'kupl_topology', 'attempte
 `requested` 是逻辑名，`ran` / `attempted` 是具体标签——两者不同源是刻意的：
 前者回答"我要什么"，后者回答"哪条路真的跑了"。
 
-**显式参数 > 环境变量 > 缺省 `generic`**，都在**调用时**解析（同进程改环境变量即时生效）。
-`--kernel-force` 的 argparse 缺省已是 `generic`（不再是 `None`），所以 CLI 总以显式值
-参战；`PYQCD_EINSUM_KERNEL_FORCE` 对 `contract(kernel_force=None)` 的 **API** 调用仍然生效。
-没有"跟随环境变量就别给这个选项"这一说了——省略该选项就是 `generic`。
+**显式参数 > 环境变量 > tune=false 运行期默认 `mixed + optimize=dp`**（§logs 13.31），
+都在**调用时**解析（同进程改环境变量即时生效）。未指定 `kernel_force` 且无
+`PYQCD_EINSUM_KERNEL_FORCE` 时默认 `mixed + dp`，进程首次调用用 `warnings.warn`
+输出一次精度损失警告并介绍 `low/mixed/high/original` 四个主要内核的优劣；
+`out=`/`specialize=False`/单算子/省略号/纯外积/形状特化/自定义 optimize 回落 generic。
+`--kernel-force` 的 argparse 缺省为 `None`（未指定），CLI 默认报告 `mixed/dp`；
+`PYQCD_EINSUM_KERNEL_FORCE` 对 `contract(kernel_force=None)` 的 **API** 调用仍然生效。
 
 ### `kernel :` 行怎么读
 
@@ -410,7 +471,7 @@ PYQCD_EINSUM_KERNEL_FORCE=topology python -m pyqcd.einsum.test \
 真要验证内核能不能跑，只能用 `python -m pyqcd.einsum.test --kernel-force <value>`。
 
 契约：`python -B -m pyqcd.testing._einsum_kernel_force_explicit_contract`（5 项，取值口径：
-`auto` 报错并点名 tune、缺省 `generic`、CLI 缺省、环境变量 `auto` 报错、五标签次序）。
+`auto` 报错并点名 tune、内部 parse(None) 缺省 `generic`、CLI 运行期默认 `mixed+dp`、环境变量 `auto` 报错、五标签次序）。
 旧的 `_einsum_kernel_force_contract`（9 项）仍断言 `auto` 三态，待随 `_api` 接线重基线。
 
 ## 配置表：怎么用 / 怎么排查（2026-11-17 TV 重设计）
@@ -579,7 +640,7 @@ shape,dtype,device,equation,backend,kernel,optimize,wall_ms,target_equation,oper
   缓存关闭、未命中都**不改写**。`true` / `false` 是显式强制，`force` 供 tune 刷新。
 - **tune 期间缓存关闭**：`tune_session()` 让读一律未命中、写静默不写；`--tune-timeout`
   缺省 15 s、`--tune-budget` 缺省 1000 s，异常 / 超时 / MISMATCH **只打印不退出**；
-  遍历分支化有序清单（`B1/B2 = 29` 组、`B3 = 28` 组），写入选优行并
+  遍历分支化有序清单（`B1/B2 = 50` 组、`B3 = 49` 组），写入选优行并
   **删同键其它所有行（含更快的历史行）**，防异环境污染。
 
 ## 强制工作流
@@ -1927,7 +1988,7 @@ applyInitQcd/applyEndQcd` + `qcd_kupl_{topology,dedicated,family}_apply`）；
    纯 Python 穷举。定位靠 `tune init :` 起止行 + `STAT=Rl+/%CPU=100/GPU 0%`。
 4. **硬超时的两条路都别顺手换**：`fork` 在本机必失败（父进程碰过 CUDA 后子进程
    `cudaErrorInitializationError`）；`spawn` 每组全新解释器实测 **497.6 ms**（含一次
-   CUDA gemm，n=5，min 425.4 / max 1174.5）→ 现行 28/29 组约 14 s 固定开销。
+   CUDA gemm，n=5，min 425.4 / max 1174.5）→ 现行 50/49 组约 20 s 固定开销。
 5. **语义顺序写死在 `_api.py`**：`as_equivalence=true` = "先改写成语料形态、再跑特化
    内核"。实测 `cbda,...->` 原方程 `kernel_force=topology` 必失败，同一条 `as_equivalence=true`
    → `rel=1.54e-16`。另：`equiv_ok` / `match` 命中只表示**签名命中**，CUDA 侧还有步表
@@ -1943,8 +2004,8 @@ applyInitQcd/applyEndQcd` + `qcd_kupl_{topology,dedicated,family}_apply`）；
 
 ### `kernel_force="original"`
 
-`_kernel_force.ALLOWED_LABELS` 现在是五个（`generic` / `dedicated` / `topology` /
-`original` / `backend`）。`original` 把收缩交给 `opt_einsum.contract`，与 `backend`
+`_kernel_force.ALLOWED_LABELS` 现在是八个（`low` / `mixed` / `high` / `original` /
+`dedicated` / `generic` / `topology` / `backend`）。`original` 把收缩交给 `opt_einsum.contract`，与 `backend`
 同地位（都不进专用分派），tune 里排在 `backend` **之前**。
 
 **名字必须转型**（实测结论，别凭记忆写）：
@@ -1989,8 +2050,8 @@ applyInitQcd/applyEndQcd` + `qcd_kupl_{topology,dedicated,family}_apply`）；
 
 ### 组数与剪枝口径（改了就要同步三处）
 
-B1/B2 = **29** 组、B3 = **28** 组（`original` 各占 7 组）；`TUNE_MAX_COMBOS = 32`；
-剪枝截止 = `2 × min_wall_ms`（`_tune_axes.MIN_WALL_FACTOR`），`原因=` 里同时给
+B1/B2 = **50** 组、B3 = **49** 组（八个强制内核各占 7 组，顺序 `low` → `mixed` → `high` → `original` → `dedicated` → `generic` → `topology` → `backend`；`low`/`mixed` 标 `精度损失=是` 且不更新 `min_wall_ms`）；`TUNE_MAX_COMBOS = 60`；
+剪枝截止 = `1 × min_wall_ms`（`_tune_axes.MIN_WALL_FACTOR`，2026-11-21 改回），`原因=` 里同时给
 `min_wall_ms` 与 `cutoff_ms`。同步点：`pyqcd/einsum/test.py` 的模块 docstring 与
 `--help` 文案、`docs/{en,zh}/performance.md`、`pyqcd/testing/_einsum_tune_plan_contract.py`
 的 `SPEC_SIZES`。改一处漏一处会让契约红在"文案过期"而不是真的行为变了。

@@ -31,7 +31,11 @@ enum {
     QCD_DTYPE_COMPLEX128 = 0,
     QCD_DTYPE_COMPLEX64 = 1,
     QCD_DTYPE_FLOAT64 = 2,
-    QCD_DTYPE_FLOAT32 = 3
+    QCD_DTYPE_FLOAT32 = 3,
+    /* ``mixed``：源操作数双精度、计算单精度。**不是独立数值类型**——计划仍按
+     * COMPLEX64/FLOAT32 编码，只多一条"pack 时逐元素转换"的规则。 */
+    QCD_DTYPE_COMPLEX128_TO_COMPLEX64 = 4,
+    QCD_DTYPE_FLOAT64_TO_FLOAT32 = 5
 };
 
 enum {

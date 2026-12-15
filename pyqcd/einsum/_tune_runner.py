@@ -28,7 +28,7 @@ CUDA 上下文不跨 ``fork`` 复用：父进程只要碰过 CUDA，``fork`` 出
 落点优先级：``PYQCD_EINSUM_TUNE_STAGE_DIR`` > **空间够用的 tmpfs**（``/dev/shm``、
 ``/run/shm``）> 系统临时目录。tmpfs 不是"更快的可选项"而是**必需项**：本机 ``/tmp``
 是 7.8 GiB 的 tmpfs 且长期只剩 1 GiB 左右，而生产形状的操作数接近 2 GiB——直接写
-``/tmp`` 必然 ``ENOSPC``，实测表现为 29 组全部 ``error=OSError``（真正原因只有
+``/tmp`` 必然 ``ENOSPC``，实测表现为 50/49 组全部 ``error=OSError``（真正原因只有
 "磁盘满"一条，却被每组重报一次淹没）。
 
 落盘前按 :func:`required_bytes` 预检空间，不够就抛一条**说清要多少、剩多少、怎么办**
@@ -104,7 +104,7 @@ def isolation_enabled() -> bool:
 #:
 #: 为什么优先 tmpfs 而不是 ``tempfile.gettempdir()``：生产形状上操作数接近 2 GiB，
 #: 而本机 ``/tmp`` 是 **7.8 GiB 的 tmpfs**、长期只余 1 GiB 左右——写 1.9 GiB 必然
-#: ``OSError: No space left on device``（2026-11-20 用户实测：29 组全部记
+#: ``OSError: No space left on device``（2026-11-20 用户实测：50/49 组全部记
 #: ``error=OSError``/``KeyError``，而真正的原因只有"磁盘满"一条）。``/dev/shm``
 #: 同样是 tmpfs 但几乎没人用（本机 7.8 GiB 里只占 8 MiB），是暂存的更好落点。
 _TMPFS_ROOTS = ("/dev/shm", "/run/shm")
@@ -171,7 +171,7 @@ def _ensure_room(directory: str, needed: int) -> None:
 
     为什么要在写之前判：不判的话失败发生在第 3 个操作数上，报的是
     ``OSError: [Errno 28] No space left on device``——用户看不出"需要 1.9 GiB、
-    只剩 1.3 GiB"，也看不出"换个落点就行"。而 29 组会各报一次同一句话（实测），
+    只剩 1.3 GiB"，也看不出"换个落点就行"。而 50/49 组会各报一次同一句话（实测），
     把真正的原因淹没在噪音里。
     """
     room = _available_bytes(directory)

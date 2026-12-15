@@ -1,19 +1,20 @@
 """契约：``kernel_force`` 是**显式强制**属性——没有 ``auto``，缺省 ``generic``。
 
 2026-11-18 决策：强制值不该带一个"未指定 → 自动分派"的隐藏档。自动选路交给 ``--tune``
-的实测结论（tune 把胜出的一组写进配置表），于是输入侧只剩四个**具体**标签
-（``generic`` / ``dedicated`` / ``topology`` / ``backend``）。``resolve()`` /
+的实测结论（tune 把胜出的一组写进配置表），后来输入侧为八个**具体**标签
+（``low`` / ``mixed`` / ``high`` / ``original`` / ``dedicated`` / ``generic`` / ``topology`` /
+``backend``）。``resolve()`` /
 ``forced_labels()`` / ``generic_only()`` 也随简化：没有 ``None`` 这种"不强制"的三态。
 
 本模块只钉**取值解析**这一层（不调 ``contract()``，因此不依赖 ``_api`` 的接线）：
 
-1. 显式 ``kernel_force="auto"`` 抛 ``ValueError``，正文点名 **tune** 并列出四个合法值；
+1. 显式 ``kernel_force="auto"`` 抛 ``ValueError``，正文点名 **tune** 并列出全部合法值；
 2. ``None``（以及空串）解析为 ``("generic",)``；
 3. CLI 不给 ``--kernel-force`` 时 argparse 是 ``None``（未指定），解析与报告口径仍是
    ``generic``——``None`` 不能被填成 ``generic``，否则 ``_api`` 会把每次默认调用都
    当成"显式 generic"，已 tune 的 ``kernel=backend`` 行永远套不上（2026-11-18）；
 4. 环境变量 ``PYQCD_EINSUM_KERNEL_FORCE=auto`` 同样抛错（与显式参数一条消息）；
-5. 四个合法标签都能**单独**解析；逗号链式（"依次尝试 A 再试 B"）已取消，一律抛
+5. 八个合法标签都能**单独**解析；逗号链式（"依次尝试 A 再试 B"）已取消，一律抛
    ``ValueError`` 并说明"只接受单个值"。
 
 可直接运行::
@@ -49,7 +50,7 @@ def _no_force_env():
 
 
 def _expect_value_error(call, what: str) -> str:
-    """要求 ``call`` 抛 ``ValueError`` 且正文含 ``tune`` 与四个合法值；返回正文。"""
+    """要求 ``call`` 抛 ``ValueError`` 且正文含 ``tune`` 与合法值集合；返回正文。"""
     try:
         call()
     except ValueError as exc:
@@ -113,20 +114,21 @@ def test_default_is_generic():
 
 
 # ── 3. CLI 缺省 = 未指定（解析/报告口径仍是 generic）──────────────────────────
-def test_cli_defaults_to_generic():
-    """不给 ``--kernel-force`` 时 argparse 是 ``None``，解析结果与报告仍是 ``generic``。"""
+def test_cli_defaults_to_mixed():
+    """不给 ``--kernel-force`` 时 argparse 是 ``None``，默认路由报告为 ``mixed``。"""
     generic = cli.GENERIC_LABEL
-    assert cli.DEFAULT_KERNEL == generic, cli.DEFAULT_KERNEL
+    assert cli.DEFAULT_KERNEL == "mixed", cli.DEFAULT_KERNEL
     parser = cli.build_parser(language="en")
     args = parser.parse_args(["--equation", "ij,jk->ik"])
-    # ``None`` = 未指定。**不能**填成 generic：`_api` 用 `kernel_force is not None`
-    # 判断显式性，填上它会把每一次默认调用都判成"用户点名了 generic"。
+    # ``None`` = 未指定。**不能**填成显式标签：`_api` 用 `kernel_force is not None`
+    # 判断显式性，填上它会把每一次默认调用都判成"用户点名了该内核"。
     assert args.kernel_force is None, args.kernel_force
     with _no_force_env():
-        # 报告/解析口径（最终回落值）仍是 generic。
-        assert cli.kernel_labels(args.kernel_force) == (generic,)
-        assert cli.kernel_requested(args.kernel_force) == generic
-        # 完全省略该选项时，底层 `_kernel_force.resolve(None)` 同样落到 generic。
+        # tune=false 默认路由 mixed+dp：CLI 报告口径显示 mixed。
+        assert cli.kernel_labels(args.kernel_force) == ("mixed",)
+        assert cli.kernel_requested(args.kernel_force) == "mixed"
+        # 底层 parse(None) 仍保留 generic 作为"显式解析的强制值"；默认 mixed+dp
+        # 是 `_api.contract` 的调用时默认路由，不改变 parse 的内部取值矩阵。
         assert _kernel_force.resolve(None) == (generic,)
 
 
@@ -140,11 +142,11 @@ def test_environment_auto_is_rejected():
             "环境变量 = auto（resolve(None)）")
 
 
-# ── 5. 五个合法标签（单值）──────────────────────────────────────────────────
-def test_all_five_labels_and_order():
-    """五个标签逐个可解析；逗号链式一律拒绝（一次只准写一个标签）。"""
-    assert set(LABELS) == {"backend", "dedicated", "generic", "original",
-                           "topology"}, LABELS
+# ── 5. 八个合法标签（单值）──────────────────────────────────────────────────
+def test_all_eight_labels_and_order():
+    """八个标签逐个可解析；逗号链式一律拒绝（一次只准写一个标签）。"""
+    assert set(LABELS) == {"backend", "dedicated", "generic", "high", "low",
+                           "mixed", "original", "topology"}, LABELS
     with _no_force_env():
         for label in LABELS:
             assert _kernel_force.parse(label) == (label,), label
@@ -169,6 +171,12 @@ def test_all_five_labels_and_order():
         assert _kernel_force.generic_only("backend") is False
         assert _kernel_force.generic_only("original") is False
         assert _kernel_force.generic_only("generic") is True
+        assert _kernel_force.forced_labels("low") == ("low",)
+        assert _kernel_force.forced_labels("high") == ("high",)
+        assert _kernel_force.forced_labels("mixed") == ("mixed",)
+        assert _kernel_force.generic_only("low") is False
+        assert _kernel_force.generic_only("high") is False
+        assert _kernel_force.generic_only("mixed") is False
         # ``original`` 把本库的 optimize 叶子转成 opt_einsum 认的实参：连字符与
         # ``False`` 是**实测**结论（下划线与字符串 'none' 都会 KeyError）。
         assert _kernel_force.opt_einsum_path_name("branch_1") == "branch-1"
@@ -185,9 +193,9 @@ def test_all_five_labels_and_order():
 TESTS = (
     test_auto_is_rejected,
     test_default_is_generic,
-    test_cli_defaults_to_generic,
+    test_cli_defaults_to_mixed,
     test_environment_auto_is_rejected,
-    test_all_five_labels_and_order,
+    test_all_eight_labels_and_order,
 )
 
 

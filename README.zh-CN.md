@@ -170,9 +170,18 @@ c = pe.contract("ij,jk->ik", a, b)      # 等价于 a @ b
 > 从别处抄来的数字只反映别人的机器、形状与负载。**
 
 `--tune` 是配置表**唯一的写者**。在固定的方程 / 形状 / dtype / 设备 / 后端上，
-它按**有序清单**遍历 `kernel_force × as_equivalence × optimize`（两个可特化分支各 22 组、
-通用分支 21 组），超过当前 `min_wall_ms` 上界的组直接剪枝，最后只写胜出的一行。
-普通调用只读这张表；没有表时只警告一次、打印该配置的 tune 命令，然后照常计算。
+它按**有序清单**遍历 `kernel_force × as_equivalence × optimize`（两个可特化分支各 50 组、
+通用分支 49 组；内核顺序 `low → mixed → high → original → dedicated → generic →
+topology → backend`），超过当前 `min_wall_ms` 上界的组直接剪枝，最后只写胜出的一行。
+`low` 与 `mixed` 标注精度损失且不更新 `min_wall_ms`。普通调用只读这张表；
+没有表时只警告一次、打印该配置的 tune 命令，然后照常计算。
+
+当 `tune=false`（未启用 tune/profile）且未显式指定 `kernel_force` 时，默认路由为
+`mixed + optimize=dp`。每个进程首次走该默认路由时通过 Python `warnings` 输出一次
+精度损失警告（相对 diff-norm 约 ~5e-7，float32 中间量物理下限）并介绍
+`low` / `mixed` / `high` / `original` 四个主要内核的优劣；该警告**不**受
+`PYQCD_EINSUM_NOTICE=0` 静音（可用 Python warnings 过滤关闭）。需要机器精度时请显式
+使用 `kernel_force="high"` 或设置 `PYQCD_EINSUM_MIXED_PRECISION=double`。
 
 单条方程一律用 `python -m pyqcd.einsum.test` 复核——一次性脚本的结论不予采信：
 
@@ -206,6 +215,16 @@ python -m pyqcd.einsum.verify_specialized "cadb,menf,ac,em,bd,fn->"
 
 ## 版本变更摘要
 
+* **0.5.20** — 新增强制内核 `mixed`（分段混合精度：主体收缩降为低精度，仅含缩并维度
+  的子项与最后收尾保持双精度）、`low`（单双精度输入均走单精度 dedicated，双精度输入
+  整体降档后回转）与 `high`（直接指向 dedicated，保持输入精度）。`--tune` 顺序改为
+  `low → mixed → high → original → dedicated → generic → topology → backend`
+  （50/49 组、上限 60），`low`/`mixed` 标注精度损失且不更新 `min_wall_ms`。
+  `tune=false` 且未显式指定内核时默认走 `mixed + optimize=dp`，每进程首次调用输出
+  一次 Python 警告，说明 ~5e-7 精度损失并介绍四个主要内核的优劣。`mixed` 增加
+  `outsider`/`prefix` 切分、缓存低精度表达式/规划器路径、CPU 大输入分块 cast 流水线，
+  以及面向 DCU/GPU 生产形状的 CUDA 融合首步、色基与重叠内积内核。文档、契约、日志与
+  技能基线已随版本同步。
 * **0.5.19** — `qcd-einsum` 的测量缺省值改为 `warmup=1`、`rounds=3`、
   `tune-timeout=15`、`tune-budget=1000`；报告的 `wall_ms` 取全部受测样本的
   **最小值**，并删除已弃用的 `median_ms` / `median_s` 墙钟兼容别名。tune

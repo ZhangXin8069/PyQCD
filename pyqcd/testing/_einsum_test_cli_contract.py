@@ -341,7 +341,8 @@ def test_run_end_to_end_on_cpu():
                      out_shape=(16, 16), compare="opt_einsum", rounds=2, warmup=1)
     assert result["ok"], result
     assert result["actual_shape"] == [16, 16], result
-    assert result["rel"] <= cli.DEFAULT_ATOL, result["rel"]
+    # 默认 tune=false 路由 mixed+dp 有单精度中间量精度损失；自动容差已放到单精度档。
+    assert result["rel"] <= result["tolerance"], (result["rel"], result["tolerance"])
     assert result["seconds"] > 0, result
 
 
@@ -969,8 +970,9 @@ def test_compare_optimize_dp_reaches_the_opt_einsum_reference():
     # （`oe.contract` 的 backend 缺省 'auto' 按数组类型选）与主路径的 GPU 数字
     # 并列展示，读者无从发现"这两个数不同机器"（2026-11-19 用户实测）。
     assert "backend='numpy'" in report["reference"], report["reference"]
-    # 主路径的字段没被这个选项改写
-    assert report["optimize"] == "auto", report
+    # 主路径默认路线是 mixed+dp（optimize="auto" 在默认 mixed 路由下落到 dp），
+    # compare_optimize 只改参照、不改主路径实际配置。
+    assert report["optimize"] == "dp", report
 
     import contextlib
     import io

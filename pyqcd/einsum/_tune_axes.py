@@ -7,27 +7,30 @@
 建不出来），而且笛卡尔积的**顺序**会把最慢的档排在前面——一次遍历有一半时间花在
 永远不会有结果的格子上。这里改成一条**按实测价值排序的清单**：
 
-1. 共同前缀（``as_equivalence=false``，``original`` → ``dedicated`` → ``generic``，
-   每个内核内按 ``greedy/branch_1/branch_2/dp/branch_all/optimal/none``）：
-   ``original`` 是唯一吃满七个 optimize 叶子的路线，先跑它可让
-   :class:`MinWall` 的上界尽早被压低，后面的格子一超界就直接终止。
+1. 共同前缀（``as_equivalence=false``，``low`` → ``mixed`` → ``high`` → ``original`` →
+   ``dedicated`` → ``generic``，每个内核内按 ``greedy/branch_1/branch_2/dp/branch_all/
+   optimal/none``）：2026-12-15 用户裁定 ``low`` 第一、``mixed`` 第二、``high`` 第三、
+   ``original`` 第四；``low`` / ``mixed`` 有精度损失，标注且不参与压低
+   :class:`MinWall` 上界（见 :data:`LOSSY_KERNELS`）。
 2. 分支专属的一条（只有 ``as_equivalence=false`` 时原方程能特化 → 试 ``topology``；
    原方程不能特化但等价写法能 → 那条必须带 ``as_equivalence=true``；两者都不行 → 不试）；
 3. 尾部 ``backend``（后端自带的 einsum，永远可跑，作为兜底基准）。
 
-组数是**冻结口径**：``B1``/``B2`` = 29，``B3`` = 28。顺序逐项固定，改顺序就是改规范
-——``--tune`` 的剪枝结论与 ``best`` 都建立在"先跑哪些格子"上。
+组数是**冻结口径**：``B1``/``B2`` = 50，``B3`` = 49（八个强制值各 7 组 + 分支
+``topology``）。顺序逐项固定，改顺序就是改规范——``--tune`` 的剪枝结论与 ``best``
+都建立在"先跑哪些格子"上。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 __all__ = [
     "TUNE_BRANCHES", "TUNE_BRANCH_RAW", "TUNE_BRANCH_EQUIVALENT",
     "TUNE_BRANCH_NONE", "TUNE_BRANCH_LABELS", "TUNE_KERNEL_FORCE",
     "TUNE_AS_EQUIVALENCE", "TUNE_OPTIMIZERS", "TUNE_PREFIX", "TUNE_TAIL",
-    "TUNE_BRANCH_EXTRA", "TUNE_PLAN_SIZES", "tune_plan", "tune_plan_size",
+    "TUNE_BRANCH_EXTRA", "TUNE_PLAN_SIZES", "TUNE_LOSSY_KERNELS",
+    "is_lossy_kernel", "tune_plan", "tune_plan_size",
     "plan_without", "trimmed_plan_size", "TERMINATION_MESSAGE", "MIN_WALL_FACTOR",
     "prune_reason", "MinWall",
 ]
@@ -48,12 +51,21 @@ TUNE_BRANCH_LABELS = {
 #: 三个轴各自出现过的取值；``kernel_force`` 的顺序**就是**清单顺序，``optimize`` 的
 #: 顺序是「先跑最可能命中的、``none`` 放最后」的冻结次序。
 #:
-#: ``original`` 排**第一位**（2026-11-21 用户裁定）：``opt_einsum`` 是唯一能吃满
-#: ``optimize`` 七档的路线，先测它能让 ``min_wall_ms`` 一开始就被压到"这条方程到底
-#: 能有多快"的量级，后面那些跑不动的格子立刻被剪掉——比先花时间在专用内核上更省。
-#: 这也是"简化流程、节省时间"的具体落点：最坏情况（专用内核全不可用）下不再先付
-#: 两档内核的启动与失败开销。
-TUNE_KERNEL_FORCE = ("original", "dedicated", "generic", "topology", "backend")
+#: 2026-12-15 用户裁定：``low`` 第一、``mixed`` 第二、``high`` 第三、``original``
+#: 第四，随后 ``dedicated`` → ``generic`` → ``topology`` → ``backend``。``low`` 与
+#: ``mixed`` 有精度损失：标注且不记录为 ``min_wall_ms``（见 :data:`LOSSY_KERNELS`），
+#: 避免有损档的耗时压低上界误剪精确档。
+TUNE_KERNEL_FORCE = ("low", "mixed", "high", "original", "dedicated", "generic",
+                     "topology", "backend")
+
+#: 有精度损失的强制内核：tune 报告标注「精度损失=是」，且其耗时**不更新**
+#: ``min_wall_ms`` 剪枝上界。
+TUNE_LOSSY_KERNELS = frozenset({"low", "mixed"})
+
+
+def is_lossy_kernel(name: Any) -> bool:
+    """该 ``kernel_force`` 是否带精度损失（tune 标注/剪枝口径）。"""
+    return str(name or "").strip().lower() in TUNE_LOSSY_KERNELS
 
 TUNE_AS_EQUIVALENCE = ("false", "true")
 TUNE_OPTIMIZERS = ("greedy", "branch_1", "branch_2", "dp", "branch_all",
@@ -63,13 +75,11 @@ TUNE_OPTIMIZERS = ("greedy", "branch_1", "branch_2", "dp", "branch_all",
 #: 的字符串口径（``"true"`` / ``"false"``），``optimize`` 用清单标签（``none`` 在调用
 #: ``contract()`` 时换成 ``False``，写表时仍写 ``none``）。
 #:
-#: ``original`` 那一档放在**最前**（见 :data:`TUNE_KERNEL_FORCE`）：它跑得成的时候，
-#: 后面每组都要与它已经压低的 ``min_wall_ms`` 比，超界即终止。
+#: ``low`` → ``mixed`` → ``high`` → ``original`` → ``dedicated`` → ``generic``
+#: （见 :data:`TUNE_KERNEL_FORCE`）；``low`` / ``mixed`` 为有损档，不更新剪枝上界。
 TUNE_PREFIX: tuple[tuple[str, str, str], ...] = tuple(
-    ("original", "false", optimize) for optimize in TUNE_OPTIMIZERS
-) + tuple(
     (kernel, "false", optimize)
-    for kernel in ("dedicated", "generic")
+    for kernel in ("low", "mixed", "high", "original", "dedicated", "generic")
     for optimize in TUNE_OPTIMIZERS)
 
 #: 分支专属的那一条：``B1`` 试 ``topology`` 但**不**改写方程；``B2`` 必须让等价改写
@@ -83,7 +93,7 @@ TUNE_BRANCH_EXTRA: dict[str, tuple[tuple[str, str, str], ...]] = {
 TUNE_TAIL: tuple[tuple[str, str, str], ...] = tuple(
     ("backend", "false", optimize) for optimize in TUNE_OPTIMIZERS)
 
-#: 每个分支的组数（冻结口径：B1/B2 = 29，B3 = 28）。
+#: 每个分支的组数（冻结口径：B1/B2 = 50，B3 = 49；每个强制内核占 7 组）。
 TUNE_PLAN_SIZES = {
     branch: len(TUNE_PREFIX) + len(TUNE_BRANCH_EXTRA[branch]) + len(TUNE_TAIL)
     for branch in TUNE_BRANCHES}
@@ -114,7 +124,8 @@ def plan_without(combos: Sequence[tuple[str, str, str]],
 
     只有"这台机器根本给不了这条路线"才该走到这里：原生库缺失/被开关关掉、dtype 没有
     步表路径、torch 后端给不了 numpy/cupy 数组。那种情况下逐组跑一遍只会得到同一句
-    错误的 N 份副本（2026-11-18 当轮清单里 8 组是这种噪音；现行清单已扩到 29/28 组）。
+    错误的 N 份副本（2026-11-18 当轮清单里 8 组是这种噪音；现行清单已扩到 50/49 组，
+    含 mixed 的 7 组）。
 
     **收益/预算判据不在这里**（2026-11-19 用户裁定）：arena、单步 GEMM、pack 流量
     这些门是**自动分派**的选路策略，不是能力上限——``--tune`` 的语义是"把这张网格上

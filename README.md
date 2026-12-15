@@ -184,11 +184,21 @@ The public surface mirrors `opt_einsum`: `contract`, `contract_path`,
 
 `--tune` is the **only writer** of the configuration table. On a fixed equation /
 shape / dtype / device / backend it walks an *ordered* list of
-`kernel_force × as_equivalence × optimize` combinations (22 groups for the two
-specialisable branches, 21 for the generic one), prunes any group slower than the
-current `min_wall_ms` bound, and writes the single winning row. Ordinary calls
+`kernel_force × as_equivalence × optimize` combinations (50 groups for the two
+specialisable branches, 49 for the generic one; kernel order `low → mixed → high →
+original → dedicated → generic → topology → backend`), prunes any group slower than the
+current `min_wall_ms` bound, and writes the single winning row. `low` and `mixed` are
+marked as carrying precision loss and never update `min_wall_ms`. Ordinary calls
 only read that table; with no table they warn once, print the tune command for the
 key, and continue unchanged.
+
+With `tune=false` (tune/profile disabled) and no explicit `kernel_force`, the default
+route is `mixed + optimize=dp`. The first such call in each process warns once through
+Python's `warnings` module about the precision loss (relative diff-norm ~5e-7, the
+float32-intermediate floor) and summarises the `low` / `mixed` / `high` / `original`
+trade-offs; the warning is not muted by `PYQCD_EINSUM_NOTICE=0` (use Python warnings
+filters to silence it). Choose `kernel_force="high"` or set
+`PYQCD_EINSUM_MIXED_PRECISION=double` when machine precision is required.
 
 For any single equation, `python -m pyqcd.einsum.test` is the only sanctioned
 entry point — one-off scripts are not accepted as evidence:
@@ -228,6 +238,20 @@ send it back to the generic path. For what actually ran, read the `route` /
 
 ## Version summary
 
+* **0.5.20** — adds the forced kernels `mixed` (piecewise mixed precision: the
+  contraction body runs in the lower precision while operands containing only
+  contracted dimensions and the final combination stay double precision), `low`
+  (single-precision dedicated engine for both single- and double-precision inputs),
+  and `high` (direct dedicated execution at the input precision). `--tune` now
+  orders `low → mixed → high → original → dedicated → generic → topology → backend`
+  (50/49 groups, ceiling 60), marks `low`/`mixed` as precision-loss routes and
+  excludes them from `min_wall_ms`. With `tune=false` and no explicit kernel force
+  the default route is `mixed + optimize=dp`, with a once-per-process Python warning
+  describing the ~5e-7 precision loss and the four main kernel trade-offs. `mixed`
+  gains `outsider`/`prefix` splits, a cached low-precision expression/planner path,
+  CPU chunked-cast pipelining for huge operands, and CUDA fused first-step, colour-
+  basis and inner-product kernels for DCU/GPU production shapes. Documentation,
+  contracts, logs and agent/skills baselines are synchronised for the release.
 * **0.5.19** — the `qcd-einsum` measurement defaults are now `warmup=1`,
   `rounds=3`, `tune-timeout=15`, and `tune-budget=1000`. Every reported
   `wall_ms` is the **minimum** of the measured samples, and the deprecated

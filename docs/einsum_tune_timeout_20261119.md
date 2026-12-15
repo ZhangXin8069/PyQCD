@@ -134,7 +134,7 @@ fork child result: ('error', 'CUDARuntimeError: cudaErrorInitializationError: in
 | `python -c "import cupy"` | 243.6 ms |
 | `import cupy` + 建 CUDA 上下文 + 一次 `matmul` | **497.6 ms**（min 425.4 / max 1174.5） |
 
-也就是说现行 28/29 组要多付 **约 14–15 s**（GPU 上还会更多），而且操作数要落盘
+也就是说现行 50/49 组要多付 **约 20 s**（GPU 上还会更多），而且操作数要落盘
 （`np.save` 逐位无损）再按后端载入。`pyqcd/einsum/_tune_worker.py` 已是现行子进程
 路线的执行端，`_tune_runner.py` 负责启动、暂存、强杀与启动开销报告；这些开销明确
 **不计入 `wall_ms`**。
@@ -172,13 +172,13 @@ as_equivalence=True  kernel_force=topology -> OK rel=1.54e-16
 
 | 输入 | 语义 |
 |---|---|
-| 留空（裸 `--tune`）/ `true` / `True` / `all` | **完整模式**：分支探测 → 有序清单（B1/B2 = 29 组、B3 = 28 组）→ `min_wall_ms` 剪枝 → 参照校验 |
-| `pass` | **快速通过**：强制 B3 那条线（28 组、无 `topology`）、`as_equivalence` 全 `false`、`--compare` 全关、不跑参照、不判 MISMATCH，表尾注"pass 模式：跳过数值校验" |
+| 留空（裸 `--tune`）/ `true` / `True` / `all` | **完整模式**：分支探测 → 有序清单（B1/B2 = 50 组、B3 = 49 组）→ `min_wall_ms` 剪枝 → 参照校验 |
+| `pass` | **快速通过**：强制 B3 那条线（49 组、无 `topology`）、`as_equivalence` 全 `false`、`--compare` 全关、不跑参照、不判 MISMATCH，表尾注"pass 模式：跳过数值校验" |
 | 不给 / `false` / 空串 | 不遍历，只读配置表 |
 
 实测（`ab,bc,cd->ad`，CPU、`--profile false`）：`pass` 模式共 **9 行** `tune init :`
 （其中 `branch probe` / `kernel admission` / `first group` **三对**起止成对，其余
-`mode` / `shapes ok` / `session start` 各一行）、遍历 28 组、末行
+`mode` / `shapes ok` / `session start` 各一行）、遍历 49 组、末行
 `mode: pass 模式：跳过数值校验`。
 
 判据：**"不给"≠"给 true"**，而 `_as_bool("pass")` 是 `False`——任何新入口都必须走

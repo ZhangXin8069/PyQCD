@@ -2,7 +2,7 @@
 
 钉的是用户那条真实故障
 ----------------------
-生产形状（10 操作数、2.56 亿元素、**1.95 GiB**）上跑一轮 tune，29 组**全部**
+生产形状（10 操作数、2.56 亿元素、**1.95 GiB**）上跑一轮 tune，50/49 组**全部**
 ``error``，``record.csv`` 里是 ``error=OSError`` 与 ``error=KeyError``。真正的原因只有
 一条：``/tmp`` 是 tmpfs、只剩 1.3 GiB，写**第 3 个**操作数时 ``ENOSPC``；而失败之后
 **没有清理**已经写下的半份文件，2.0 GiB 残留在 ``/tmp`` 里毒害下一轮，于是每一轮都
@@ -419,7 +419,7 @@ def test_ensure_room_message_states_need_left_and_fix() -> None:
     """契约 6/8：报错正文必须同时含"需要 X GiB""只剩 Y GiB""换个落点怎么办"。
 
     回归的故障：旧实现什么都不预检，用户看到的是
-    ``OSError: [Errno 28] No space left on device``——**29 组各报一次同一句话**，
+    ``OSError: [Errno 28] No space left on device``——**50/49 组各报一次同一句话**，
     看不出要多少、剩多少、也看不出换个目录就能跑。这条断言把那句话钉成结构：
     四个关键词 + 两个数字缺一个就算回归。
     """

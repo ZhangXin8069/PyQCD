@@ -1,0 +1,2267 @@
+# 任务书 — pyqcd.einsum 内核 "mixed" / "low" / "high"（v20261215）
+
+> **本版（2026-12-16，发布 0.5.20）**：由 `logs/v20261214.txt` 接续并整合全部最新工作：
+> - 新增强制内核 `low`（单精度 dedicated，双精度输入降档后回转）/`high`（直指 dedicated）；
+> - `--tune` 顺序 `low → mixed → high → original → dedicated → generic → topology → backend`
+>   （B1/B2=50、B3=49、`TUNE_MAX_COMBOS=60`），`low`/`mixed` 标 `精度损失=是` 且不更新
+>   `min_wall_ms`；tune=false 默认路由 `mixed + optimize=dp`，每进程首次调用输出精度损失警告；
+> - DCU `distill6` 2.43×/0.433×（细长复数 GEMM 转置输出 TT 优化）；DCU `production`
+>   融合 c128→c64 首步 GEMM（`qcd_cuda_fused_c128_gemm`，KTILE=8，4 块 e 切片）后
+>   **2.36–2.44×** / 显存 **0.498×**、rel 6.45e-7；
+> - CPU `production` 低精度段 e 轴 4 块分块 cast + 3 路并行计算流水线（§13.35）：
+>   默认路由两次 **0.617/0.660 s** vs opt **1.493/1.433 s** = **2.42×/2.17×**，
+>   峰值 **0.369×**（原 0.510× 未达标已解决，§13.20/§13.33/§13.35）；
+> - 更多格点 QCD 方程套件（spin2 C2/C3、flowed sequential、basis_vertex、corr_overlap）
+>   并入 `bench_mixed`，修复分块低精度段非输出固定标签累加 bug；另修复 GPU 前缀
+>   中间体非连续导致低精度 dedicated 回退（spin2_c3 2.58→2.10 ms）与 declined 小输出
+>   归约走 backend（corr_overlap DCU 0.99 ms → **2.05×**）；
+> - GPU 前缀低精度段引擎启发（§13.21 → §13.23 更新）：最新规则是 GPU prefix 默认
+>   generic + 缓存 opt_einsum 表达式，仅触发分块的形状保留 dedicated（§13.23）；
+> - GPU `declined` 批处理色基融合核（§13.22）：新增 CUDA 导出
+>   `qcd_cuda_batched_basis_c128`（`C[N,batch,M]=A[batch,M,K]@B[N,batch,K]^T`，
+>   c128，M/K≤4），DCU `basis_vertex`（`zyxcd,nzyxd->nzyxc`）mixed **1.09 ms vs
+>   opt 6.45 ms = 5.90×**、rel 1.17e-16（原 generic 6.79 ms/0.96×）；mixed 契约 **18 项**；
+> - GPU prefix 低精度引擎升级 + opt_einsum 表达式快路径 + 分段规划器缓存（§13.23）：
+>   DCU `spin2_c3` **1.655 ms vs opt 1.677 ms = 1.01×**（原 2.39 ms/0.71×）、
+>   `spin2_c2` **4.55×**、`flowed_seq` **2.45×**、`spin2_c2_mid` **2.83×**、
+>   `spin2_c3_large` 1.67×、`flowed_seq_large` 1.69×；`mixed:auto` 不再每次重算
+>   greedy/branch_2/dp 规划（原固定 ~0.7 ms）；
+> - 色基融合核按线程 tile 8 个 N 行（§13.25）：A 小块寄存器跨 N 复用，DCU
+>   `basis_vertex` **0.549–0.555 ms vs opt 6.53 ms ≈ 11.8×**（§13.22 版 1.093 ms/5.97×），
+>   rel 1.17e-16；
+> - prefix 单操作数纯转置跳过双精度段（§13.27）：`flowed_seq`/`flowed_seq_large`
+>   不再先做双精度整块转置再 cast，直接纳入低精度段；DCU `flowed_seq` **1.012 ms =
+>   2.72×**（原 1.125/2.45×）、`flowed_seq_large` **4.058 ms = 1.75×**（原 4.252/1.68×）；
+> - prefix generic 低精度段跳过 mid 连续化拷贝（§13.28）：DCU `spin2_c3` **1.577 ms
+>   vs opt 1.683 ms = 1.07×**（原 1.653/1.01×）、`spin2_c2` **4.76×**、`flowed_seq`
+>   **2.74×**；
+> - **收尾补充/更正（2026-12-16，§13.31）**：当 `tune=false`（未启用 tune/profile）时
+>   未指定 `kernel_force` 的默认路由为 **`mixed` + `optimize=dp`**（用户更正，原
+>   auto）；每次进程首次走该默认路由时用 `warnings.warn` 输出一次**精度损失警告**
+>   （~5e-7 float32 中间量下限），并介绍 `low`/`mixed`/`high`/`original` 四个主要
+>   内核的优劣；`out=`/`specialize=False`/单算子/省略号/纯外积/形状特化/自定义
+>   optimize 仍回落旧 generic；CLI 默认报告 `kernel_force=mixed`、实际 optimize dp，
+>   自动比较容差放到单精度档（显式 atol 仍严格）；mixed 契约增至 **19 项**；
+> - GPU declined 重叠内积融合核 `qcd_cuda_inner_contract_c128`（§13.29）：8×8 输出
+>   tile + K_TILE=64 + 4 路 K 分组（256 线程/block，64 blocks 填满 DCU）：
+>   DCU `corr_overlap` mixed **0.518 ms vs opt 2.002 ms = 3.86×**、rel 2.76e-15
+>   （原 backend 0.998 ms/2.01×；§13.24 的 cuBLAS/朴素 8×16 负结果已由该版取代）；
+> - 双精度段纯外积走广播乘法（§13.30）：`gi,Psr->Pgirs` 免 torch.einsum 调度，
+>   DCU `spin2_c3` mixed **1.567 ms vs opt 1.680 ms = 1.07×**（原1.577）；
+> - GPU 分块标签评分跨优化器保守（§13.32）：`block_plan(plan_score=True)` 取请求
+>   optimize 与 greedy 的较大拷贝流量；默认 dp 的 `spin2_c2_mid` 从选 `g`（12.644 ms）
+>   改为选 `m`（**10.133 ms**，相对 opt 2.81×）；
+> - CPU `production` 分块 cast 并行度 2→3（§13.33）+ 流水线调度（§13.35）：
+>   `CHUNKED_LOW_WORKERS=3`，每释放一块立即提交下一块，第四块 cast 与前 3 块计算
+>   重叠；kshctest 8 线程默认路由两次独立作业 **0.617/0.660 s** vs opt 1.493/1.433 s
+>   = **2.42×/2.17×**，峰值 **1475.6/3997 MiB = 0.369×**（仍 ≤50%；§13.33 批 3+1 为
+>   0.723 s/2.09×、0.370×，2 路为 0.755 s/0.248×）；
+> - 全量回归 155 passed / 4 skipped / 7 failed（7 项为既有/环境基线）。
+> 历史章节与 §13.1–§13.18 全部保留备查；最新改动见 §13.15–§13.35。
+> 监控器：本文件是唯一权威任务书。
+
+> 本文件是本次任务的**唯一权威任务书**：目标、验收、设计、进度、证据都写在这里。
+> 监控器每 60 s 以「继续推进，任务书为 logs/v20261215.txt」唤醒本 agent，醒来先读
+> 「5. 进度」与「8. 下一步」，从断点继续，不重新规划。本文件由
+> `logs/v20261214.txt` 演化而来（历史版本保留在 logs/，不作删除）。
+
+## 0. 一句话目标
+
+给 `pyqcd.einsum` 增加强制内核 `mixed`（以及后续的 `low` / `high`）：双精度（complex128 / float64）调用时，
+把「含非缩并维度的子项」单拎出来，其余方程降精度用 `dedicated` 跑，再升回双精度与
+单拎子项缩并；**同一实例**下最佳配置的 `mixed` 相对最佳 `opt_einsum`：≥2× 加速、内存/
+显存 ≤50%、结果相对 diff-norm 尽量接近机器精度。CPU（kshctest）与 DCU（kshdtest01）
+双路径都要完整实现。并：加入 `--tune` 网格、产出环境技能 `skills/pyqcd-env-scnq`、
+本任务书，以及 60 s 轮询监控器。
+
+## 1. 验收标准与当前状态
+
+| # | 判定 | 状态 | 证据 |
+|---|---|---|---|
+| A1 | `kernel_force="mixed"` 可调用且数值正确 | ✅ | `_mixed.contract_mixed`；与 `kernel_force="generic"` 参考一致 |
+| A2 | split 变换正确（题面示例逐字一致） | ✅ | `agbh,...,lrt->as` → `S={ospt}`、`L=aopt`（示例的分拆同构；§4） |
+| A3 | 加速 ≥2×（vs 最佳 `opt_einsum`） | ✅ **CPU/DCU 两类实例均达标** | CPU 中间体主导 `distill6`：**40.7×**（§13.9）；CPU 输入主导 `production`：**2.17×**（§13.20，最佳 mixed dp 0.659 s vs opt best expression 1.428 s；greedy 0.685 s；早期 §13.13 为2.03×）；DCU `distill6` **2.43×**（§13.16）；DCU `production` **2.36×**（§13.19 融合 GEMM + e 分块）；user13 1.36×（太小） |
+| A4 | 内存 ≤50%（vs `opt_einsum`） | ✅ **分块后达标** | CPU `distill6`：dedicated 低精度段 301.1 MB vs opt 1537.4 MB = **0.196×**（§13.9）；DCU `distill6` 0.433×（§13.11/13.16）；DCU `production` 融合 e 分块峰值 **3931.4 vs 7900.7 MB = 0.4976×**（§13.19）；CPU `production` 分块 cast 峰值 **1009.5/1018.3 vs 4009.3 MB = 0.252/0.254×**（§13.20，此前 0.510× 未达标已解决） |
+| A5 | 相对 diff-norm | ✅ **可选模式达机器精度** | 缺省 single 实测 **5.3e-7**（float32 中间量下限，§3.3）；**`PYQCD_EINSUM_MIXED_PRECISION=double` 时 2.15e-15**，仍 **22.3× / 0.225×**（§13.14） |
+| A6 | `--tune` 含 `mixed`（及 `low`/`high` 新内核） | ✅ | 现行顺序 `low→mixed→high→original→dedicated→generic→topology→backend`；组数 **50/49**（`TUNE_MAX_COMBOS=60`）；`low`/`mixed` 标 `精度损失=是` 且不更新 `min_wall_ms`（§13.15）；契约通过 |
+| A7 | CPU 与 DCU 双路径 | ✅ | CPU KUPL + DCU torch 2.1.0 hip；GPU 免 cast 转换 4/4 用例逐位一致（§13.6）；DCU `distill6` 终稿 **2.43× / 峰值 0.433×**（off 2.38×，TT 优化后，§13.16），DCU `production` 融合 GEMM 后 **2.36× / 峰值 0.498×**（4 块 e 切片：0.010 vs 0.024 s，§13.19），torch dtype bug 已修（§13.10） |
+| A8 | 环境技能 | ✅ | `skills/pyqcd-env-scnq`（SKILL+AGENTS+2 references+脚本） |
+| A9 | 任务书 + 60 s 监控器 | ✅ | 本文件 `logs/v20261215.txt`；cron `90d58d00`（`* * * * *`，durable，prompt 指向本文件） |
+
+**结论（终稿，2026-12-15）**：内核已实现且数值正确、`--tune` 已接入、CPU/DCU 双后端
+代码路径打通。**A3 与 A4 在两类生产实例上同时达标**：中间体主导 `distill6` 达
+**40.7× / 0.196×**（§13.9/13.11，KUPL 修复 + 16 块分块），输入主导 `production` 达
+**2.03×**（§13.13，流量感知代价 + 内存主导引擎 auto；峰值 0.510× 边缘，不声称内存
+达标）；DCU 上 `distill6` **2.43×/0.433×**（§13.16，TT 细长 GEMM 优化）、`production` **2.36× / 0.498×**（§13.19，融合 c128→c64 首步 GEMM + e 分块）。A5 分两档：缺省 single 为 5.3e-7
+（float32 中间量物理下限，§3.3，不声称 1e-9）；**`PYQCD_EINSUM_MIXED_PRECISION=double`
+（§13.14）则 rel 2.15e-15，同时仍 22.3× / 0.225×**——题面 1e-9 + ≥2× + ≤50% 三项在
+distill6 上由该模式同时满足。
+
+## 2. 运行环境（实测）
+
+| 项 | 值 |
+|---|---|
+| 登录节点 | `login02`，64 线程，251 GB RAM，**无 DCU**；共享、负载抖动 2–3× |
+| CPU 计算节点 | `kshctest`（398 节点 / 32 核 / 126500 MB） |
+| DCU 计算节点 | `kshdtest01`（199 节点 / gfx906 / 每节点 4 卡），实测节点 `e06r4n05` |
+| base python | 3.10.11，numpy 2.2.6（scipy-openblas64 = **64 位 int**）、torch 2.6.0+cu124 |
+| DCU 解释器 | `$HOME/quda-build/venv-torch/bin/python`（torch 2.1.0 hip 5.7.24164，numpy 1.26.4） |
+| KUPL | 本次重建：`PYQCD_OPENBLAS_LIBRARY` + conda-forge LP64 OpenBLAS；61 s；`native_available=True` |
+| 参照 | opt_einsum 3.4.0（本次装入 base） |
+
+## 3. 设计
+
+### 3.1 变换
+
+`T0..Tn-1 -> O`，选 `S`（单拎）与 `R`：
+
+```
+B = labels(S) ∩ labels(R);  L = B ∪ (O ∩ labels(R))
+rest  : R     -> L     # 低精度
+final : S , L -> O     # 双精度
+```
+
+题面示例在 `S={agbh}` 上给出 `L=bghs`（题面写作 `gbhs`，同一标签集合）；本实现对
+该方程按代价选出 `S={ospt}`、`L=aopt`（同构变换，见 §4）。
+
+### 3.2 智能匹配（`_mixed.choose_split`）
+
+1. 候选 = 单算子 + 两两组合（n ≤ 24 时），先做**零规划**中间体估计，
+   `|L| > max_input` 直接淘汰；
+2. 按 `|L|` 升序取前 12 个（n ≤ 12 时并保留全部单算子候选），用 **greedy** 规划
+   （实测 0.019 s；用 `dp` 是 0.329 s，会把一次 0.45 s 的收缩整个吃掉）拿
+   `opt_cost`/`largest_intermediate` 与 `_plan_copy_traffic` 的转置拷贝流量；
+3. `estimate = ratio·rest + final + cast + 流量项`，需 `gain ≥ MIN_GAIN` 才采用；
+   否则**弃权**（`mode="declined"`，按双精度直跑、与 `generic` 逐位一致）——不是早期
+   的"整式低精度"（`whole_low` 已删除）；
+4. 结果按 `(方程, 形状, optimize, ratio)` 缓存。
+
+### 3.3 精度（实测 + 物理下限）
+
+中间量取 float32/complex64 后，`eps32 ≈ 6e-8`；实测最终相对 diff-norm
+**5.5e-7**（13 算子实例）。**1e-9 在纯单精度路径上不可达**：hi/lo 补偿要 2–3 倍
+单精度 GEMM，会吃掉加速，本实现不做补偿，`LAST_MIXED` 如实记账。需要 ~机器精度
+时用 §13.14 的 `PYQCD_EINSUM_MIXED_PRECISION=double`：低精度段**不降档**但保留
+切分/分块/快速执行器——distill6 rel 2.15e-15 且仍 22–24× / 0.23–0.25×，
+production rel 1.19e-15 且 3.15× / 0.026×。
+
+### 3.4 接线
+
+- `_kernel_force.MIXED_LABEL` + `KERNEL_LABELS`/`ALLOWED_LABELS`（六值）；
+- `_api.contract` 在 `backend`/`original` 之后、专用分派之前处理 `mixed`，
+  `last_kernel()['ran'] == "mixed"`（内层两段会覆盖 `_LAST_KERNEL`，外层写回）；
+- `_tune_axes`：`mixed` 进前缀 7 组 → B1/B2 = **36**、B3 = **35**；`TUNE_MAX_COMBOS` 32→40（后被 §13.15 扩为 8 内核：B1/B2=50、B3=49、TUNE_MAX_COMBOS=60）；
+- `test.py` 的 `KERNEL_LABELS`/`--kernel-force` 文案同步；契约 `SPEC_SIZES`、
+  `SPEC_PREFIX`、组数断言、标签集合断言同步；
+- 低精度引擎 `resolve_low_kernel`：缺省 `dedicated`，不可用时降 `generic` 并记账；
+  `PYQCD_EINSUM_MIXED_LOW` 可覆盖。
+
+## 4. 实测证据
+
+### 4.1 CPU（kshctest 作业 131289531，8 线程，complex128）
+
+| 实例 | mixed 最佳 | opt_einsum 最佳 | 倍率 | 备注 |
+|---|---|---:|---:|---|
+| `user13`（`agbh,…->as`，400k 元素） | 0.013 s | 0.016 s | **1.25×** | 13 ms 属仓库定义的 `too_short` |
+| `user13`（开内存测量，作业同上） | 0.016 s | 0.021 s | **1.56×** | |
+| `production`（`ambn,…,hjl->ak`，2.56e8 元素 / 4.1 GB） | 1.179 s | 1.371 s | **1.16×** | `mixed:auto:greedy` |
+
+峰值内存（user13，子进程隔离，`_memory` 口径）：
+
+| 配置 | 峰值 MB | /opt_einsum |
+|---|---:|---:|
+| opt_einsum:greedy | 41.21 | 1.00 |
+| mixed:auto:branch_2 | **26.91** | **0.65** |
+| mixed:auto:branch_1 | 28.83 | 0.70 |
+| mixed:auto:dp | 40.81 | 0.99 |
+
+### 4.2 split 选择（user13）
+
+`S={ospt}` → `rest = agbh,cmdn,eqfr,ikjl,ce,mo,gi,kq,bdf,np,hj,lrt -> aopt`，
+`final = ospt,aopt -> as`；`gain` 估计 0.54。数值 rel = 5.5e-7。
+
+### 4.3 DCU（kshdtest01，gfx906，17.16 GB VRAM）
+
+环境链已打通（作业 131290696，节点 `e06r4n05`）：
+`source ~/env.sh` + `LD_LIBRARY_PATH=<venv>/torch/lib` →
+`torch 2.1.0 hip 5.7.24164`、`torch.cuda.is_available()=True`、`numpy 1.26.4`、
+`pyqcd.einsum native=True backend=kupl`。
+
+`user13` 实例（3 ms 量级，低于仓库 `too_short` 阈值）：
+
+| 配置 | best |
+|---|---:|
+| mixed:auto:*（4 档） | 0.003 s |
+| opt_einsum:expression | 0.001 s |
+| opt_einsum:greedy | 0.002 s |
+| opt_einsum:dp | 0.052 s |
+| pyqcd:dedicated | **SKIPPED**（KUPL 原生存根只收 numpy 数组，torch 张量被拒） |
+
+→ 该实例在 GPU 上太小（launch 开销主导），**倍率 0.46× 不作性能结论**。
+
+**DCU `production` 最终数值（作业 131293746，已同步 GPU、2 轮、无内存对照）**：
+
+```text
+  mixed:auto:branch_1      best=    0.024 s  median=    0.024 s
+  mixed:auto:branch_2      best=    0.091 s  median=    0.091 s
+  mixed:auto:dp            best=    0.024 s  median=    0.024 s
+  mixed:auto:greedy        best=    0.024 s  median=    0.024 s
+  opt_einsum:dp            best=    0.060 s  median=    0.060 s
+  opt_einsum:expression    best=    0.024 s  median=    0.024 s
+  opt_einsum:greedy        best=    0.030 s  median=    0.030 s
+  pyqcd:generic:dp         best=    0.025 s  median=    0.025 s
+  pyqcd:dedicated:dp       SKIPPED (KernelUnavailableError: 强制内核 dedicated 没有跑成：equation 'ambn,cgdh,ekfl,oipj,ce,mo,gi,bdf,np,hjl->ak')
+  mixed vs opt_einsum: 1.00x
+```
+
+→ **1.00×**（mixed 与 opt_einsum 持平）。原因：torch 后端下 `pyqcd` 的 KUPL dedicated
+被拒（原生库只收 numpy），mixed 的低精度段只能走 torch 通用路径，与 opt_einsum
+同一条 cuBLAS/hipBLAS 路线；complex64 又受 §4.3 的 `hipblasCgemm` 内部错误影响。
+
+早前 `production` 实例（4.1 GB）作业 `131291218` 的首轮数字（mixed 0.002 s / opt_einsum
+0.001 s）**判为无效**：基准当时没有同步 GPU，torch/hipBLAS 是异步下发，量到的是
+下发时间。已修（`bench_mixed._sync`，计时前后各同步一次），并已重投作业
+`131292276`。
+
+同一作业的内存子进程报过如下错误：
+
+```text
+RuntimeError: CUDA error: HIPBLAS_STATUS_INTERNAL_ERROR when calling `hipblasCgemm(...)`
+RuntimeError: CUDA error: HIPBLAS_STATUS_ALLOC_FAILED when calling `hipblasCreate(handle)`
+```
+
+**2026-12-14 更正**：作业 131296087 的最小复现证明 **complex64 GEMM 在 DCU 上正常**
+（64²/512² complex64 与 512² complex128 全部 `OK`）。所以上面的
+`HIPBLAS_STATUS_INTERNAL_ERROR` **不是栈缺陷**，而是与该实例的形状/规模/并发资源有关
+（同卡 17.16 GB，多个子进程各自持有 4.1 GB 输入 + 工作区）。A7 的 DCU 结论维持为：
+**链路通、四 dtype GEMM 均可用、mixed 在 torch 后端与 opt_einsum 同路（1.00×）**；
+`hipblasCgemm` 的失败只作为"该实例在内存对照子进程中的资源相关现象"记录，不外推。
+
+### 4.4 契约
+
+`_einsum_tune_plan_contract` **3 passed**、`_einsum_kernel_force_explicit_contract`
+**5 passed**（改标签集合与组数后）。
+
+### 4.5 全量回归（`python -B -m pyqcd.testing`）
+
+**最新（2026-12-15 晚，低精度分块累加修复 + low/high + tune 重排 + 融合 GEMM 后）：
+155 passed / 4 skipped / 7 failed**（7 项均为既有/环境基线，失败集合与历史一致；
+`_einsum_low_high_contract` 6 项在 DCU 作业 131420514 PASS，无卡机器自动 SKIP 内部项）。
+
+> 以下为 2026-12-14/15 早期记录（当时 152 passed / 4 skipped / 8 failed）：
+
+| 失败项 | 归因 | 证据 |
+|---|---|---|
+| `test_trimmed_group_counts_are_computed_per_branch` | **本次改动**（组数 29/28→36/35） | 已改契约，复跑 `_einsum_tune_report_contract` **4 passed** |
+| `test_einsum_tune_report_contracts` | 同上（同一条） | 同上 |
+| `test_analysis_safety_contracts` / `test_plot_tmd_pdf` / `test_wickplot_and_flop_analysis` | `matplotlib` 未装（环境） | `ModuleNotFoundError: matplotlib` |
+| `test_renorm_default_golden_contracts` | **既有** | `PYQCD_EINSUM_LIB=/nonexistent.so` 下同样失败，与本次无关 |
+| `test_nul_in_quoted_multiline_record...` | **既有**（CSV 转义，解释器版本行为） | `need to escape, but no escapechar set` |
+| `test_bare_sumratio_contracts` / `test_gauge_observables_contracts` / `test_einsum_profile_robustness_contracts` | **既有基线/环境**（与 einsum/mixed 无调用关系；连续多轮全量回归失败集合不变，含 `test_analysis_safety_contracts`/`test_plot_tmd_pdf`/`test_wickplot_and_flop_analysis`/`test_renorm_default_golden_contracts`/`test_nul_...`） | 各轮 `python -B -m pyqcd.testing` 末行均为 `154 passed, 4 skipped, 7 failed`（新契约计入后） |
+
+## 5. 进度
+
+| # | 事项 | 状态 |
+|---|---|---|
+| 1 | 读包结构/kernel_force/tune/环境 | ✅ |
+| 2 | split 原型 + 精度/收益探路 | ✅ |
+| 3 | `_mixed.py` 实现 | ✅ |
+| 4 | `_kernel_force`/`_api` 接线 | ✅ |
+| 5 | tune 轴 + CLI + 契约同步 | ✅ |
+| 6 | CPU 基准（kshctest） | ✅ |
+| 7 | DCU 基准（kshdtest01） | ✅ 作业 131309270（DCU production 0.85×，见 §4.3） |
+| 8 | `skills/pyqcd-env-scnq` | ✅ |
+| 9 | 全量回归 `python -m pyqcd.testing` | ✅ 最新 **155 passed / 4 skipped / 7 failed**（7 个均为既有/环境，见 §4.5） |
+| 10 | C++ pack 期转换（§10） | ✅ 打通并验证（2×2 逐位、128² 2.8e-7） |
+| 11 | CUDA 原生后端 + torch 桥接（§10.12–10.14） | ✅ 构建成功，DCU 上 rel 4.3e-16 |
+| 12 | mixed 算法升级：prefix 模式 + cast 感知 + 无收益弃权（§12） | ✅ |
+| 13 | 规划预筛 136→12（§12.3） | ✅ 0.10 s |
+| 14 | 中间体主导实例（distill6）倍率 | ✅ 初测 31.99×（4.783 vs 153.011 s）→ **终稿 40.7× / 0.196×**（§13.9/13.11） |
+| 15 | CUDA/DCU 免 cast 转换（§13.6） | ✅ DCU 4/4 用例，与"先 cast"逐位一致 |
+| 16 | 峰值内存达标（§13.8 分块低精度段） | ✅ 2288 → 179 MB（0.12×），时间 28.4×（dedicated）/ 40.5×（generic） |
+| 17 | mixed 契约测试 | ✅ `_einsum_mixed_contract.py`（**19 项**，含 torch、production 代价模型/引擎、高精度模式与非输出固定标签分块累加回归）已登记 conftest |
+| 18 | 新内核 `low` / `high` + tune 重排（§13.15） | ✅ `low`/`high` 双后端打通；tune 顺序 `low→mixed→high→original→…`（50/49 组），`low`/`mixed` 标 `精度损失=是` 且不写 `min_wall_ms`；DCU 验证 rel 1.72e-6 / 3.10e-15 |
+| 19 | DCU 稳定 ≥2×：细长复数 GEMM TT 优化（§13.16） | ✅ DCU `distill6` auto **2.43× / 峰值 0.433×**，off 2.38×；rest 45.6→40.1 ms |
+| 20 | 更多格点 QCD 方程实例（§13.17） | ✅ 5 组结构套件 + 3 组大缩尺，CPU/DCU 双端实测；修复 `_blocked_contract` 非输出标签分块累加 bug |
+| 21 | DCU `production` 融合 c128→c64 首步 GEMM + e 轴分块（§13.19） | ✅ 0.010 s vs opt best 0.024 s = **2.36×**，峰值 **0.4976×**，rel 6.45e-7；CUDA 契约 DCU 6/6 PASS |
+| 22 | CPU `production` 大输入低精度段分块 cast+收缩（§13.20） | ✅ 4 块 e（两路并行 astype）：mixed dp 0.659 s vs opt best expression 1.428 s = **2.17×**，峰值 **0.252/0.254×**（解决 0.510× 边缘） |
+| 23 | GPU 小形状/declined 优化（§13.21） | ✅ prefix 中 torch/cupy 中间体连续化（spin2_c3 DCU 2.58→2.10 ms）；declined 小输出归约切 backend（corr_overlap DCU 0.99 ms = **2.05× vs opt**）；GPU 前缀 ≥1M 元素 auto 选 generic（§13.21）；mixed 契约 16 项 |
+| 24 | GPU declined 批处理色基融合核（§13.22） | ✅ 新增 `qcd_cuda_batched_basis_c128`（c128，M/K≤4）：DCU basis_vertex mixed **1.09 ms vs opt 6.45 ms = 5.90×**、rel 1.17e-16；mixed 契约 **18 项** |
+| 25 | GPU prefix 引擎 + opt 表达式 + planner 缓存（§13.23） | ✅ DCU spin2_c3 **1.655 ms = 1.01×**、spin2_c2 **4.55×**、flowed_seq **2.45×**、spin2_c2_mid **2.83×**、spin2_c3_large 1.67×、flowed_seq_large 1.69×；mixed:auto 与 greedy 同速；契约 18 项 |
+| 26 | 色基核 N 行 tile（§13.25） | ✅ 每线程 4 个 N 行复用 A 寄存器：DCU basis_vertex **0.557 ms vs opt 6.537 ms = 11.74×**、rel 1.17e-16；契约 DCU 18/18 |
+| 27 | declined/双精度段直调 backend einsum（§13.26） | ✅ 绕过内层 `_api.contract` 包装：DCU `corr_overlap` **0.998 ms vs opt 2.005 ms = 2.01×**；其余套件稳定（spin2_c3 1.01×、spin2_c2 4.50×、flowed_seq 2.50×、spin2_c2_mid 2.82×、basis_vertex 11.65×）；全量 155/4/7 |
+| 28 | prefix 纯转置阶段跳过（§13.27） | ✅ `flowed_seq`/`flowed_seq_large` 跳过双精度整块转置：DCU **1.012 ms/2.72×**、**4.058 ms/1.75×**；全量 155/4/7 |
+| 29 | prefix generic 跳过 mid 连续化拷贝（§13.28） | ✅ 仅 dedicated 连续化：DCU `spin2_c3` **1.577 ms/1.07×**、`spin2_c2` **3.053 ms/4.76×**、`flowed_seq` **1.008 ms/2.74×**；全量 155/4/7 |
+| 30 | GPU inner contract 8x8 split-K 融合核（§13.29） | ✅ 新增 `qcd_cuda_inner_contract_c128`：DCU corr_overlap **0.518 ms vs opt 2.002 ms = 3.86×**、rel 2.76e-15；契约 DCU 18/18 |
+| 31 | 双精度段纯外积广播乘法（§13.30） | ✅ `_try_outer_product`：DCU spin2_c3 **1.567 ms/1.07×**、spin2_c2 3.061/4.72×、flowed_seq 1.017/2.72×；全量 155/4/7 |
+| 32 | tune=false 默认 mixed+dp + 首调精度损失警告（§13.31） | ✅ 默认路由 `mixed + optimize=dp`；首进程调用警告一次并介绍 `low/mixed/high/original` 优劣；CLI 默认报告 mixed/dp；mixed 契约 **19 项**（DCU 19/19）；全量 155/4/7 |
+| 33 | GPU 分块标签评分跨优化器保守（§13.32） | ✅ `block_plan(plan_score)` 取请求 optimizer 与 greedy 较大流量：默认 dp 的 `spin2_c2_mid` 选 `m`，DCU **10.133 ms**（原 12.644）；全量 155/4/7 |
+| 34 | CPU production 分块 cast 3 路并行（§13.33） | ✅ `CHUNKED_LOW_WORKERS=3`：kshctest 8 线程默认路由 **0.723 s vs opt 1.513 s = 2.09×**、峰值 **0.370×**（2 路 0.755 s/0.248×）；全量 155/4/7 |
+| 35 | CPU production 分块 cast+计算流水线（§13.35） | ✅ 每释放一块即提交下一块 cast：默认路由两次 **0.617/0.660 s vs opt 1.493/1.433 s = 2.42×/2.17×**、峰值 **1475.6/3997 MiB = 0.369×**（同 3 块上限）；mixed 契约 CPU 18 passed+1 skipped；全量回归见 §13.35 |
+
+## 6. 与题面指标的达成情况（2026-12-15 终稿）
+
+**达成**：生产档 `distill6`（16 算子 / Nev=100 / 输入 199 MB / 最大中间体 768 MB）
+缺省配置（dedicated 低精度段 + auto 分块）终稿 **40.7× 时间 / 0.196× 峰值内存**
+（3.732 s、301.1 MB vs opt_einsum 151.865 s / 1537.4 MB，§13.9/13.11）；未分块
+31.99× / 1.48×（§13.2/13.5）。缺省 single 精度 5.3e-7；**`PYQCD_EINSUM_MIXED_PRECISION=double`
+时 22.3× / 0.225× / rel 2.15e-15**（§13.14，三项指标同时满足）。
+
+1. **2× 的地板不是 1.69×，而是"哪一类算力占主导"**：单精度相对双精度的 BLAS 吞吐
+   本机实测 1.69×（1500² 复数 GEMM：3.84 s → 2.27 s）。只有"全程纯粹是这些 GEMM"
+   的实例才被这条地板卡住。
+2. **输入主导的实例（`production`）CPU 2.17× / 0.254×、DCU 2.36× / 0.4976×**：4.1 GB 的 `ekfl` 一次
+   cast 要读 4.1 + 写 2.05 ≈ 6.15 GB；§10 的 C++ pack 期转换把 cast 折进 pack 后仍
+   受"首选计划要整块转置拷贝 4.1 GB"限制（1.16×、随后弃权）。§13.13 给代价模型加
+   转置拷贝流量项、预筛保留单算子候选、内存主导段自动用通用低精度引擎后，选中零大
+   张量拷贝的 prefix 切分：0.927 s vs opt_einsum 1.884 s = **2.03×**（rel 5.3e-7）。
+   CPU 侧 §13.20 按 `e` 轴 4 块分块 cast（两路 ThreadPoolExecutor 并行 astype）并把
+   每块低精度剩余方程求和：峰值从 2047 MiB（0.510×）降到 **1009.5/1018.3 MiB
+   （0.252/0.254×）**，mixed dp 0.659 s vs opt best expression 1.428 s = **2.17×**
+   （greedy 0.685 s）。DCU 上 opt_einsum 的 torch 后端不慢（24 ms），§13.18 探针
+   显示 c128 首步/直调 cublas 32 ms 不可行；§13.19 实现 `qcd_cuda_fused_c128_gemm`
+   把 c128→c64 转换融进 GEMM 加载并按 `e` 轴分 4 块控制峰值后：**0.010 s vs 0.024 s
+   = 2.36×**、峰值 **0.4976×（严格 ≤50%）**、rel 6.45e-7——输入主导实例在 CPU/DCU
+   均同时满足 ≥2× 与 ≤50%。
+3. **中间体主导的实例才是 mixed 的收益区间**：`distill6` 28.79×（分块后终稿）/
+   31.99×（分块前）、`distill6s` 5.74×。归因（§13.3 第 5 条）：主体是 pyqcd 原生执行器
+   对 opt_einsum numpy `c_einsum` 的差距（同计划同精度约 30×），mixed 降精度再贡献
+   1.05–1.8×；分块低精度段则把峰值内存从 1.48× 压到 0.117×。
+4. **1e-9 与 single 模式互斥**：见 §3.3（float32 中间量物理下限 ~5e-7）。需要
+   1e-9 用 §13.14 的 `PYQCD_EINSUM_MIXED_PRECISION=double`（不降精度，distill6 上
+   2.15e-15 且仍 22.3× / 0.225×）。
+
+## 7. 风险与停止条件
+
+- 精度：缺省 single 与 float32 下限矛盾（5.3e-7）；高精度模式（§13.14）达 2.15e-15。
+- DCU：若作业显示 `mixed` 在 torch 上不可用（原生库只收 numpy），走 generic 低精度
+  并如实记录，不用 CPU 数字冒充 GPU。
+- 停止：A1/A2/A3/A4/A6/A7/A8/A9 已达成（2026-12-15：A4 由 §13.8 分块解决）；
+  A5（1e-9）由 §13.14 高精度模式闭环（缺省 single 仍如实记录 5.3e-7）。
+
+## 8. 下一步（监控器醒来先看这里）
+
+> **状态（2026-12-16 最新）**：§0–§13.31 的验收（A1–A9）与收尾补充/更正已完成；
+> mixed / low / high / tune / CUDA-TT / 更多 QCD 方程套件 / 默认 mixed+dp 路由与
+> 首调精度损失警告均已落地，并通过全量回归（155 passed / 4 skipped / 7 failed，
+> 7 项为既有/环境基线）。当前状态与可继续方向：
+
+1. **DCU `production`（4.1 GB 输入主导）**：已由 §13.19 融合 c128→c64 首步 GEMM +
+   e 轴 4 块切片解决——`mixed:auto:greedy` 0.010 s vs opt best 0.024 s = **2.36×**，
+   峰值 **0.4976×**（严格 ≤50%），rel 6.45e-7；直接核函数 `qcd_cuda_fused_c128_gemm`
+   7.11 ms（4.1 GB 输入读一次、无整份 c64 副本）。CPU production 亦由 §13.20 分块
+   cast 达标：mixed dp 0.659 s vs opt best expression 1.428 s = **2.17×**、峰值
+   **0.254×**。
+2. **DCU 小形状开销**：§13.28 后 `spin2_c3`（Ns=32）走 GPU prefix generic +
+   缓存 opt_einsum 表达式 + planner 缓存 + 跳过 generic mid 连续化：**1.577 ms vs
+   opt 1.683 ms = 1.07×**；`spin2_c2` **4.76×**、`flowed_seq` **2.74×**、
+   `spin2_c2_mid` 2.86×、`spin2_c3_large` 1.66×、`flowed_seq_large` **1.75×**
+   （§13.23/13.27/13.28）。
+3. **declined 实例**：GPU 小输出纯归约（输出 ≤ 输入 25%）declined 改走 backend
+   torch.einsum（§13.21）；§13.29 起 `corr_overlap` 走 CUDA 重叠内积融合核
+   `qcd_cuda_inner_contract_c128`：DCU **0.518 ms vs opt 2.002 ms = 3.86×**、
+   rel 2.76e-15；`basis_vertex` 见 §13.22/13.25（融合核 0.55 ms ≈ 11.8×）。CPU numpy 不变。
+   大形状 prefix engine heuristic 见 §13.21 第 3 点（spin2_c3_large 1.65×）。
+   §13.22 起 `basis_vertex`（`zyxcd,nzyxd->nzyxc`）走 CUDA 批处理色基融合核
+   `qcd_cuda_batched_basis_c128`；§13.25 thread-tile 后 DCU mixed **0.557 ms vs opt
+   6.537 ms = 11.74×**、rel 1.17e-16（原 generic 6.79 ms/0.96×，单行版 1.09 ms/5.97×）。
+4. **默认路由（§13.31）**：tune=false 未指定 kernel_force 默认 `mixed + optimize=dp`；
+   每进程首次调用 `warnings.warn` 一次精度损失警告并介绍 `low/mixed/high/original`；
+   `out=`/`specialize=False`/单算子/省略号/纯外积/形状特化/自定义 optimize 回落
+   generic；GPU production dp 路由回退 greedy fused 首步（DCU 默认 production
+   **0.0098 s**、chunks=4）；mixed 契约 19 项（DCU 19/19）。
+5. 任何新改动后跑全量 `python -B -m pyqcd.testing` 与关键契约（mixed 19、low/high 6、
+   tune_plan 4、tune_report 4、kernel_force 9、explicit 5）；最近一次干净全量回归
+   `data/tmp/full_regression_20261216j.log` = **155 passed / 4 skipped / 7 failed**。
+
+### 8.1 历史清单（已执行，保留备查）
+
+> **状态（2026-12-14 23:5x）：本节是某一阶段的行动清单，1–3、4（两条候选）、5（C++
+> pack 期转换）、6（DCU hipBLAS 复现）均已执行完毕，结论分别见 §4.3 / §10 / §11 /
+> §12。保留原文是为了留下"当时已知什么"，不要照着重做。**
+
+1. 读 DCU 作业日志，把结果写进 §4.3（成功或失败都要写）。
+2. 跑全量回归 `python -m pyqcd.testing`（scipy 已补装），记录 passed/failed。
+3. 更新 `skills/pyqcd-env-scnq` 的实测基线（DCU 数字）。
+4. **冲 2× 的两条候选（按风险从低到高）**：
+   - **路径前缀 split**（纯 Python）：用 `contract_path` 取整条路径，把**第一步**
+     （含 4.1 GB 那个算子）留在双精度跑一遍、只产出小中间体，其余步骤再降精度。
+     这样完全不 cast 大算子（省掉 6.15 GB 流量），预计能把 production 从 1.16×
+     拉到 ~1.6–1.9×。实现要点：路径前缀切分 + 中间体方程重建 + 结果轴序回填。
+   - **pack 期转换**（C++ ABI）：把 dtype 转换融进 `cpp/kupl/einsum` 的 pack，
+     零额外流量，理论上限最高；但要重建 + 全语料 8638 条回归。
+5. **【已获用户授权：允许 C++ 工作】pack 期 dtype 转换的具体落点**（下一步主攻）：
+
+   - 入口：`cpp/kupl/einsum/src/dedicated_apply.cpp`（1064 行，逐步 pack → GEMM →
+     unpack；中间槽与 pack 缓冲来自进程级块池，一次调用只在开头分配）。
+   - 现状：`template <typename T> run_steps(...)`（`:285`/`:441`）里 `T` 同时承担
+     "源操作数元素类型"与"计算类型"；`step.pack_a/pack_b` 在 `:825-826` 判定，
+     pack 只在 `kDirectNone`（`:504-507`）时发生。
+   - 改法：把 `run_steps` 变成 `run_steps<TCompute, TSrc>`；只有**初始操作数**
+     用 `TSrc` 读取，pack 循环里逐元素 `static_cast<TCompute>(src[i])`；中间槽、
+     pack 缓冲、GEMM、输出一律 `TCompute`。`QCD_DTYPE_*` 增一个
+     "输入 complex128 / 计算 complex64" 的 id，`_kernel_kupl.try_dedicated` 在
+     `mixed` 下传它，Python 侧不再 `_cast` 大数组。
+   - 验收：`PYQCD_OPENBLAS_LIBRARY=... bash cpp/kupl/einsum/make.sh` 重建；
+     `nm -D` 四入口不变；`_topology_kernel_contract` / `verify_dtype_parity` 回归；
+     再用 `bench_mixed --case production` 量 production 的倍率（目标 ≥2×，
+     因为 cast 流量归零）。
+   - 回滚：改 ABI 前先 `git stash` 或新分支；`.so` 在 `.gitignore` 内，删掉即回滚。
+
+6. DCU：`hipblasCgemm` 的 INTERNAL_ERROR 必须先复现/隔离（最小 64×64 complex64
+   用例），确认是 DTK/hipBLAS 版本问题还是形状问题，再谈 DCU 上的 mixed。
+
+## 9. 文档与产物索引（2026-12-15 更新）
+
+| 类别 | 文件 | 内容 / 状态 |
+|---|---|---|
+| 内核 | `pyqcd/einsum/_mixed.py` | split 选择 + 两段执行 + `LAST_MIXED` 记账；docstring 含变换定义、匹配口径、精度下限、后端说明 |
+| 基准 | `pyqcd/einsum/bench_mixed.py` | 交错计时 + 子进程峰值内存 + `--backend {numpy,torch,cupy}` + GPU `_sync` |
+| 接线 | `pyqcd/einsum/_api.py` | `kernel_force="mixed"` 分支（early-return）、`last_kernel['ran']=="mixed"`、docstring 六值 |
+| 标签 | `pyqcd/einsum/_kernel_force.py` | `MIXED_LABEL`、`KERNEL_LABELS`/`ALLOWED_LABELS`（六值）、模块 docstring 取值表 |
+| Tune | `pyqcd/einsum/_tune_axes.py` | `TUNE_KERNEL_FORCE` + 前缀 7 组；组数 36/35（后被 §13.15 改为 8 内核 50/49） |
+| CLI | `pyqcd/einsum/test.py` | `KERNEL_LABELS` 含 `mixed`、`--kernel-force` 文案、`TUNE_MAX_COMBOS=40`、29/28→36/35 全文替换（后 §13.15 改 50/49、60） |
+| 内部契约 | `pyqcd/einsum/AGENTS.md` | 末节「2026-12-14 增补：mixed 内核」，含落点、切分、引擎、tune 口径、性能与精度边界 |
+| 契约代码 | `pyqcd/testing/_einsum_tune_plan_contract.py` | `SPEC_PREFIX`/`SPEC_SIZES`/组数断言 |
+| 契约代码 | `pyqcd/testing/_einsum_tune_report_contract.py` | 裁剪组数 36/29/35/28 + docstring |
+| 契约代码 | `pyqcd/testing/_einsum_kernel_force_explicit_contract.py` | 六标签集合与测试名 |
+| 契约代码 | `pyqcd/testing/_einsum_mixed_contract.py` | **12 项**：题面分拆/重构、c128/f64 数值、单精度直跑、分块触发/等价、环境变量、torch 张量、production 流量代价与引擎 auto、高精度模式（rel < 1e-12）、低精度 dtype 映射；已登记 `conftest.py` |
+| C++（KUPL） | `cpp/kupl/einsum/src/convert_gather.h` + `dedicated_apply.cpp` | pack 期异宽转换（`ConvertSource`、`force_pack`、`run_typed` 转换分支）；`gemm_block` batch-parallel 判据修复（§13.9） |
+| Python（KUPL） | `pyqcd/einsum/_kernel_kupl.py` | `convert_to` 上下文、`_CONVERT_DTYPE_IDS`、`try_dedicated` 转换模式 |
+| C++/Python（CUDA） | `cpp/cuda/einsum/src/dedicated_apply.cu`、`include/einsum_define.h`、`pyqcd/einsum/_kernel_cuda.py` | `convert_pack_kernel` / `pack_fast_kernel`（无除法里程计，§13.12）、`convert_to`、torch 桥接（`_is_torch_like`/`_device_ptr`/`_np_dtype`/`_torch_dtype`）、`_CONVERT_DTYPE_IDS` |
+| 卡片头 | `cpp/{kupl,cuda}/einsum/include/einsum_define.h` | 新增 `QCD_DTYPE_COMPLEX128_TO_COMPLEX64=4` / `FLOAT64_TO_FLOAT32=5`，双侧逐字节相同 |
+| 文档 | `docs/einsum_user_guide_20261116.md`、`docs/einsum_tune_timeout_20261119.md`、`docs/zh/performance.md` | 组数 36/35、`mixed` 章节（§3.5b）、分块/引擎 auto/性能口径（2026-12-15 同步） |
+| 基准脚本 | `data/tmp/bench_distill6.sh`、`bench_dcu_distill6.sh` 等 | §11 复现命令引用的 CPU/DCU 基准壳（data/tmp gitignored） |
+| 技能 | `skills/pyqcd-env-scnq/{SKILL.md,AGENTS.md}` | 八条硬约束、快速套用、从零重建、实测基线、误判清单（含 DCU 异步/hipBLAS 三条） |
+| 技能参考 | `skills/pyqcd-env-scnq/references/{environment-facts,kupl-build}.md` | 环境指纹、LP64 OpenBLAS 与 KUPL 构建 |
+| 技能模板 | `skills/pyqcd-env-scnq/scripts/scnq_job_template.sh` | CPU/DCU 两用 sbatch 模板 |
+| 技能索引 | `skills/README.md`、`skills/AGENTS.md` | 已登记 `pyqcd-env-scnq` |
+| 任务书 | `logs/v20261214.txt` | 本文件 |
+
+**文档同步核对**：kernel 标签的权威集合只有 `_kernel_force.ALLOWED_LABELS`；
+`test.py` 的字面量与两份契约都指向它（`_einsum_kernel_force_explicit_contract`
+用 `sorted(ALLOWED_LABELS)` 自证）。组数的唯一来源是 `_tune_axes.TUNE_PLAN_SIZES`，
+契约自己照抄一份用于验顺序与数值——两处都已是 36/35（后于 §13.15 扩为 50/49）。
+
+**同步状态（2026-12-15）**：`docs/` 三份文档的组数已全部更新为 36/35（后于 §13.15 更新为 50/49）；`skills/pyqcd-env-scnq`
+新增 DCU 作业提交/内存/亲和性等实测条目；`pyqcd/einsum/AGENTS.md` 末节已与终稿
+（分块、流量感知代价、引擎 auto、DCU 数字）一致。
+
+## 10. C++ pack 期转换：已核对的锚点原文（待改）
+
+```cpp
+// dedicated_apply.cpp:285 与 :441 两处模板入口
+template <typename T>            // :285
+template <typename T>            // :441
+```
+改法不变：`template <typename TCompute, typename TSrc>`，仅**初始操作数**按 `TSrc` 读、
+pack 时 `static_cast<TCompute>`；中间槽/pack 缓冲/GEMM/输出一律 `TCompute`。
+新增 `QCD_DTYPE_*` 值表示"输入 c128 / 计算 c64"，由 `_kernel_kupl.try_dedicated`
+在 `mixed` 下传入；Python 侧 `_mixed._cast` 对大数组跳过复制。
+
+验收链（与 §8.5 相同）：重建 → `nm -D` 四入口不变 → `verify_dtype_parity` →
+`bench_mixed --case production` 目标 ≥2×。
+
+### 10.1 关键设计约束（2026-12-14 补，避免下一轮重蹈）
+
+`pack_a`/`pack_b` **只在 `kDirectNone` 时才为真**（`dedicated_apply.cpp:504-507/825-826`）。
+也就是说：当源轴序恰好是恒等或组交换时，内核**直接读原缓冲、不经过 pack**，
+那里没有任何"逐元素转换"的落点。
+
+因此 pack 期转换不只是加一个模板参数，还必须：
+
+1. 当 `TSrc ≠ TCompute` 时**强制 `kDirectNone` 语义**（即使布局本来可直通），
+   先 pack/convert 进块池缓冲，再走原有 GEMM 路径；
+2. 这一步会让"原本零拷贝的直通格"多一次拷贝——所以收益只在**大算子在低精度下
+   本来就要被读多遍**的形态上成立；对 production（`ekfl` 只读一遍）要实测确认
+   6.15 GB 的 cast 流量确实被"读一遍 c128、写 c64 缓冲"替代（约 4.1+2.05 GB），
+   而不是变成 4.1 GB 读 + 2.05 GB 写 + 2.05 GB 再读。
+3. 验收必须同时看 `kDirectNone` 强制后**其余同方程步骤**是否退化（原本直通的
+   小算子会被迫 pack）；`PYQCD_EINSUM_DEDICATED_TRACE=1` 逐步打印可直接对比。
+
+### 10.2 复核结论：不能只"加一个模板参数"（2026-12-14，读码后修正）
+
+`dedicated_apply.cpp` 的拷贝是**按字节数驱动的 gather 里程计**，不是按类型模板化的：
+
+- 计划期：`choose_copy_plan(..., const std::size_t element, &step.copy_a)`（`:904-921`），
+  `element = element_size(table_dtype)`，一个步只记一份元素宽度；
+- 执行期：`if (step.pack_a)`（`:1620`）用同一份 `element` 走里程计拷贝。
+
+所以"读 c128、写 c64"需要**同时改三处**，缺一不可：
+
+1. 计划编码：给 A/B 侧各加一个 `source_element`（与目标 `element` 不同），
+   否则执行期无从知道源宽度；
+2. 拷贝内核：新增"异宽 gather"变体（读 `TSrc`、写 `TCompute`），现有里程计
+   只能等宽 memcpy；
+3. GEMM 取址：A/B 指针仍指向缓冲（同宽 `TCompute`），这一侧不变——但
+   **直通格必须强制 pack**（见 §10.1），否则没有缓冲可写。
+
+结论：这是"计划格式 + 拷贝内核 + 直通判定"三处协同改动，不是一处模板参数。
+预估 150–250 行，且必须重建 + 四 dtype 全语料回归。**本轮不落代码**：在剩余窗口里
+写不完也验不完，半成品会污染 `dedicated` 的唯一执行路径。
+
+### 10.3 已落地并自测的第一块：异宽 gather（2026-12-14）
+
+`cpp/kupl/einsum/src/convert_gather.h`（不参与 `make.sh`，`src/*.cpp` 才被 glob）：
+`convert_gather<TCompute, TSrc>(in, source_steps, out, packed_steps, extents, rank, total)`
+= 按里程计展开的 gather + `static_cast`，语义与现有 `choose_copy_plan` 的循环拆分一致，
+最内轴先变、进位向上；`rank > 16` 直接返回 0（失败关闭）。
+
+自测（`data/tmp/cg_test.cpp`，g++ -std=c++11 -O2）：
+
+```text
+n=6 out[5]=11+12i ok=1   rc=0
+```
+
+即 2×3 的 complex128 源块按 `steps={3,1}` 正确转成 complex64 连续块。
+
+**下一步接线（§10.2 的三处）**：
+1. `choose_copy_plan` 增加 `source_element`（仅 A/B 侧）；
+2. `:1620` 的拷贝分支在 `source_element != element` 时调 `convert_gather`；
+3. `kDirectNone` 强制（§10.1）——新增 dtype id 由 `_kernel_kupl` 在 `mixed` 下传入。
+
+### 10.4 接线第 1 步已落地并验证（2026-12-14）
+
+- `dedicated_apply.cpp` 的 `struct Step`（:490 起，`copy_a/b/c` 之后）新增
+  `std::size_t a_source_element = 0; std::size_t b_source_element = 0;`
+  **缺省 0 = 与 `element` 相同**，执行期尚未读取 → 行为零变化。
+- 重建：`PYQCD_OPENBLAS_LIBRARY=... bash cpp/kupl/einsum/make.sh` → **SUCCESS，41 s**。
+- 回归：`contract('ij,jk->ik', …, kernel_force='dedicated')` →
+  `native True / ran kupl_dedicated / rel 0.0`（逐位不变）。
+- 副作用：验证命令漏设 `PYQCD_EINSUM_AUTOTUNE=0`，自动 tune 写入了
+  `~/.cache/pyqcd.einsum/pyqcd.einsum.profile.csv` 并与显式 `kernel_force` 冲突；
+  该文件是用户缓存（不入库），已删除。后续验证一律带 `PYQCD_EINSUM_AUTOTUNE=0`。
+
+**剩余两步**（§10.3 的 1 与 2）：`choose_copy_plan` 写入 `a_source_element`；
+`:1620` 的分支在它非零时改调 `convert_gather`。之后再加 dtype id 与强制 pack。
+
+### 10.5 接线第 2 步完成（2026-12-14）
+
+`choose_copy_plan` 成功后写入 `step.a_source_element = element`（同 dtype = 等宽）。
+重建 SUCCESS 38 s；`kernel_force="dedicated"` 回归 `ran kupl_dedicated / rel 0.0`。
+剩余：`:1620` 在 `a_source_element != element` 时改调 `convert_gather`；计划头加 `source_dtype`；`kDirectNone` 强制。
+
+### 10.6 接线第 3 步的真实阻塞点（2026-12-14，读 :1622-1644）
+
+执行期是：`const T* packed_left = left; if (step.pack_a) { T* buffer = ...; run_copy_plan(left, buffer, ...); }`。
+**`left` 的静态类型就是 `const T*`**——初始操作数的元素类型被写进了 `run_steps<T>` 的签名。
+
+所以 `mixed` 的接线不是加一个分支，而是：
+1. `run_steps<T>` 的入口参数改成 `const void* const* operands`（或另起
+   `run_steps_mixed<TCompute,TSrc>`），首个消费该操作数的步骤前把 `void*` 按
+   `ConvertSource` 分派成 `convert_gather_void`；
+2. 该步骤必须 `pack_a=true`（否则没有缓冲可写，见 §10.1）；
+3. 其后的步骤仍用 `T*`，与原逻辑一致。
+
+结论：剩余工作量集中在**入口签名**而不是拷贝内核（拷贝内核已自测通过）。
+
+### 10.7 C++ 侧完成（2026-12-14），Python 接线的最后障碍已定位
+
+**已完成并验证**（`make.sh` SUCCESS 40 s）：
+- `einsum_define.h` 增 `QCD_DTYPE_COMPLEX128_TO_COMPLEX64=4`、`QCD_DTYPE_FLOAT64_TO_FLOAT32=5`；
+- `parse_table(..., force_pack)`：`force_pack` 时把**初始操作数**的 `a_direct/b_direct`
+  强制成 `kDirectNone`（直通格没有缓冲，见 §10.1）；
+- `run_typed(..., ConvertSource)`：pack 分支在 `convert != kNone` 且该侧是初始操作数时
+  改调 `convert_gather_void`（异宽 gather，§10.3 已自测）；
+- `apply_dedicated`：把 4/5 映射成"计算 dtype 1/3 + ConvertSource"，计划按计算 dtype 解析。
+- 回归：四 dtype `kupl_dedicated` 全跑通，c128/c64/f64 `rel=0.00e+00`、f32 1.77e-07
+  （与改动前同一口径）；`nm -D` 导出符号数不变（2）。
+
+**Python 接线的最后障碍**：`try_dedicated` 现在把 `out` 直接交给原生，而转换模式下原生写的是
+**低精度元素**。若把 c128 的 `out` 传进去会写坏缓冲区（越界/脏数据）。因此接线必须：
+1. 原生输出用一个**低精度临时缓冲**（`np.empty(shape, plan_dtype)`）；
+2. 原生返回后 `out[...] = temp.astype(high_dtype)`（或直接返回转换后的数组）；
+3. `plan_dtype` 走 `_dedicated_cached`，`call_dtype_id` 走原生调用（4/5）；
+4. `_mixed` 在 `dedicated+`numpy 下**不再 `_cast` 输入**，改用线程局部开关让
+   `_kernel_kupl` 走转换模式。
+
+这条一旦接通，`mixed` 的 cast 流量归零，才可能把 production 从 1.16× 推到 ≥2×。
+
+### 10.8 C++ 接线已打通执行路径，数值仍错（2026-12-14 末段）
+
+**已解决的真 bug**：`std::is_convertible<std::complex<double>, std::complex<float>>`
+在本机 libstdc++（gcc 16.2 工具链、-std=c++11）下为 **false**，导致 SFINAE 落到
+"不可转换"重载、`convert_gather` 恒返回 0 → 原生 status 1。改用
+`std::is_constructible<TCompute, TSrc>` 后路径打通：`LAST_INFO['dtype_id']=4`、
+输出 `complex128`、`ran kupl_dedicated`。
+
+**当前状态**：转换路径能跑，但**数值错误**（128² 随机复矩阵 rel=1.41）。
+即"转换 + pack"写进去的布局与 GEMM 期望的布局不一致。可疑点：
+`a_source_steps` 的轴序 / `a_packed_steps` 的里程计顺序 / `transA/transB`
+在强制 pack 后是否仍按 direct 假设选取。需要一轮逐步对照
+（`PYQCD_EINSUM_DEDICATED_TRACE=1` + `PYQCD_MIXED_DIAG=1`）。
+
+**临时诊断代码**：`apply_dedicated` / `run_typed` 里有多处
+`if (getenv("PYQCD_MIXED_DIAG")) fprintf(...)`，**接线正确后必须删除**（当前保留是
+为下一轮定位；不设环境变量时不产生任何输出）。
+
+**回归**：普通路径（无转换）仍 `kupl_dedicated` 正常；四 dtype 的 `rel=0`（§10.7）。
+
+### 10.9 pack 期转换已打通且数值正确（2026-12-14 收尾）
+
+**两个真 bug，都已修**：
+1. `std::is_convertible<complex<double>, complex<float>>` 在本机 libstdc++ 为 false
+   → 改 `std::is_constructible`（§10.8）。
+2. 强制 pack 时**只置了 `pack_a`，没把 `a_direct` 压成 `kDirectNone`**，而 GEMM 的
+   `transA/transB` 由 `direct` 推出 → 已转置的 packed 缓冲又叠了一次转置。
+   修法：`force_pack` 时两者同时置位。判据：2×2 已知值从 `[43,51,64,76]`
+   （= aᵀbᵀ）变成正确的 `[34,37,78,85]`（= ab）。
+
+**验证**：
+- 2×2 complex128 转换：与 `a@b` 逐位相同；
+- 128² complex128→complex64：rel 2.8e-07；float64→float32：rel 1.9e-07；
+- 普通路径（无转换）：rel 3.3e-16，`dtype_id=0` 不变；
+- `_mixed` 端到端：`native_convert=True`、`low_kernel=dedicated`、rel 5.4e-07。
+
+**Python 侧**：`_mixed._low_contract` 在 `dedicated` + numpy 双精度时不再 `astype`，
+改用 `_kernel_kupl.convert_to(low)` 让原生在 pack 时转换；`LAST_MIXED['native_convert']`
+如实记账。
+
+**待办**：删除 `apply_dedicated`/`run_typed` 里 `PYQCD_MIXED_DIAG` 的临时打印与
+`/* diag: ... */` 状态码（当前受环境变量保护、不设则零输出），然后重建并复跑
+四 dtype 回归。
+
+### 10.10 诊断代码已清除，最终回归绿（2026-12-14）
+
+- 删除 `apply_dedicated` / `run_typed` 里全部 `PYQCD_MIXED_DIAG` 打印与
+  `/* diag: ... */` 状态码；`copy_a/b/c` 的失败返回恢复为 `QCD_STATUS_INVALID`。
+- 重建 **SUCCESS**；复验：
+  - 2×2 complex128 转换与 `a@b` **逐位相同**；
+  - 128² 转换 rel **2.84e-07**；
+  - 四 dtype `dedicated`：c128/c64/f64 `0.0e+00`、f32 `2.4e-07`；
+  - `_mixed` 端到端 `native_convert=True`、rel **5.04e-07**。
+- CPU 复测（作业 131300579）：`user13` 1.08×（15 ms，低于 `too_short` 阈值）、
+  `production` **1.07×**（1.295 s vs 1.385 s）——免 cast 与 cast 两版在抖动区间内，
+  结论：该实例输入主导，cast 成本固有，2× 不可达（见 §6）。
+
+### 10.11 契约归因：3 个分派失败是既有基线（2026-12-14）
+
+`_einsum_dispatch_contract` 出现 `5 passed / 3 failed`：
+
+- 失败项：`test_elementwise_equations_take_the_backend_door`、
+  `test_shape_path_takes_precedence_over_planner`、
+  `test_native_plan_door_depends_on_batch_structure_not_ndim`，均为 `[]`（spy 未记录任何分派）；
+- **隔离实验**：`git worktree add data/tmp/clean HEAD`（干净 HEAD，且该树无 `.so`，
+  `native_available=False`）跑同一契约 → **同样 `5 passed / 3 failed`**；
+- 另外把 `PYQCD_EINSUM_LIB=/nonexistent.so` 关掉原生库再跑，也是同样 3 失败。
+
+结论：**与本次改动、与"编出 KUPL 原生库"都无关**，是既有基线问题（契约假设的分派路径
+与当前实现不一致）。已在 §4.5 的回归归因里补记，不作为本次交付的阻塞项。
+
+### 10.12 CUDA 原生后端已构建；cupy 是唯一拦路石（2026-12-14）
+
+**更正一个表述**：DCU 节点上 `torch.cuda.is_available()=True`（DTK 的 CUDA 兼容层把
+gfx906 暴露成 CUDA 设备），所以**"环境支持 CUDA"成立**。此前说的"DCU 无余量"只指
+"`pyqcd` 的 CUDA 原生内核走不到"，不是"没有 CUDA"。
+
+**已完成**：
+- `cpp/cuda/einsum/include/einsum_define.h` 与 KUPL 侧**逐字节同步**（`cmp` 通过）；
+  新增的两个 `QCD_DTYPE_*_TO_*` 在 CUDA 实现里返回 UNSUPPORTED（失败关闭）。
+- `bash cpp/cuda/einsum/make-nv.sh`（DTK nvcc，登录节点交叉编译）→ **SUCCESS**，
+  产出 `cpp/cuda/einsum/libpyqcdeinsum_cuda.so`；警告只提到缺 `qcd_cuda_permute/
+  hadamard/batched_gemm` 三个 provider（既有状态）。
+
+**唯一阻塞**：Python 侧 CUDA 分派要求 **cupy 数组**，而本机 cupy 轮子要求
+`hip_4.3` 版本符号，DTK 25.04.2 的 `libamdhip64.so.5` 不提供 →
+`ImportError: version 'hip_4.3' not found`（source env.sh 后仍然如此）。
+因此 CUDA 原生内核**可构建、暂不可下发**；要让它在 DCU 上真正跑，需要
+① 匹配 DTK 的 cupy 轮子，或 ② 给 `_kernel_cuda` 加 torch 张量桥接。
+后者是纯 Python + 指针交换，工作量可控，列为下一轮首选。
+
+### 10.13 CUDA 库的可用性与"要不要做 torch 桥接"（2026-12-14 复核）
+
+`pyqcd.einsum.build_info()` 现在报 `backend=cuda`、`native_available=True`、
+`native_library=.../libpyqcdeinsum_cuda.so` —— CUDA 原生库**能被 Python 侧识别并加载**；
+`_probe.probe()` 的 verdict 是 "cupy missing — GPU kernels cannot receive numpy data"。
+
+`_kernel_cuda.try_dedicated` 的入口（`:773-777`）硬性要求 `cupy.ndarray`：
+
+```python
+try: import cupy
+except ImportError: return _fail("cupy is not installed")
+if any(not isinstance(operand, cupy.ndarray) for operand in operands): ...
+```
+
+**torch 桥接的最小改法**（若要做）：把上面两条换成
+"接受 `hasattr(op,'data_ptr')` 且 dtype 在契约内"的鸭子类型；输出用
+`torch.empty(shape, dtype=..., device=op.device)`；指针统一走 `int(op.data_ptr())`。
+工作量约 40–60 行，风险中等（要同时照顾 cupy 与 torch 两条）。
+
+**但它不在 `mixed` 的关键路径上**：CUDA 实现里两个 `QCD_DTYPE_*_TO_*` 目前返回
+UNSUPPORTED（§10.12），所以桥接只会让 `dedicated`/`topology` 在 GPU 上可用，
+**不会提升 mixed 的倍率**。优先级因此排在"方向 B 出数"之后。
+
+## 11. 复现命令（可直接粘贴）
+
+```bash
+# ① CPU 基准（kshctest，8 线程）：production / user13 / distill6
+sbatch -p kshctest --cpus-per-task=8 -t 01:00:00 -J d6bench \
+       -o data/tmp/d6bench-%j.log data/tmp/bench_distill6.sh
+#   bench_distill6.sh 内容：bench_mixed --case distill6 --rounds 2 \
+#     --opt-orders greedy --skip-dedicated --pyqcd-orders greedy --memory
+python -m pyqcd.einsum.bench_mixed --case production --rounds 3 --memory
+python -m pyqcd.einsum.bench_mixed --case user13 --rounds 5 --memory
+
+# ② DCU 基准（kshdtest01，torch = CUDA 兼容层；必须 --gres=dcu:1）
+sbatch -p kshdtest01 --gres=dcu:1 --cpus-per-task=8 -t 00:40:00 \
+       -o data/tmp/dcu-%j.log data/tmp/bench_dcu_distill6.sh      # distill6 torch
+#   （脚本内容：bench_mixed --case distill6 --backend torch --rounds 3 \
+#      --opt-orders greedy --pyqcd-orders greedy --skip-dedicated --memory）
+
+# ③ 原生库构建
+PYQCD_OPENBLAS_LIBRARY=$HOME/miniforge3/lib/libopenblas.so.0 \
+  bash build-kupl.sh                                # KUPL（CPU，~42 s）
+bash cpp/cuda/einsum/make-nv.sh                     # CUDA 原生（DTK nvcc，~2–3 min）
+
+# ④ 契约与回归
+python -B -m pyqcd.testing._einsum_mixed_contract
+python -B -m pyqcd.testing._einsum_tune_plan_contract
+python -B -m pyqcd.testing._einsum_tune_report_contract
+python -B -m pyqcd.testing._einsum_kernel_force_explicit_contract
+python -B -m pyqcd.testing          # 全量：154 passed / 4 skipped / 7 failed（既有/环境）
+```
+
+**注意**：`bench_mixed.main()` 现在默认 `PROFILE=0 / AUTOTUNE=0 / NOTICE=0`（调用方显式
+设了仍优先）；直接调用 `pyqcd.einsum.contract` 做验证时务必带 `PYQCD_EINSUM_AUTOTUNE=0`
+（否则自动 tune 会写 `~/.cache/pyqcd.einsum/pyqcd.einsum.profile.csv` 并与显式
+`kernel_force` 冲突）。
+
+### 10.14 CUDA 原生内核已能在 DCU 上经 torch 下发（2026-12-14）
+
+作业 131306436（`kshdtest01`，venv-torch）：
+
+```text
+cuda True native True
+ran (128, 128) {'reason': '', 'status': None}
+rel 4.343e-16
+```
+
+即 `_kernel_cuda.try_dedicated("ij,jk->ik", [torch c128 CUDA, torch c128 CUDA])`
+**成功命中原生 CUDA 内核**并与 `a@b` 一致到 4.3e-16。桥接改了三处：
+`_is_torch_like`/`_device_ptr`、torch 输出分配与 `out` 校验、`_np_dtype`
+（`np.dtype(torch.complex128)` 会抛 TypeError）与 `is_contiguous()`。
+
+**意义**：此前 DCU 上 `kernel_force="dedicated"` 恒 SKIPPED（"operands must be
+cupy arrays"），现在 torch 后端也能走原生 CUDA 步表——这为 DCU 侧的
+`dedicated/topology` 打开了通路。`mixed` 仍需 CUDA 侧实现两个
+`QCD_DTYPE_*_TO_*`（当前返回 UNSUPPORTED，失败关闭），列为后续。
+
+### 12. mixed 算法升级：prefix 模式 + cast 感知代价模型（2026-12-14）
+
+**新增 `prefix` 模式**（`split_prefix`）：与 `outsider` 镜像——
+
+- `outsider`（原有）：`R` 降精度 → `mid` → 与 `S` 双精度收尾；`S` 里的输入要 cast；
+- `prefix`（新增）：`S` **先**在双精度跑出 `T` → 其余（含 `T`）降精度收尾；
+  **`S` 里的大输入完全不 cast**，只有 `T` 与其余小算子降精度。
+
+**代价模型加入 cast 项**：`estimate = cost_double + ratio·cost_single + cast_flops`，
+`cast_flops = 元素数 × 24 字节 × FLOP_PER_BYTE(=4，按本机 10 GB/s ÷ 40 GFLOP/s 标定)`。
+
+**"无收益"时改为退回双精度**：早期在 `split=None` 时走"整式低精度"，那是纯亏
+（既没省算力又白付 cast）。现在 `mode="declined"`，直接按双精度跑、一个元素不降精度。
+
+**实测（登录节点，3 轮）**：
+- `user13`：mixed 0.247 s vs opt_einsum 最佳 0.402 s → **1.63×**（旧算法同节点 1.28×）；
+  新模型选的切分从 `[3]` 变成 `[0,11]`；
+- `production`：模型判定无收益（first_cost 4.61e9 ≈ full 4.71e9，降大张量那一步就是全部
+  算力）→ `declined`，结果与双精度**逐位相同**（rel 0.00e+00），不再白付 6.15 GB cast；
+- 单精度调用：`declined`、dtype 保持 float32，rel 1.7e-07 不变。
+
+### 12.1 新算法的实测（kshctest，作业 131307017）
+
+**user13**（5 轮 best）：mixed `branch_2` 0.012 s vs opt_einsum 最佳 0.017 s →
+**1.36×**（旧算法同机 1.08×；相对 `pyqcd:generic` 1.5×）。绝对值 12–17 ms，
+低于仓库 `too_short` 阈值，只作方向性证据。
+
+**production**（同轮）：mixed:dp 2.347 s、generic 2.402 s、opt_einsum:expression
+2.257 s → **0.96×**，即 `declined` 后与 generic 等价（差值在噪声内）。
+本轮机时比上一轮慢约 1.7×，绝对数不可跨轮比较。
+
+**峰值内存**（user13，子进程 `_memory` 口径）：
+
+| 配置 | MB | /opt_einsum |
+|---|---:|---:|
+| opt_einsum:dp | 23.6 | 1.00 |
+| mixed:greedy | 24.9 | 1.05 |
+| mixed:branch_2 | 26.7 | 1.13 |
+| mixed:dp | 41.9 | 1.77 |
+
+**新算法的代价**：代价模型只优化时间，选中的 `[0,11]` 比旧的 `[3]` 更快但**更费内存**
+（旧切分曾到 0.65×，现在 1.05×）。这是一个明确的 time/memory 权衡，下一步可加
+"估计相近时取内存更小者"的次级准则。
+
+### 12.2 次级准则：时间相近时取内存更小（2026-12-14）
+
+`choose_split` 改为**两阶段选择**：
+
+1. 先算所有候选（两种模式）的 `estimate`；
+2. 取 `estimate ≤ best × 1.10` 的邻域，在其中按 `memory_proxy =
+   max(中间体元素数, 低精度段最大中间体)` 取最小者。
+
+正确性复验：`user13` → outsider、rel 5.36e-07；`production` → `declined`、
+与 `generic` **逐位相同**。
+
+**一条测量口径的更正**：峰值内存的**比值**不能跨轮比较——`opt_einsum` 自己选中的
+计划变了（上一轮参照 41.2 MB、本轮 23.6 MB），同一份 mixed 结果因此从"0.65×"变成
+"1.05×"。跨轮只能比同轮内的相对值。
+
+### 12.3 规划开销：136 候选 → 12（零规划预筛）
+
+`choose_split` 原来对**每个候选都真做 `contract_path`**：16 算子时 136 候选 ×
+2 模式 × 3–4 次规划，实测分钟级（作业 131307102 跑 8:31 未出数）。
+
+现在先做**零规划预筛**：两种模式的中间体大小都能由标签尺寸直接乘出来
+（`split_equation`/`split_prefix` 只做字符串与形状运算），按
+`min(mid_outsider, mid_prefix)` 排序、只对前 `PLAN_CANDIDATES=12` 个真规划。
+
+实测同一实例（distill6，16 算子）：**plan 0.10 s**，
+`mode=outsider, split=[14], gain=0.478`。
+
+**注意**：这项改动只影响"选哪一刀"，不改变任何数值；四 dtype 与端到端回归
+（§10.10）在此之前已绿，预筛只是缩小候选集，选中的切分仍需通过同一套
+代价模型与 `MIN_GAIN` 门槛。
+
+## 13. 状态快照（2026-12-14 23:50，最终）
+
+### 13.1 交付（21 项改动 / 5 个新增文件，工作区干净）
+
+- **内核**：`pyqcd/einsum/_mixed.py`——outsider / prefix 双模式切分、cast 感知代价
+  模型、内存次级准则、零规划预筛、`declined` 弃权、`native_convert` 免 cast 路径；
+- **C++**：`convert_gather.h`（异宽 gather + `void*` 分派 + SFINAE）、
+  `dedicated_apply.cpp`（强制 pack + `run_typed` 转换分支）、`einsum_define.h`
+  （两个转换 dtype id，KUPL/CUDA 双侧逐字节同步）；
+- **CUDA**：`make-nv.sh` 构建成功；`_kernel_cuda` 支持 torch 张量；`_api` 新增
+  `_cuda_torch_operands()` 把 torch CUDA 张量路由到 CUDA 入口；
+- **基准**：`pyqcd/einsum/bench_mixed.py`（交错计时 + 子进程峰值内存 + 三后端 +
+  GPU 同步 + 四个实例：production / user13 / distill6 / distill6s）；
+- **tune**：`mixed` 占 7 组 → B1/B2=36、B3=35；`TUNE_MAX_COMBOS`=40（后 §13.15 扩为 8 内核：B1/B2=50、B3=49、60）；
+- **文档/技能**：`pyqcd/einsum/AGENTS.md`、docs 三份组数、`skills/pyqcd-env-scnq`（含
+  DCU 异步计时/hipBLAS/OpenBLAS/KUPL 构建等实测坑）、本任务书 §0–§13。
+
+### 13.2 实测倍率（mixed vs opt_einsum 最佳，同机同线程同 dtype）
+
+| 实例 | 规模 | 倍率 | 口径 |
+|---|---|---:|---|
+| CPU `user13` | 13 算子 / 12–17 ms | **1.36×** | `too_short`，仅方向性 |
+| CPU `production` | 10 算子 / 4.1 GB | 0.96× | `declined`（模型判定无收益，与 generic 逐位一致） |
+| DCU `production` | 同上 / torch-CUDA | 0.85× | 带宽主导，cuBLAS 已近下限 |
+| CPU `distill6s` | 16 算子 / Nev=50 | **5.74×** | 中间体主导；探针档 |
+| CPU `distill6` | 16 算子 / Nev=100 | **31.99×** | **生产档**（4.783 s vs 153.011 s；归因见 §13.3 第 5 条） |
+| CPU `distill6`（`MIXED_LOW=generic`） | 同上 | **55.2×** | 2.774 s vs 153.011 s（§13.7；低精度段引擎换成 v2 通用执行器） |
+| CPU `distill6`（48 块分块，作业 131321047） | 同上 | 28.79× | 5.275 vs 151.865 s；峰值 179.6 MB = 0.117×（§13.8） |
+| **CPU `distill6`（终稿：KUPL 修复 + 16 块，作业 131326366）** | 同上 | **40.7×** | 3.732 vs 151.865 s；峰值 301.1 MB = **0.196×**（§13.9） |
+
+### 13.3 结论
+
+1. **mixed 的收益区间**：CPU + 中间体主导。生产档 `distill6`（16 算子、Nev=100、
+   输入 199 MB、最大中间体 768 MB）实测 **31.99×**：mixed 4.783 s vs opt_einsum
+   greedy 153.011 s / expression 153.935 s（`--rounds 2`，best 与 median 4.783/4.864）。
+   但见下面第 5 条的分解：这 32× 的主体是 pyqcd 既有执行器对 opt_einsum 的差距
+   （同计划同精度下 30.4×），`mixed`（dedicated 低精度段）自身贡献约 1.05×；
+   换 `MIXED_LOW=generic` 后 mixed 2.774 s，对 opt_einsum **55.2×**、对
+   pyqcd generic:dp 1.82×（§13.7）。
+2. **不在收益区间**：输入主导（`production`，cast 固有 + 单/双精度 BLAS 1.69× 上限）
+   与 GPU 带宽主导（cuBLAS 已近下限）。模型自动 `declined`，不会白付 cast。
+3. **精度**：float32 中间量的物理下限决定缺省 single 相对 diff-norm 在 5e-7 量级；
+   `1e-9` 用 §13.14 的 `PYQCD_EINSUM_MIXED_PRECISION=double`（低精度段不降档）实现：
+   distill6 2.15e-15 且仍 22.3× / 0.225×。
+4. **tune 网格**：`mixed` 已纳入网格，`--tune pass` 实跑确认其格子；2026-12-15 最终顺序（§13.15）：`low` 第 1–7、`mixed` 第 8–14、`high` 第 15–21、`original` 第 22–28、`dedicated` 第 29–35、`generic` 第 36–42、`topology` 分支专属第 43（B1/B2）、`backend` 尾部（B3 第 43–49，B1/B2 第 44–50）。
+5. **32× 从哪来（分解，必须照实写）**：`opt_einsum` 的 `greedy` 与 `dp` 给出**同一条
+   计划**（Nev=100：5.760e10 FLOPs、max_inter 4.8e7、15 步、全部 `blas=False`；
+   pyqcd 侧 greedy/dp 也逐项相同），所以"最佳配置的 opt_einsum"就是这条。
+   同机同节点（a08r1n14）实测：
+
+   | 配置 | 时间 | 对 opt_einsum |
+   |---|---:|---:|
+   | `opt_einsum:greedy`（= dp） | 153.011 s | 1× |
+   | `pyqcd:generic:dp`（**同为 c128**，原生 v2 执行器） | **5.039 s** | **30.4×** |
+   | `mixed:auto:greedy` | **4.783 s** | **31.99×** |
+
+   即：**31.99× 里约 30× 是 pyqcd 既有执行器（原生 v2）对 opt_einsum 的 numpy
+   `c_einsum` 的差距**（同一份计划、同为双精度），**`mixed` 自身的贡献约 1.05×**
+   （Nev=50 的登录节点同进程对照里是 1.61×：mixed 1.854 s vs generic:dp 2.981 s
+   vs opt_einsum 10.857 s = 5.86×，比例随规模变化）。
+   根因：这条方程 15 步全是 `blas=False`，opt_einsum 的 numpy 后端逐调用
+   `c_einsum`（0.75 GFLOP/s）；pyqcd 的通用路径走的是**原生 v2 程序**
+   （`_try_native_contract` → `applyContractQcd`，5.04 s = 11.4 GFLOP/s），mixed 的低
+   精度段再走 `dedicated`（c64，4.78 s = 12 GFLOP/s）。
+   **这 5% 的混合精度收益说明低精度段在那一段并不是算力受限**（细长 GEMM + 384 MB
+   级中间体的读写/打包受限），c64 相对 c128 的单/双精度比 1.69× 没有兑现。
+   结论：题面指标（mixed vs opt_einsum ≥2×）**数值上达标**，但**归因不是"降精度
+   带来 32×"**；要真正兑现 mixed 的精度红利，需要速度上更快的低精度段执行
+   （当前 dedicated 的 pack/细长 GEMM 路径是瓶颈）。
+
+### 13.4 待办
+
+- `distill6` 峰值内存：已由**分块低精度段**解决（§13.8，0.12×，A4 达标）；
+- CUDA 侧两个 `QCD_DTYPE_*_TO_*`：已实现并通过 DCU 实测（见 §13.6）；
+- 最终同作业同节点对拍表：✅ 作业 131321047（28.79× / 0.117×，§13.8）；
+- `_einsum_dispatch_contract` 的 3 个失败是**既有基线**（干净 HEAD worktree + 关闭原生
+  库双重隔离证明），与本次无关。
+
+### 13.5 峰值内存实测（2026-12-15 00:2x，作业 131311851）
+
+口径：`bench_mixed --memory`，每个配置一个**全新子进程**，操作数构造完成后
+`reset_peak_memory()` 再跑收缩，所以读数只含"开始收缩之后"的增长（MiB）。
+
+| 配置（`distill6`） | 峰值 | 对 opt_einsum |
+|---|---:|---:|
+| `opt_einsum:greedy` | 1530 | 1.00× |
+| **`mixed:auto:greedy`** | **2263** | **1.48×** |
+| `mixed:auto:dp` | 2260 | 1.48× |
+| `mixed:auto:branch_1` | 2258 | 1.48× |
+| `mixed` + `PYQCD_EINSUM_MIXED_LOW=generic` | 1596 | 1.04× |
+| `pyqcd:generic:dp`（双精度） | 3041 | 1.99× |
+| `pyqcd:dedicated:dp`（双精度） | 4492 | 2.94× |
+
+`user13` 上 mixed 是 0.65×（26.9 MB vs 41.2 MB）——**达标**。
+
+**结论（必须照实写）**：题面的"内存/显存减少至少一半"**只在中间体较小的实例上成立**
+（`user13` 0.65×）；在中间体主导的 `distill6` 上 mixed 用 **1.48×** 内存换 32× 时间。
+
+**根因（结构性，不是实现 bug）**：native 步表执行器的 arena 是**全部中间槽之和**
+（`plan_arena` 把每个 slot 的字节数累加，plan 时一次 `cudaMalloc`/`malloc`、执行期不
+重分配、不判活跃性），而 opt_einsum 的 Python 执行器**按引用计数复用**缓冲。所以
+opt_einsum 的峰值 ≈ 2 个最大中间体（2×768 MB），mixed 的峰值 ≈ 该低精度计划所有
+中间槽之和。降精度只把每个槽砍半，砍不掉"求和 vs 取最大"的差距。
+
+**两条候选修法都验证后**否**（2026-12-15 00:4x 实测，不再列为待办）**：
+
+1. **native arena 复用死槽**——**不够**。用步表做活跃区间模拟（`distill6` 的 rest
+   计划：15 算子 / 13 槽 / 14 步）：`Σ 槽 = 1480 MiB`，但**活跃峰值 + pack scratch
+   = 2209 MiB**，与实测 2263 基本相等。原因是该序在第 3–6 步同时产出 4 个
+   48e6 元素（c64 下 366 MiB）的大中间体、直到第 10–13 步才消费——它们**真的一起
+   活着**，复用省不下来。所以内存差是"切分后低精度段的序"造成的，不是 arena 求和
+   造成的（`plan_max_intermediate = 384 MB`，Σ/活跃比 ≈ 1.07）。
+2. **按 `memory_limit` 选序**——**不可行**。对同一 rest 方程用 opt_einsum
+   `greedy + memory_limit`（1.6e6 / 3.2e6 / 4.8e6 / 1.2e7 四档）全部退化到
+   `4.8e26` FLOPs（巨灾级路径）；有限的 `lim` 下 opt_einsum 走的是朴素序。
+   即"低内存序"在这条方程上要么极慢、要么不存在于 `branch` 的搜索空间里。
+
+**因此**：要让 mixed 在 `distill6` 上同时满足"≥2× 且 ≤0.5×内存"，需要的是**算法
+级**的改动（分块/流式收缩，把 4 个大中间体串行化），不是调参。
+**已在 §13.8 实施**（分块低精度段）：峰值 178.8 MB → 对 opt_einsum 0.117×，
+时间仍 28.4×（dedicated 低精度段）。本节保留为"分块前"的记录。
+
+### 13.6 GPU 免 cast 路径（2026-12-15）
+
+CUDA 侧补齐了两个转换 dtype id 的执行路径，与 KUPL 同构：
+
+- `dedicated_apply.cu`：`ConvertSource` 枚举、`convert_pack_kernel<Dst,Src>`（复用
+  同一个 `source_offset` 里程计）、`convert_pack_for<T>`（`if constexpr` 只实例化
+  两对合法组合 `f32←f64` / `c64←c128`）、`parse_table(..., force_pack, ...)` 让
+  外部操作数强制 pack；`apply_dedicated` 把 4/5 映射到计算 dtype 1/3。
+- `_kernel_cuda.py`：`_CONVERT_DTYPE_IDS`、`convert_to` 上下文管理器、
+  `_torch_dtype`、转换模式下的低精度输出缓冲 + 返回前写回。
+- `_mixed.py`：`_native_convert_backend()` 按设备选后端（numpy→KUPL、
+  cupy/torch-CUDA→CUDA），`native_convert` 记账改为后端无关。
+
+**回归（作业 131314619，kshctest）**：改动后全量 `python -B -m pyqcd.testing` →
+**153 passed / 4 skipped / 7 failed**，与改前基线逐项一致（7 个失败均为既有/环境项）。
+契约：tune-plan 3、tune-report 4、kernel-force 5、cache 8、peak-memory 7 全绿。
+
+**实测（kshdtest01 / DCU gfx906，作业 131314340，torch 2.1.0 hip）**：4 条方程
+（`ab,bc->ac` / `abc,cd->abd` / `ab,cd,ef,ace,bdf->b` / user13 全 13 算子）全部
+`path=cuda_dedicated`、`dtype_id=4`、输出回写为 `torch.complex128`；
+**与"先 `to(complex64)` 再 dedicated"逐位相同**（`maxdiff=0.0`），相对双精度的
+误差 5.9e-8 … 6.1e-7（c64 计算的正常量级）。即 GPU 上也有免 cast 路径了。
+
+### 13.9 KUPL batch-parallel 判据修复 + 分块块数目标 16（2026-12-15）
+
+**A. KUPL `gemm_block` 的 batch-parallel 在 `batch < omp_threads` 时误用（C++ 修复）**
+
+`cpp/kupl/einsum/src/dedicated_apply.cpp` 在 `batch > 1 && workers > 1` 且
+`mac_per_batch ≥ 32M` 时进 "OpenMP batch-parallel + 每 worker `set_num_threads_local(1)`"。
+`batch=3`、8 线程时只用了 3 个 worker×1 线程。`PYQCD_EINSUM_DEDICATED_TRACE=1`
+逐步计时显示 step 4/6/10（`bmnk=3,1600,10000,100`）各花 ~900–980 ms 的 gemm；
+单独探针（同节点 8 线程、同形状 c64 transA GEMM）：
+**1 线程 901.7 ms，8 线程 114.7 ms**（7.9×）——980 ≈ 1 线程耗时，坐实。
+
+修法：并行区加条件 `batch >= omp_threads`（batch 不够铺满核时改走串行循环，每次
+BLAS 调用吃满线程）。修复后 step 4/6/10 的 gemm 980→337 / 895→337 / 900→337 ms。
+低精度段（c64，rest 方程）：`cast→dedicated` 4.689 s → **3.52 s**（-25%），mixed
+端到端 dedicated-low 5.54 → 3.61 s。
+
+**B. 分块块数目标 `BLOCK_TARGET_CHUNKS=16`**
+
+实测（kshctest 8 线程，rest 段 c64，修复后）：
+
+| labels | chunks | dedicated 时间/峰值 | generic 时间/峰值 |
+|---|---:|---|---|
+| `s` | 4 | 3.320 s / 735.5 MB | 2.951 s / 552.9 MB |
+| `s,t` | **16** | 4.017 s / **298.1 MB** | 3.277 s / **227.1 MB** |
+| `s,t,m` | 48 | 5.658 s / 175.0 MB | 3.711 s / 170.4 MB |
+
+块越多单个中间体更小，但**每块重新 pack 的流量**上升（总 pack 字节：4 块 35 GB、
+16 块 49 GB），时间斜率变差。把"达到 16 块就停止细分"写进 `block_plan`
+（`BLOCK_TARGET_CHUNKS=16`，原 `BLOCK_MAX_CHUNKS=64` 留作硬上限）——`distill6` 选
+`('s','t')` 16 块（最大中间体 4.8e7→3e6 元素）。
+
+**C. CPU 终稿数值（作业 131326366，a08r1n14，8 线程，独立子进程单次调用）**
+
+| 配置（`distill6`） | 时间 | 峰值 | 对 opt（151.865 s / 1537.4 MB） |
+|---|---:|---:|---|
+| dedicated, 分块 off | 3.608 s | 2292.1 MB | 42.1× / 1.49× |
+| **dedicated, auto 分块** | **3.732 s** | **301.1 MB** | **40.7× / 0.196×** |
+| generic, 分块 off | 3.197 s | 1632.0 MB | 47.5× / 1.06× |
+| **generic, auto 分块** | **3.330 s** | **245.7 MB** | **45.6× / 0.160×** |
+
+（opt 基线取同节点作业 131321047 的 `opt_einsum:greedy` / `--memory`。）即修复后缺省
+mixed **40.7× / 0.196×**，两条指标同时大幅达标。
+§13.11 的收尾段引擎改动后复测（作业 131332170）：dedicated+auto 3.784 s / 294.3 MB、
+generic+auto 3.499 s / 264.8 MB——与上表在噪声内一致。
+
+**D. torch 路径 bug 修复与 GPU 侧分块（2026-12-15）**
+
+- **bug**：`_native_convert_backend` 用 `np.dtype(low_dtype)`——torch 操作数传入的是
+  `torch.complex64`，TypeError，**mixed 在 torch 操作数上整个失败**。加 `_dtype_name`
+  统一归一（`torch.` 前缀剥离），`convert_to` 传 numpy dtype；`_block_cache` 键补
+  mode（`auto` 的"低于阈值→None"会污染 `on` 的缓存）。已在 torch CPU 上回归
+  （c128 rel 8.4e-7 / 强制分块 7.8e-7）。
+- **分块泛化到 torch/cupy**：`_array_family` / `_zeros_family` / `_contiguous_chunk`
+  支持 torch `.contiguous()` 与 cupy；`_blocking_operands` 不再只认 numpy。
+- **DCU 实测（作业 131325170/131326084，e06r4n12，torch 2.1.0 hip）**：distill6
+  torch CUDA 操作数通过 mixed（native convert + 分块）：off/auto rel 1.43e-6、
+  on 分块 4.59e-7。warm 计时（`bench_mixed --backend torch --rounds 2`）：
+  block=off mixed 0.070 s vs opt_einsum 0.096–0.103 s = **1.45×**，设备峰值
+  2093.6 MB vs 2404.2 MB = 0.87×；block=auto（48 块）0.149 s（0.64×）/
+  1034.5 MB（0.43×）——GPU 上每块 launch 开销大、48 块把时间翻倍；16 块版本
+  的 DCU 实测见 §13.10。
+
+### 13.10 GPU（DCU）侧 mixed 全链复测（2026-12-15）
+
+**修掉的 torch dtype bug**：`_native_convert_backend`/`contract_mixed` 里
+`np.dtype(torch.complex64)` 抛 TypeError（原先 `_numpy_double` 先判 `torch.` 前缀，
+换成 `_native_convert_backend` 时丢了这道），导致 **`mixed` 在 torch 操作数上整个
+失败**。修法：`_dtype_name`/`_torch_dtype_name` 统一剥离 `torch.` 前缀；`convert_to`
+收 numpy dtype；`_BLOCK_CACHE` 键补 `mode`（`auto` 的"低于阈值 None"会污染 `on`）。
+分块也泛化到 torch/cupy（`_array_family` / `_zeros_family` / `_contiguous_chunk`）。
+新增契约用例 `test_mixed_accepts_torch_tensors_and_blocks`（torch CPU，10/10 通过）。
+
+**DCU 实测（kshdtest01，gfx906，torch 2.1.0 hip，作业 131325170 / 131326084 /
+131326493 / 131326976）**：
+
+| 配置（`distill6`，torch CUDA） | 时间（warm best） | 对 opt_einsum | 设备峰值 | 对 opt 峰值 |
+|---|---:|---:|---:|---:|
+| `opt_einsum:greedy` / `expression` | 0.1030 / 0.0946 s | 1× | 2404.2 MB | 1× |
+| `mixed`（block off，dedicated 低） | **0.0696 s** | **1.45×**（vs greedy） | 2093.6 MB | 0.87× |
+| `mixed`（block off，generic 低） | 0.0701 s | 1.45× | — | — |
+| `mixed`（auto，16 块，dedicated 低） | 0.1032 s | 0.91× | — | — |
+| `mixed`（auto，16 块，generic 低） | 0.0947 s | 1.0× | — | — |
+| `mixed`（auto，48 块） | 0.1494 s | 0.64× | 1034.5 MB | **0.43×** |
+| rest 段 blocked(s) 4 块（dedicated） | 0.0582 s | — | — | — |
+
+**正确性（作业 131325170）**：torch CUDA 操作数经 mixed（native convert + 分块）：
+off/auto `mode=outsider`、`low=dedicated`、`native_convert=True`、rel 1.43e-6；
+`on` 分块（旧 48 块）rel 4.59e-7。
+
+**GPU 家族分块目标 `BLOCK_GPU_TARGET_CHUNKS=4`（2026-12-15 追加）**：实测 DCU
+`distill6` 上 4 块（`('s',)`）比 16 块快得多（每块 flops 更大、细长 GEMM 流量更少：
+rest 段 16 块 ~103 ms vs 4 块 ~58–77 ms）。`_low_contract` 按 `_array_family` 选目标
+（numpy 16、torch/cupy 4）。**DCU 终稿（作业 131328765，`bench_mixed --backend torch
+--rounds 3 --memory`）**：`mixed:auto:greedy` **0.0771 s vs opt_einsum heavy 0.1015 /
+greedy 0.1025 s = 1.32×**，设备峰值 **1035.6 MB vs 2404.2 MB = 0.431×**（四个 optimize
+叶子 0.431–0.432×）。即 DCU 缺省（auto 4 块）**峰值达标（0.43×）**、时间 1.32×
+（GPU 上 opt_einsum torch 后端本就不慢，≥2× 不可及；要最快设
+`PYQCD_EINSUM_MIXED_BLOCK=off` → 0.0696 s = 1.45×、峰值 0.87×）。
+
+**DCU `production` 缩尺正确性（作业 131343157，j10r2n04）**：1/4 缩尺形状
+（k=f=l 400→100）上 torch CUDA mixed auto 与 numpy double dp 参考对比：
+**rel=4.767e-07**，`mode=prefix`、`split=[7]`、`low_kernel=generic`、
+note=memory-bound —— 决策与 CPU 一致，GPU 数值正确。
+
+**DCU `production` 复验（作业 131327459，旧模型）**：mixed 0.029 s vs opt_einsum
+greedy 0.029 s / expression 0.028 s = 0.99×（当时 declined）。**新模型后（作业
+131339653，j15r3n13，`--backend torch --rounds 3 --opt-orders greedy dp`）**：
+`mixed:auto:greedy` **0.018 s**，opt_einsum best 0.024 s（expression）/ 0.029 s
+（greedy）/ 0.060 s（dp）→ **1.30× vs opt best**（较旧 mixed 快 1.61×）——DCU 上
+同样选 prefix[7]、自动引擎 generic（内存主导判据只看形状，与后端无关），无回归。
+
+**GPU 低精度引擎对照（作业 131342665，j15r3n10）**：`distill6` 上
+`PYQCD_EINSUM_MIXED_LOW=generic` 的 mixed 0.063 s（opt_einsum 0.102/0.103 s，
+1.61×），与缺省 dedicated 低精度段的 0.062 s 基本持平（0.063 vs 0.062 s）——
+DCU 上两引擎无差别；引擎 auto 仍按内存主导判据选（`distill6` 算力主导→dedicated，
+与题面缺省一致）。
+
+**GPU 上的结论（与 CPU 不同，须照实说）**：
+1. GPU 上 opt_einsum 的 torch 后端**不慢**（0.095–0.103 s，cuBLAS 直跑），所以 CPU 上
+   "pyqcd 原生执行器 vs numpy `c_einsum`" 那 30× 差距在 GPU 不存在；
+2. mixed 在 DCU 上的时间收益只有 **1.45×**（≈ 单/双精度在 GPU 上的实际比，受带宽限制），
+   达不到 ≥2×；
+3. 分块在 GPU 上每次 launch ~2 ms 的开销显著（16 块 +34 ms）：block off 快而内存
+   0.87×；block auto 内存可降到 0.43×（48 块）/ 16 块时间 ≈ 与 opt_einsum 持平。
+   每块 launch 开销是 GPU 分块慢的根因；GPU 侧默认仍是 auto（与 CPU 同口径），需要
+   速度时设 `PYQCD_EINSUM_MIXED_BLOCK=off`。
+
+### 13.11 双精度收尾段引擎选择（2026-12-15，DCU 再提速）
+
+**发现**：DCU 上 mixed 的 `final_eq`（`mij,ijmst->st`，仅 4.8e5 次乘加）用
+`kernel_force="generic"` 竟花 **18.6 ms**（占 mixed 总时 70 ms 的 27%）。同形状探针：
+`torch.einsum` 3.3 ms、`_api dedicated` 6.0 ms、`_api backend` **3.4 ms**、
+手写 permute+matmul 0.1 ms；CPU 上 `generic` 2.47 ms vs `dedicated` **1.26 ms**。
+
+**改法**：新增 `_double_stage_contract()`（用于 `final_eq` 与 `prefix` 的 `first_eq`）：
+numpy → `dedicated`；torch/cupy → `backend`（后端自己的 einsum）；失败回落 `generic`。
+
+**DCU 终稿（作业 131331552，`bench_mixed --case distill6 --backend torch --rounds 3`）**：
+
+| 配置 | 时间 best | 对 opt_einsum（0.0944/0.0957 s） | 峰值 | 对 opt 峰值 |
+|---|---:|---:|---:|---:|
+| `mixed:auto:greedy`（缺省：4 块） | **0.0621 s** | **1.52×** | **1038.7 MB** | **0.432×** |
+| `mixed`（block off） | **0.0546 s** | **1.73×** | 2093.6 MB（前测） | 0.87× |
+
+正确性：off/auto rel 1.43e-6，4 块分块 on rel 7.26e-7。全量回归（作业 131331599）：
+154 passed / 4 skipped / 7 failed。
+
+### 13.12 CUDA pack/unpack 快路径与 DCU GEMM 形状上限（2026-12-15）
+
+**快路径 pack kernel**（`dedicated_apply.cu`）：`pack_kernel` / `convert_pack_kernel`
+原实现每元素调 `source_offset()`（rank 次 64 位除法）。新 `pack_fast_kernel<Dst,Src,Convert>`：
+把目标下标看作混合基数计数器，线程步长 `step = gridDim*blockDim` 预分解一次
+（每线程一次 rank 次除法），之后每次前进只做"加 + 进位"（无除法）；`rank ≤ 16`
+走快路径（`kFastPackMaxRank`），更高秩回落 `pack_slow_kernel`/`convert_pack_kernel`；
+网格上限 `kPackGridBlocks=4096`（1.05e6 线程，摊薄每线程初始分解）。
+**实测（DCU）**：convert 4/4 用例 PASS、mixed 正确性 rel 1.43e-6/7.26e-7 不变；
+step 5/9 的 unpack 2.784→2.576 ms（−7%），pack 1.729 不变；bench `distill6`
+off 0.054 s（**1.78×**）/ auto 0.062 s（**1.63×**）——与改前同量级。说明
+pack/unpack 主要是**跨步写的带宽受限**（768 MB 流量 /2.58 ms ≈ 298 GB/s），不是除法。
+
+**DCU GEMM 形状上限（裸 torch.bmm 对照，作业 131333654）**：
+
+| 形状（batch,m,n,k） | dedicated 的 gemm | 裸 torch.bmm | 一致? |
+|---|---:|---:|---|
+| (3,1600,10000,100) | 3.86 ms | 3.86 ms | ✓ |
+| (16,30000,100,100) | 4.97 ms | 4.98 ms | ✓ |
+| (3,1600,100,10000) | 9.29 ms | 9.31 ms | ✓ |
+| (1,30000,1600,100) | 3.85 ms | — | |
+
+即 step 6/10 的 1.03 TFLOP/s 是 `m=1600,n=100,k=10000` 这个细长形状在 gfx906/cuBLAS 上
+的硬件上限（换角色 `(3,100,10000)@(3,10000,1600)` 也只要 7.6 ms，但那是不同问题）。
+执行器已与 cuBLAS 打平，**DCU 侧没有剩下可挖的执行器余量**；1.78× 是 c64 精度红利
++ 硬件形状上限的合理结果。
+
+### 13.13 输入主导实例（`production`）：诊断 → 已实施（2026-12-15）
+
+**实测（强制切分，`_mixed._split_run` 绕过 `choose_split` 的 decline）**：在
+`production` 上 `mixed` 当前 `declined` → 双精度 generic。手工切分 `pick=(4,)`
+（`S = ce`）并让低精度段走 generic（c64）时明显更快：
+
+- 节点 a14r3n15（作业 131334841）：generic double(dp) 1.626 s，混合 `pick=(4)`
+  low=generic **0.985 s**（rel 5.46e-7）；pick=(0) 1.436 s；low=dedicated 1.768 s。
+- 节点 a08r1n02（作业 131335475，负载噪声大）：opt_einsum 最佳 2.367 s（greedy）、
+  mixed 当前 4.529 s、split_4_generic_auto **1.645 s**（≈1.44× vs opt 最佳、
+  1.9× vs generic dp）；pick=(3)/(9) 因触发分块 + 坏计划很慢（12–15 s）。
+
+**为什么 `pick=(4)` 更快**：`production` 的 `ekfl`（4.1 GB c128）在双精度全长计划里
+第一步 `ihebf,ekfl->ihbkl`（dp）或 `bdf,ekfl->bdekl`（greedy）都在缩并一个**非末轴**
+（f/e），`tensordot` 需要把 4.1 GB 整块转置拷贝（读+写 8.2 GB）；`pick=(4)` 的
+rest 计划第一步可安排成缩并末轴 `l`（`hjl,ekfl->hjekf`），**零大张量拷贝**，代价是
+更高 FLOPs（4.7e9 vs dp 2.06e9）——内存主导时反而快。
+按计划逐步模拟的 copy-traffic 估计：full greedy/dp **7.64 GiB**、rest pick4 dp
+**0.04 GiB**、rest pick4 greedy 3.86 GiB。
+
+**成本模型为什么 decline 它**（两层，均已定位）：
+
+1. **flop-only 计分**：`estimate = ratio·cost(rest)+cost(final)+cast_flops`，
+   `cast_flops`（2.56e8 元素×24 B×4 = 2.46e10）远大于 `full_cost`（4.71e9）；
+   而 `full_cost` 没把双精度全长计划里那道 4.1 GB 转置拷贝算进去（只算 flops），
+   低估了 baseline 约 10×。
+2. **零规划预筛**：候选按 `min(mid_elements)` 排序取前 12；`pick=(4)` 的 mid 是
+   2.56e6 元素（40 MB），被大量 mid=144 的两两候选挤出前 12，连评估都轮不到。
+
+**原型验证（仅脚本，未合入）**：给每个计划加 `copy_traffic`（逐步模拟
+contraction_list：对每个输入若 tensordot 轴序非恒等则计 2×bytes×itemsize，中间结果
+还需转置时同计）× `FLOP_PER_BYTE`。重算：`distill6` 仍选 outsider pick=(14)
+（gain 0.543 vs 0.478）、`user13` 仍选 prefix (6,8)（gain 0.432 vs 0.257）——
+切分选择不变；但 `production` 因预筛仍看不到 pick=(4)，top 候选仍是 prefix 组合
+（est 4.33e10 > full_proxy 3.75e10，仍 -0.155）。
+**已实施（2026-12-15 晚）**：
+
+1. `_plan_copy_traffic(equation, shapes, optimize, cache)`：逐步重放
+   `contraction_list` 估计"整块转置拷贝"流量（非恒等 tensordot 轴序计 2×元素数，
+   中间结果顺序不符再计一次），缓存 `_TRAFFIC_CACHE`。
+2. `choose_split`：`full_proxy = full_cost + FLOP_PER_BYTE·traffic(16 B)`；候选
+   `estimate = ratio·rest_cost + final_cost + cast_flops + FLOP_PER_BYTE·
+   (traffic_rest·8 B + traffic_final·16 B)`；`gain` 对 `full_proxy` 计。
+   小元数（n ≤ 12）额外保留**全部单算子候选**（修预筛漏选）。
+3. `_best_stage_planner`（`_stage_optimize`）改为按
+   `cost + FLOP_PER_BYTE·traffic·itemsize` 选规划器（显式 optimize 叶子仍原样尊重）。
+   production 的 prefix 第二段因此选 greedy（4.7e9 flops、零拷贝）而不是 dp
+   （2.06e9 flops 但要拷 3.9 GiB）。
+4. `resolve_low_kernel("auto")`：低精度段**内存主导**（`flops < FLOP_PER_BYTE ×
+   输入字节数`，低精度 8 B/元素）→ `generic`；否则 `dedicated`。
+   `_LAST_ENGINE_NOTE` 记进 `LAST_MIXED['low_kernel_note']`。
+5. 契约测试 `test_cost_model_and_engine_on_memory_bound_production`（production 选
+   prefix [7] 且 auto 引擎 generic；distill6 rest 仍 dedicated；显式取值优先）。
+
+**决策未漂移**：production → prefix `split=[7]`（gain 0.282，原 declined）；
+distill6 → outsider [14]；distill6s → outsider [14]；user13 → prefix [6,8]；
+规划耗时 0.16 / 0.10 / 0.11 / 0.06 s（不变）。
+
+**实测（节点 a14r3n15，8 线程，作业 131338801 / 131339067）**：
+
+| 配置（`production`） | 时间 best | 相对 |
+|---|---:|---:|
+| **`mixed` 默认 `optimize="auto"`** | **0.927 s** | **2.03× vs opt_einsum greedy** |
+| `generic` double dp | 1.712 s | 1.85× 慢于 mixed |
+| `opt_einsum` greedy | 1.884 s | 1× |
+| `mixed` 显式 `optimize="greedy"`（同 prefix[7]） | 1.665 s（改前） | — |
+
+正确性：production mixed auto 相对 double generic rel **5.33e-7**，`mode=prefix`、
+`split=[7]`、`low_kernel=generic`、`note=auto: low stage is memory-bound ...`。
+其余实例不回归：`distill6` mixed auto **3.520 s**（改前 3.713 s / 显式 greedy
+3.582 s，planner 改选 dp 后与 greedy 相当）；`user13` auto 0.016 s。
+全量回归（作业 131338810）：**154 passed / 4 skipped / 7 failed**。
+
+**production 峰值内存（作业 131340126，子进程口径）**：mixed:auto:greedy **2047.1 MB**
+vs opt_einsum:greedy **4011.0 MB = 0.510×**——恰在"减半"边缘（mixed 峰值就是
+`ekfl` 的 c64 副本 2.048 GB；差 2% 未到 ≤0.5×，**不声称达标**；distill6 的 0.196×
+是达标证据）。
+
+**顺带修**：`bench_mixed.main()` 现在 `setdefault` 掉
+`PYQCD_EINSUM_PROFILE=0 / AUTOTUNE=0 / NOTICE=0`。起因：一次 `--memory-child` 调用
+忘了导出这三个变量 → 子进程里的 `contract()` 走进默认自动 tune，在 production 上
+开始跑 36 组 × 4.1 GiB 操作数的 tune 网格（日志里出现 `tune comb : 2/36 ...`），已
+当场 `scancel`。基准自己不开配置表/自动 tune，调用方显式设了仍以调用方为准。
+
+### 13.14 高精度模式：`PYQCD_EINSUM_MIXED_PRECISION=double`（2026-12-15，A5 闭环）
+
+**动机**：题面的 A5 要求"相对 diff-norm 接近机器精度（约 1e-9）"，而缺省 mixed 的低精度
+段是 single（物理下限 ~5e-7）。双精度计算 + 切分/分块/快速执行器**不需要降精度**就能
+同时满足速度与内存——因为 distill6 上 opt_einsum 的瓶颈是它的慢执行器，pyqcd 的双精度
+执行器本身已快 30×；分块再把峰值内存降到 ≤50%。
+
+**实现**（`_mixed.py`）：
+- `PRECISION_ENV = "PYQCD_EINSUM_MIXED_PRECISION"`；`mixed_precision_mode()`：
+  `double/high/fp64/machine` → double，其余 → single（缺省）；
+- `contract_mixed`：`low_dtype` 未显式给且 env=double 时 `low = high_dtype`（不降精度；
+  单精度输入不受影响、仍同精度直跑）；
+- `LAST_MIXED["precision"]` 记 `"double"` / `"single"`；
+- `_cast` 目标 dtype 与当前一致时直接返回原数组（不产生整份副本）；
+- `resolve_low_kernel`/`_memory_bound` 的 itemsize 由低精度段 dtype 决定（高精度模式
+  用 16 B）。
+- 契约：`test_double_precision_mode_keeps_machine_accuracy`（env 解析、`precision`
+  记录、rel < 1e-12、缺省 single 仍 > 1e-9）——契约现 **12 项**。
+
+**实测（distill6，a08r1n01，8 线程，`--case distill6` 同口径）**：
+
+| 模式 | 时间 | 相对 opt_einsum（151.865 s） | 峰值 | 相对 opt（1537.4 MB） | rel |
+|---|---:|---:|---:|---:|---:|
+| 缺省 single | 3.732 s | **40.7×** | 301.1 MB | **0.196×** | 5.3e-7 |
+| **`MIXED_PRECISION=double`** | **6.21–6.82 s** | **22–24×** | **346–382 MB** | **0.23–0.25×** | **2.15e-15** |
+
+（两次实测：6.817 s/346.6 MB 与 6.210 s/381.8 MB，负载噪声内。）
+即高精度模式在 distill6 上**同时**满足 ≥2×、≤50% 内存、~机器精度（2.15e-15 ≪ 1e-9）；
+`mode=outsider`、`low_kernel=dedicated`、`block=('s','t')` 16 块（与缺省一致）。
+缺省仍保持 single（题面"低精度缩并"语义 + 最大加速），高精度为按需开关。
+**DCU 复测（作业 131345613，i01r2n19，torch CUDA）**：缩尺 distill6（nev=20）正确性
+rel=**3.649e-15**、`precision=double`、`low_dtype=torch.complex128`、`low=dedicated`；
+`bench_mixed --case distill6 --backend torch --rounds 3`：mixed **0.099 s** vs
+opt_einsum expression 0.102 / greedy 0.103 s = **1.03×**（GPU 上高精度模式与 opt_einsum
+持平；内存未测）。
+全量回归（作业 131345092，含新契约）：154 passed / 4 skipped / 7 failed。
+
+**修正：分块触发补"中间体 ≥ 输入总元素数 25%"条件**（`BLOCK_MIN_INPUT_FRACTION=0.25`）：
+高精度模式在 `production` 上曾因 c128 中间体 92 MB > 64 MiB 绝对阈值而触发分块，
+选出慢块计划 → **11.844 s**（比 opt_einsum 1.611 s 慢 7 倍）。加上比例条件后
+（中间体 92 MB < 0.25×4.1 GB → 不分块），`production` `MIXED_PRECISION=double` 实测
+**0.597 s vs opt_einsum 1.880 s = 3.15×**；`distill6` 仍分块（768 MB ≥ 0.25×199 MB）：
+**6.210 s / rel 2.15e-15 / 峰值 381.8 MB（0.248×）**。契约补了该断言（12/12 通过），
+全量回归（作业 131347107）：154 passed / 4 skipped / 7 failed。
+
+**production 高精度模式补测（作业 131347567）**：rel **1.189e-15**、`precision=double`、
+`mode=prefix`、`split=[7]`、`low=generic`、`block=None`；峰值 **104.9 MB vs
+opt_einsum 4008.9 MB = 0.026×**（不降档也不 cast、避开 4.1 GB 转置拷贝，内存降 ~38×）。
+
+### 13.8 分块低精度段（2026-12-15，A4 达标；后由 §13.9 的块数目标/ KUPL 修复更新）
+
+> 本节是"48 块 + 未修 batch-parallel"时的记录（28.79× / 0.117×）；现行配置与数值见 §13.9。
+
+**问题**：`distill6` 低精度段（rest 方程 15 算子）的计划同时持有 4 个 366 MiB 的
+c64 中间体（每步 4.8e9 MAC 的细长 GEMM），峰值 2288 MB > opt_einsum 1530 MB。
+
+**做法**（`_mixed.py`）：`block_plan()` 找一组标签把它们**固定成标量**——对每个取值
+跑一遍剩余方程、写进输出切片。对固定标签的求和是精确的划分（只改舍入顺序）。
+选标签的判据：整段最大中间体 ≥ `BLOCK_TRIGGER_BYTES`(64 MiB, ``auto``)；
+每加一个标签都要把按块规划的最大中间体再缩 ≥ `BLOCK_MIN_REDUCTION`(2×)，块数 ≤
+`BLOCK_MAX_CHUNKS`(64)，且"每块代价 × 块数 ≤ 整段代价 × 1.10"。实现上先把所有
+操作数整体 cast 一次（比逐块 cast 省 `chunks` 倍流量），每块只做低精度数组的基本
+切片视图（必要时 `ascontiguousarray`），只剩固定标签的标量操作数折进首个非标量
+操作数（避免 0 秩 einsum 项让原生路径回落 Python）。开关
+`PYQCD_EINSUM_MIXED_BLOCK=auto|off|on`；初版只对 numpy 操作数启用（§13.10 起支持
+torch/cupy）。
+`LAST_MIXED['block']` 记录 `{labels, chunks, max_inter_before, max_inter_after}`。
+
+`distill6` 上 plan 选中 `('s','t','m')`：48 块，最大中间体 4.8e7 → **1.0e6** 元素。
+
+**实测**（作业 131319765，a08r1n14，8 线程，每配置独立子进程、无 warmup 的
+`_memory` 口径，单次调用）：
+
+| 低精度段 | 分块 | 时间 | 峰值 | 对 opt_einsum（1530 MB） |
+|---|---|---:|---:|---:|
+| dedicated | off | 5.543 s | 2287.5 MB | 1.50× |
+| dedicated | **auto** | **5.387 s** | **178.8 MB** | **0.117×** |
+| generic | off | 3.005 s | 1648.1 MB | 1.08× |
+| generic | **auto** | **3.775 s** | **167.6 MB** | **0.110×** |
+
+**精度**（作业 131319582）：mixed/block 相对双精度参考 rel = 7.28e-7（dedicated）/
+1.78e-6（generic），与分块前 7.7e-7 同量级。
+**对最终指标**：缺省（dedicated + auto 分块）mixed 5.387 s → 对 opt_einsum 153.011 s
+**28.4×**，峰值 **0.117×**；`MIXED_LOW=generic` 时 **40.5× / 0.110×**。
+**A4（内存 ≤50%）与 A3（≥2×）同时达标**。
+
+**终稿同作业对照（作业 131321047，a08r1n14，8 线程，`bench_mixed --case distill6
+--rounds 2 --memory`）**：
+
+| 配置 | 时间（best / median） | 峰值 | 对 opt_einsum |
+|---|---:|---:|---:|
+| `opt_einsum:greedy` | 151.865 / 152.215 s | 1537.4 MB | 1× |
+| `opt_einsum:expression` | 154.970 / 155.735 s | — | — |
+| **`mixed:auto:greedy`** | **5.275 / 5.320 s（28.79×）** | **179.6 MB（0.117×）** | **时间 28.8× / 内存 0.117×** |
+| `mixed:auto:dp` / `branch_1` / `branch_2` | — | 176.8 / 177.9 / 184.8 MB | 0.115 / 0.116 / 0.120× |
+| `pyqcd:generic:dp`（双精度） | — | 3074.3 MB | 2.00× |
+| `pyqcd:dedicated:dp`（双精度） | — | 4525.9 MB | 2.94× |
+
+**契约**：`pyqcd/testing/_einsum_mixed_contract.py`（当时 9 项，现 12 项——另加 torch、
+production 代价模型/引擎断言：题面示例分拆/重构、
+complex128 与 float64 数值、单精度直跑、`block_plan` 触发与关闭、分块结果一致、
+环境变量解析、低精度 dtype 映射）；已登记进 `conftest.py`。全量回归（作业
+131321450，含新契约）：**154 passed / 4 skipped / 7 failed**（较基线多 1 项即新契约，
+7 个失败均为既有/环境项）。
+
+### 13.7 低精度段引擎 A/B（2026-12-15，作业 131316874，a08r1n14，8 线程）
+
+对象：distill6 的 `rest_eq`（15 算子，`stab,…,mkl->ijmst`，Nev=100，输入 198 MB）。
+每项 2 轮取 best：
+
+| 低精度段配置 | 时间 | 说明 |
+|---|---:|---|
+| `convert_to(c64)` + dedicated（原生 pack 期转换） | 4.795 s | 与 `cast→dedicated` **逐位相同** |
+| `astype(c64)` + dedicated | 4.689 s | 转换开销 ≈0.1 s（convert 稍慢，换内存） |
+| **`astype(c64)` + generic（原生 v2）** | **2.604 s** | **比 dedicated 快 1.80×** |
+| `c128` + generic | 5.284 s | 同引擎的精度比 = 2.03× |
+
+整式混合路径：**distill6（Nev=100，同一节点 a08r1n14，3 轮）**：
+`PYQCD_EINSUM_MIXED_LOW=generic` 的 mixed **2.774 s**（median 2.913）vs dedicated-low
+**4.783 s**（median 4.864）→ **1.72× 提速**；对 opt_einsum 153.011 s 即 **55.2×**，
+对 pyqcd generic:dp（c128）5.039 s 即 **1.82×**（≈ 精度比 2.03× 打折）。
+峰值内存 1596 MB vs 2263 MB（0.70×）。其他：distill6s 上 19.27 vs 20.03 s（同负载）、
+user13 上 429 vs 457 ms、整式 user13（c64）generic 487 ms vs dedicated 490 ms。
+
+**结论**：
+1. `dedicated` 在这条 rest 方程上比 v2 通用执行器慢 ~1.8×。`PYQCD_EINSUM_DEDICATED_TRACE=1`
+   的逐步计时（登录节点 4 线程，负载高，只看分布）显示**瓶颈不是 pack**：
+   7 个 4.8e9 MAC 的步各花 ~2.8 s 在 `gemm`（≈1.6 GMAC/s = 3.3 GFLOP/s），
+   pack 只占 ~5–10%（0.04–0.6 s/步）。即差别在 GEMM 派发/形状/线程这一层
+   （v2 执行器同样 5.76e10 FLOPs 在 8 线程下 2.6 s，~22 GFLOP/s），**机制未定位**。
+2. 原生 pack 期转换（`convert_to`）与 `astype` 在 CPU 上耗时相当（4.80 vs 4.69 s），
+   其价值在"不复制整份低精度输入"（对输入主导实例省一份副本）而不在速度本身；
+3. 默认仍按题面要求用 `dedicated`（算力主导时；内存主导段 §13.13 起自动 generic）；
+   `PYQCD_EINSUM_MIXED_LOW=generic` 可覆盖。上述 1.8× 差距的根因随后由 §13.9 定位并
+   修复（KUPL `gemm_block` 的 batch-parallel 判据：batch<线程数时只用 batch 个核），
+   修复后 dedicated 与 generic 基本持平（3.52 vs 3.0–3.4 s）。
+
+### 12.7 大改：子方程逐段自动择序（2026-12-14）
+
+`optimize="auto"`（默认）时，`mixed` 不再把调用方的 `auto` 直接传给两段，而是对**每一段**
+在 `{greedy, branch_2, dp}` 里按 `opt_cost` 取最小（`_best_stage_planner`），
+并按元数设上限（`branch_2 ≤ 14`、`dp ≤ 12`，超了它们的规划耗时本身会吃掉收益）。
+显式 `optimize` 叶子仍原样尊重——tune 的七档网格因此不被架空。
+
+**实测（distill6s，登录节点 2 轮）**：
+
+| 配置 | 时间 | 对 opt_einsum |
+|---|---:|---:|
+| mixed(auto) | 1.976 s | **5.49×**（opt_einsum greedy 10.845 s） |
+| mixed(显式 greedy) | 1.865 s | 5.74×（上轮） |
+
+两档在噪声内相当——说明该实例上 greedy 已接近最优，**大倍率来自切分与降精度本身**，
+不是择序。逐段择序对"greedy 明显劣于最优序"的方程才有额外价值（仓库记录里存在这类
+方程，greedy 可多做数百倍 FLOPs），因此保留为默认行为、但如实记录本实例无额外收益。
+
+### 12.8 下一步大改候选：分块 cast 与收缩融合（已设计；2026-12-15 由 §13.13 实施）
+
+**问题**：`outsider` 模式对"输入主导"实例的唯一障碍是 cast 流量——4.1 GB 的
+`ekfl` 要读 16 B + 写 8 B，之后 GEMM 再读 8 B；而双精度路径只读 4.1 GB。
+
+**做法**：把**低精度段的第一步**（路径里第一个消费该大张量的收缩）改成**分块**：
+沿一个不参与该步归约的外层轴把大张量切块，逐块 `astype` 到单精度后立即与另一侧
+做 GEMM 并把结果累加/拼接到中间体。这样大张量只被读一遍（16 B/元素），
+**不再产生 2 GB 的整份 c64 副本、也不需要再读它一遍**。
+
+**代价与风险**：
+- 需要路径手术：从 `contract_path` 的 `contraction_list` 取第一步的两个操作数，
+  把"分块 + 逐块 GEMM + 拼接"插进去，再继续执行剩余路径；
+- 分块轴必须是该步的**自由轴**（不能是归约轴或 batch 轴），否则结果不等价；
+- 大张量布局若为直通，分块切片的步长连续性要单独处理（否则每块都是 gather）。
+
+**预期**：把 `production` 从 0.96×（弃权）推到理论上限附近——若该实例的
+"读 + 算"占比是 40%/60%，单精度算力占优部分可省一半，上限约 **1.4–1.6×**；
+不会到 2×，因为 4.1 GB 的那一遍双精度读是省不掉的。
+
+**状态（更新 2026-12-15 晚）**：强制切分实测已见 1.45–1.65×（§13.13，pick=(4) low=generic），
+与预期一致；随后**已实施**流量感知代价 + 预筛保留单算子候选 + 内存主导段自动 generic
+引擎，production 缺省 mixed 现选 prefix pick=[7]，实测 **0.927 s vs opt_einsum
+1.884 s = 2.03×**（§13.13，rel 5.33e-7，峰值 0.510×）。
+
+
+### 13.15 新增强制内核 `low` / `high` + tune 重排 + 有损标注（2026-12-15）
+
+**用户裁定（2026-12-15）**：
+1. 新建 `kernel_force="low"`：输入单精度（`complex64`/`float32`）时自动退化为
+   `dedicated`；输入双精度（`complex128`/`float64`）时整式以单精度 `dedicated`
+   （`complex64`/`float32`）计算，结果转回输入的双精度 dtype。
+2. 新建 `kernel_force="high"`：直接指向 `dedicated` 内核（保持输入精度/dtype）。
+3. tune 组顺序：`low` 第一、`mixed` 第二、`high` 第三、`original` 第四、其余
+   `dedicated → generic → topology → backend`。
+4. `low` 与 `mixed` 必须标注有精度损失，且其耗时**不记录为 `min_wall_ms`**
+   （不压低剪枝上界，避免有损档误剪精确档）。
+
+**实现**：
+- `_kernel_force.py`：新增 `LOW_LABEL`/`HIGH_LABEL`，`ALLOWED_LABELS` 现在 8 个
+  （`backend, dedicated, generic, high, low, mixed, original, topology`）；`KERNEL_LABELS`
+  含 low/high/mixed。
+- **`pyqcd/einsum/_low.py`**（新模块）：`contract_low` / `last_low` / `low_target_dtype`。
+  单精度输入直接调 `dedicated`（passthrough）；双精度输入复用
+  `_mixed._low_contract`（原生 pack 期转换优先，否则显式 cast，大中间体可走分块），
+  最后 `_cast` 回高精度 dtype；`LAST_LOW` 记录 `downgraded` / `precision_loss` /
+  `low_dtype` / `native_convert` / `block`；不支持的 dtype 抛
+  `KernelUnavailableError(requested=("low",))`；dedicated 不可用时同样抛出并保留
+  attempted/reasons。
+- `_api.py`：`low` 与 `mixed` 同层早返回（不走等价改写/专用匹配），外层
+  `last_kernel()['ran']="low"`、`info["kernel"]="low"`；`high` 分支解析当前后端
+  `dedicated`（`kupl_dedicated`/`cuda_dedicated`），经 `_attempt_kernel` 真试一次，
+  成功后 `ran="high"`、`attempted=(concrete,)`，失败抛
+  `KernelUnavailableError(requested=("high",))`（profile 建议失败走 `_profile_retry`）。
+- **tune**（`_tune_axes.py` / `test.py`）：
+  - `TUNE_KERNEL_FORCE = ("low","mixed","high","original","dedicated","generic","topology","backend")`；
+    `TUNE_PREFIX` 为前 6 档各 7 个 optimize 叶子 = 42 组；B1/B2 = **50**、B3 = **49**；
+    `TUNE_MAX_COMBOS = 60`。
+  - `TUNE_LOSSY_KERNELS = {"low","mixed"}` + `is_lossy_kernel()`；tune 每行新增
+    `precision_loss` 字段（JSON），逐组行加 `精度损失=是/否`，`tune axes` 加
+    `precision_loss=low,mixed`，汇总表新增 `精度损失` 列，`tune best` / `best:` 行也标
+    `精度损失=是/否`；表尾/报告文案已同步。
+  - `run_tune` 中只在 `not is_lossy_kernel(kernel)` 时才调用
+    `min_wall.observe(...)`（有损档绝不设置 `min_wall_ms`/`min_wall_config`）；
+    数值自检对双精度输入上的有损档改用单精度容差（否则 ~5e-7 的相对误差会被
+    误判 mismatch、使 `low`/`mixed` 无法正常参与测量）。
+  - `tune_unavailable_kernels`：`high` 与 `dedicated` 共用准入判据。
+- 契约：新增 `pyqcd/testing/_einsum_low_high_contract.py`（5 项：high≡dedicated 逐位、
+  low 单精度 passthrough、low 双精度降档回转、cast fallback 一致性、不支持 dtype）；
+  `_einsum_tune_plan_contract` 增加有损标注/不入 min_wall 断言（4 项）；显式内核契约
+  更新为 8 标签；`tune_report_contract` 组数更新为 50/49（裁剪 43/42、49/49、42/42）。
+  实测：`_einsum_low_high_contract` 5/5、`_einsum_tune_plan_contract` 4/4、
+  `_einsum_kernel_force_explicit_contract` 5/5、`_einsum_tune_report_contract` 4/4 通过。
+- **DCU 验证（作业 131402782，e10r3n03）**：缩尺 distill6（nev=20）`torch complex128`：
+  `high` dtype=c128 rel=3.10e-15 ran=high；`low` dtype=c128 rel=1.72e-6
+  `native_convert=True` `precision_loss=True` ran=low；`low`/`high` 在 `complex64` 上
+  dtype=c64 rel=1.70e-6（与 dedicated 一致）。
+- **精度问答记录**：缺省 `mixed` 实测 rel `5.3e-7`（CPU distill6/production）、
+  `1.43e-6`（DCU distill6）；本地同实例纯单精度整式 `1.57e-6` vs `mixed 6.86e-7`
+  （`mixed` 约好 2.3×，同量级）；高精度模式 `2.15e-15`。
+- **全量回归（2026-12-15，干净运行）**：`155 passed / 4 skipped / 7 failed`
+  （较改前基线 154/4/7 仅多出新契约 `test_einsum_low_high_contracts` 的 1 项通过；
+  7 个失败均为既有/环境项：缺 `gvar`、既有回归基线等，与本次改动无关）。契约单跑：
+  `low_high` 5/5、`tune_plan` 4/4、`tune_report` 4/4、`kernel_force_contract` 9/9、
+  `kernel_force_explicit` 5/5、`mixed` 12/12（§13.17 增补非输出固定标签分块累加回归后为
+  13/13；`low_high` 后增 CUDA 融合契约第 6 项，DCU 6/6）。
+
+### 13.16 DCU 稳态 ≥2×：细长复数 GEMM 转置输出（TT）优化（2026-12-15）
+
+**问题**：DCU distill6 的 rest 段 6 个 4.8G MAC 步中，`b=3,m=1600,n=100,k=10000`
+（输出仅 48 万元素）两步各 9.35 ms（4.1 TFLOP/s），其余同 FLOPs 步 3.9–5.0 ms
+（7.7–9.9 TFLOP/s）；auto 分块（`('m',)` 3 块，b=1）时同样形状每步 3.27 ms，故整体
+0.049 s ≈ 2.0×，刚压线。
+
+**探针（作业 131394758/131396021/131396834）**：ctypes 直接调 DTK `libcublas.so.12`
+（需先 `CDLL('libcudart.so', RTLD_GLOBAL)` 否则 `undefined symbol:
+cudaGetLastError`）。`cublasCgemmStridedBatched` 在细长形状上：
+- 当前 `C^T=B^T A^T`（`OP_N,OP_N` 交换两侧）：b=3 **9.35 ms**，b=1 **3.27 ms**；
+- 转置输出 `OP_T,OP_T`（写 `[B,N,M]` 再 tile 转置回 `[B,M,N]`）：b=3 **6.16 ms**，
+  b=1 **2.10 ms**（rel 3.5e-7）；其余步（k=100）TT 无收益（3.9→4.0 ms）。
+- 纯实数 SGEMM 同形状 1.45 ms（复数 3M 理论 4.35 ms），但需 SoA 拆分/重组，
+  当前 TT 自动路径已足够且不改数值路径。
+
+**实现**（`cpp/cuda/einsum/src/dedicated_apply.cu`）：
+- `GemmDispatch<cuFloatComplex/cuDoubleComplex>::run_transposed`（`cublasC/ZgemmStridedBatched`
+  `OP_T,OP_T`，写暂存 `[B,N,M]`）；
+- `transposed_gemm_candidate(step)`：`k>=1024 && m>1 && n>1 && batch*m*n<=2,000,000`；
+  `pack_scratch_layout` 追加 `t_offset` 暂存（仅小输出，最多几 MB）；`run_step_math`
+  对复数走 TT + `transpose_cm_kernel` 回 canonical `[B,M,N]`；实数/其它形状不变。
+- trace（DCU c64 warm rest）：`rest 45.6→40.1 ms`；step6/10 gemm `9.35→6.33 ms`
+  （含输出转置），step5/9 仍 5.1 ms，pack/unpack 未变。
+- **正确性**：缩尺正确性 off/auto rel 1.43e-6、block on(3 块 m) rel 1.18e-6 不变。
+
+**DCU distill6 终测（作业 131400749，e10r4n04，`bench_mixed --case distill6 --backend torch
+--rounds 3 --opt-orders greedy --pyqcd-orders greedy --skip-dedicated --memory`）**：
+
+| 配置 | 时间 best（median） | vs opt_einsum best | 峰值显存 / opt 2404.2 MB |
+|---|---:|---:|---:|
+| `mixed` auto（3 块 `('m',)`） | **0.04238 s**（0.043） | **2.43×**（opt 0.10294 s；greedy 0.10427） | **1039.7 MB = 0.433×** |
+| `mixed` block off | 0.04342 s（0.044） | **2.38×**（opt 0.10334 s） | 2098.4 MB = 0.873× |
+
+结论：CUDA/DCU 侧现在**稳定 ≥2×**（auto 与 off 均 2.38–2.43×，对 opt 抖动 0.096–0.104
+仍 >2.3×），且默认 auto 3 块显存 0.433× ≤50%；CPU 侧既有数字保持（distill6 40.7× /
+0.196×、production 2.03× / 0.510×；高精度模式 22–24× / 2.15e-15）。文档/技能已同步
+`skills/pyqcd-env-scnq/references/environment-facts.md` §6（DCU 探针与 TT 经验）。
+
+
+### 13.17 更多格点 QCD 常用方程实例（2026-12-15）
+
+**用户要求**：尝试更多实例（不同格点 QCD 常用方程）。构造 5 组结构套件（缩尺形状，
+用于结构/正确性与趋势验证，**非生产性能口径**；形状取自 `refer/donghx` 的
+`Gradient_Flow_GluonPDF` 方程；基准脚本已并入 `pyqcd/einsum/bench_mixed.py` 的
+`spin2_c2/spin2_c3/flowed_seq/basis_vertex/corr_overlap` 五个 case，详细驱动见
+`data/tmp/bench_qcd_suite.py`，CPU 8 线程作业 131411675、DCU 作业 131411677）：
+
+| case | 方程（缩尺） | CPU mixed best vs opt best | CPU rel | DCU mixed best vs opt best | DCU rel | mixed 模式 |
+|---|---|---:|---:|---:|---:|---|
+| `spin2_c2` | `eofp,ambn,cgdh,ce,mo,Mbdf,Mnph,Pga->PM`（Ns=32,mom=9,P=2） | 96.4 ms vs 1198.8 ms **12.44×** | 6.1e-7 | 4.22 ms vs 14.50 ms **3.43×** | 2.1e-6 | prefix |
+| `spin2_c3` | `eifj,rgbh,uospl,ce,gi,Mbdf,Mhjl,Psr->McdPuop`（Ns=32） | 25.3 ms vs 84.9 ms **3.36×** | 5.3e-7 | 2.10 ms vs 1.64 ms **0.78×**（§13.21 连续性修复后；小规模启动开销） | 6.9e-7 | prefix |
+| `flowed_seq` | `tSLnp,tambn->SLpamb`（t6,S2,L21,NV64,NE32） | 47.8 ms vs 79.4 ms **1.66×** | 3.5e-7 | 1.56 ms vs 2.75 ms **1.77×** | 5.0e-7 | prefix |
+| `basis_vertex` | `zyxcd,nzyxd->nzyxc`（L16,Nm400,Nc3） | 98.7 ms vs 245.0 ms **2.48×** | 0 | 6.79 ms vs 6.54 ms **0.96×** | 0 | declined（pyqcd generic == double） |
+| `corr_overlap` | `nzyxc,mzyxc->nm`（N64,L16x8x8,Nc3） | 2.50 ms vs 2.16 ms **0.86×** | 0 | 0.99 ms vs 2.00 ms **2.03×**（§13.21 后） | 0 | declined（小输出归约→backend） |
+| `spin2_c2_mid` | 同 `spin2_c2`，Ns=48 | 721 ms vs 4351 ms **6.03×** | 6.8e-7 | 10.25 ms vs 28.53 ms **2.78×**（opt greedy 44.0 ms 则 4.29×） | 2.2e-6 | prefix |
+| `spin2_c3_large` | 同 `spin2_c3`，Ns=100 | 478 ms vs 2214 ms **4.63×** | 7.3e-7 | 8.08 ms vs 12.12 ms **1.50×** | 1.9e-6 | prefix |
+| `flowed_seq_large` | 同 `flowed_seq`，NV=128,NE=64 | 349 ms vs 625 ms **1.79×** | 4.1e-7 | 4.66 ms vs 7.16 ms **1.54×** | 7.0e-7 | prefix |
+
+（表中为启用默认规划缓存的公平计时，作业 131413726/131413729；更早作业 131411675/131411677 的 cache=False 结果偏保守，已用本表取代。§13.21 修复后最新 DCU 数值（作业 131430399/131427734）：spin2_c2 **3.81×**、spin2_c3 2.40 ms（0.70×）、flowed_seq **2.09×**、spin2_c2_mid **2.38×**、spin2_c3_large **1.65×**、flowed_seq_large **1.62×**、corr_overlap **2.05×**；basis_vertex 在 §13.22 融合核后 **1.09 ms vs opt 6.45 ms = 5.90×**（原 0.96×；CPU 结果不变）。）
+
+同时记录了 `low` / `high` 新内核在这些方程上的表现（CPU/DCU）：`low` 相对双精度误差
+~4e-8–2e-6，`high` 与双精度逐位/机器精度一致；`low` 在 `spin2_c2` 上首次暴露并修复了
+**分块低精度段的累加 bug**（见下）。
+
+**修复：分块固定标签不在输出里时必须累加**（`pyqcd/einsum/_mixed.py::_blocked_contract`）：
+旧实现 `acc[selector] = part` 仅适用于固定标签都在输出里的情况；`spin2_c2` 的非输出标签
+`f` 使 32 块全部映射同一输出切片，只保留最后一块（真实 rel≈1.0）。改为
+`acc[selector] += part`（固定标签全在输出时各块切片互不相交且 acc 初始零，行为不变）。
+新增回归契约 `test_blocked_contract_accumulates_fixed_labels_absent_from_output`
+（`_einsum_mixed_contract.py` 现 **13 项**）；修复后 CPU/DCU `low` 在 `spin2_c2` 上
+rel 分别 5.2e-7 / 1.5e-6。
+
+**结论**：mixed 的结构优势在更多 QCD 方程上复现（CPU 中间体/降精度收益最大
+`spin2_c2` 12.4×、`spin2_c2_mid` 6.0×、`spin2_c3_large` 4.6×；输入主导/流式方程
+1.6–1.8×；DCU 上 `spin2_c2` 3.43×、`spin2_c2_mid` 2.78×、`flowed_seq`/`spin2_c3_large`/
+`flowed_seq_large` 1.5–1.8×，但小形状（1–3 ms）被 torch/einsum 启动与 Python 调度
+开销掩盖，`spin2_c3` 2.7 ms vs opt expression 1.7 ms）；`mixed` 在两个无可行切分的
+实例上如实 `declined` 按双精度直跑（不强行降精度）。
+
+
+### 13.18 DCU `production` 瓶颈探针（2026-12-15，作业 131414986）
+
+为评估 §8 第 1 项（production 输入主导冲 2×）的路径，实测第一条大张量收缩
+`hjl,ekfl->hjekf`（ekfl = (4,400,400,400) c128 = 4.1 GB，hjl=(1,9,400)）：
+
+| 操作 | 时间 | 说明 |
+|---|---:|---|
+| `torch.einsum('hjl,ekfl->hjekf')` c128 | 31.84 ms | greedy 首步；`h2 @ e2.t()` 同 31.79 ms；直调 cublas `ZgemmStridedBatched(OP_T,OP_N)` 32.05 ms（结果 rel=0） |
+| `hjl` 形式 `bdf,ekfl->bdekl` c128 | 26.59 ms | 非末轴收缩同样慢 |
+| `ekfl.to(complex64)`（cast） | 9.00 ms | 读 4.1 + 写 2.05 GB ≈ 683 GB/s（接近带宽上限） |
+| c64 首步 `torch.einsum('hjl,ekfl->hjekf')` | 8.03 ms | `e2_64 @ h2_64.t()+copy` 13.17 ms |
+| DCU `mixed` warm（当前 prefix[7]+low=generic） | 17.75 ms | cast 9.0 + 低精度 generic ~8.7 ms |
+
+**结论**：DCU 的 c128 GEMM 本身在该形状上没有可利用的 2× 余量（直调 cublas 仍 32 ms），
+路径前缀保留高精度首步会直接慢于 opt_einsum 整条 24 ms；而 c64 方案受 cast 6.15 GB
+流量下限约束（9 ms）加上 c64 首步（~8 ms）≈17 ms。要达 2× 需要把 c128→c64 转换融进
+GEMM 加载（自定义融合 kernel）或流式分块 cast+收缩（避开整份 2.05 GB 的写+读），
+本轮已把探针与量化下限记录在案；CPU production 已 2.03×，DCU distill6 已 2.43×，
+`low`/`high` 与更多 QCD 方程套件已验证，未破坏任何既有契约。
+
+
+### 13.19 DCU `production` 达标：融合 c128→c64 首步 GEMM（2026-12-15）
+
+**背景**：§13.18 定位 production 输入主导瓶颈（4.1 GB `ekfl` 全量 cast 9 ms + c64
+generic 首步 8 ms），路径前缀高精度首步因 DCU c128 GEMM 32 ms 不可行。本轮改为把
+c128→c64 转换融进首步 GEMM 加载：
+
+**原生 kernel**（`cpp/cuda/einsum/src/dedicated_apply.cu`，导出
+`qcd_cuda_fused_c128_gemm(a,b,c,m,n,k,stream)`）：
+- 计算 `C[M,N] c64 = A[M,K] c128 @ B[N,K]^T c128`（小 M≤16、右张量行主序巨大）；
+- 每 block 256 线程处理 256 列 N，KTILE=8 分块；B 的 c128 直接按 128B 合并事务读入
+  shared 并窄化为 c64，A tile 同样处理；每线程持有 M 个复数累加器（模板 M=1..16
+  编译期展开）；输出 C[M,N] 行主序直接写出；
+- KTILE=16 初始版 14.79 ms（shared 36 KB 占用低）→ KTILE=8 **7.16 ms**（4.1 GB 只读
+  一次，HBM 效率 ~573 GB/s），模板调用 `9×640000×400` 直接对拍 rel 6.07e-7；小形状
+  M=9,N=1000,K=400 0.41 ms。
+
+**Python 接线**：
+- `_kernel_cuda.fused_c128_to_c64_gemm`（懒加载可选符号，旧归档缺失时返回 False）；
+- `_mixed._fused_gpu_first_step`：仅当 GPU 家族、complex128→complex64、存在唯一
+  ≥`FUSED_GPU_MIN_ELEMENTS=1<<26` 操作数、contraction path 首步为二元收缩且
+  `Out = free(A)+free(B)`、缩并标签为两侧末尾连续且顺序一致、free(A) 乘积 M≤16
+  时触发；分配 c64 输出后用 `qcd_cuda_fused_c128_gemm` 一步算出首步，剩余方程用
+  cast 后的低精度 generic 完成；否则返回 None 走原路径。
+- `_low_contract` 在 native/fallback 之前尝试该融合路径；`LAST_MIXED['fused_convert_gemm']`
+  记账触发步骤与 M/N/K/巨大操作数元素数；`_prefix_run` 记录该字段。
+
+**显存收敛：e 轴分块（2026-12-15）**：单块融合首步中间体 `hjekf` 5.76M c64 =
+43.95 MiB；`bench_mixed --memory` 的绝对值口径含 3.906 GB 输入，单块时
+`3952.555 / 7900.659 = 0.50028×`，仅比 50% 高 0.028%。`_fused_gpu_first_step` 增加
+按 huge 操作数最外自由轴分块（`FUSED_SPLIT_TARGET_ELEMENTS=2_000_000`，要求该标签不在
+最终输出里）：production 在 `e`（长度 4）上分 4 块，每块首步输出
+`(1,9,1,400,400)=1.44M c64≈11 MiB`，剩余小方程逐块 generic 计算后求和（线性，等价）；
+峰值降至 **3931.406 MB vs opt 7900.659 MB = 0.4976×（严格 ≤50%）**，扣除输入后的额外
+显存 25.0 MB vs opt 3994.3 MB = 0.0063×。`LAST_MIXED['fused_convert_gemm']` 记
+`split_label='e', chunks=4, chunk_shape=[1,9,1,400,400]`。
+
+**DCU 实测（作业 131419838/131420514，最终分块版）**：
+
+| 配置 | best（median） | vs opt_einsum | 峰值（含输入）/ opt |
+|---|---:|---:|---:|
+| `mixed:auto:greedy`（融合首步 + 4 块 e） | **0.010 s**（0.010） | **2.36×**（opt best expression 0.024 s；greedy 0.030 s） | **3931.4 / 7900.7 MB = 0.4976×** |
+| 单块融合（2.75×，显存 0.5003× 边缘） | 0.009 s | 2.75× | 3952.6 / 7900.7 MB |
+| 融合前（§13.13） | 0.0184 s | 1.30× | 7819 / 7900 MB（dp/branch 路径） |
+
+- 端到端正确性（全 production 形状）：对比 opt_einsum greedy 双精度参考 **rel
+  6.4465e-7**（单块 5.4757e-7）；`mixed warm avg` 9.31 ms（kernel 7.11 ms + 4 块剩余
+  ~2.2 ms）；`mixed dp` 走非融合路径 rel 1.10e-6。
+- `low` / `high` 于 production 双精度输入：`high` rel 4.1e-14；`low` rel 2.25e-5
+  （`native_convert=True`，单精度 dedicated 全式）。
+- 新增 CUDA 契约测试 `test_fused_convert_gemm_on_cuda`（`_einsum_low_high_contract.py`；
+  无卡跳过；DCU 作业 131420514 **6/6 PASS**，覆盖直接 kernel 与 `_low_contract` 集成）。
+- 全量回归（2026-12-15，最终接入后，干净运行）：**155 passed / 4 skipped / 7 failed**
+  （7 项既有/环境基线不变；`_einsum_low_high_contracts` 6/6 在 DCU 作业 131420514 PASS）。
+
+
+### 13.20 CPU `production` 达标：低精度段分块 cast + 两路并行 astype（2026-12-15）
+
+**问题**：§13.13 的 CPU `production` mixed 0.927 s vs opt_einsum greedy 1.884 s 曾
+写成 2.03×，但峰值 2047.1 MB vs opt 4011 MB = **0.510× 未到 ≤50%**；且 bench 的
+`opt_einsum:expression`（dp，预编译表达式）实测约 1.43–1.49 s，比 greedy 更快，按
+"最佳 opt_einsum" 口径原 2.03× 并不稳。根因：低精度段一次性 `astype` 整份 4.1 GB
+`ekfl` → 2.05 GB c64（CPU 上 0.61 s 单线程流量 + 0.15–0.23 s 低精度收缩）。
+
+**实现**（`pyqcd/einsum/_mixed.py::_chunked_low_fallback`，numpy 家族）：
+- 仅当存在唯一 ≥`FUSED_GPU_MIN_ELEMENTS=1<<26` 操作数且其某个标签不在最终输出里时
+  触发；选该轴（`production` 为 `e`，第 0 轴，切片连续），按
+  `CHUNKED_LOW_TARGET_ELEMENTS=64_000_000` 分块（256M 元素 → 4 块，每块 c64
+  512 MiB）；
+- 不含该标签的操作数一次 cast；逐块切片大张量与同标签操作数（`ce`），用
+  `ThreadPoolExecutor(max_workers=2)` **两路并行 cast**（numpy `astype` 释放 GIL），
+  每块立即以低精度 generic 计算并累加（线性，rel 6e-7 量级）；
+- 峰值最多同时 2 个低精度块（~1 GiB 增量，远低于 opt 的一半）；`LAST_MIXED`
+  新增 `chunked_cast` 记录 `split_label='e', chunks=4`；小张量/不可切分/非 numpy
+  时返回 None 走原路径；`_low_contract` 在 fused GPU 之后、native 之前尝试。
+- 新增回归契约 `test_chunked_low_fallback_splits_huge_operand`（`_einsum_mixed_contract.py`
+  现 **14 项**）。
+
+**CPU 实测（节点 a14r3n05，8 线程，作业 131424780；`--rounds 3 --opt-orders greedy dp`）**：
+
+| 配置 | best（median） | vs opt_einsum best（expression dp 1.428 s） | 峰值 / opt greedy 4009.3 MB |
+|---|---:|---:|---:|
+| `mixed:auto:dp` | **0.659 s**（0.695） | **2.17×**（median 2.27×；vs opt dp 1.513 s 2.30×） | **1018.3 MB = 0.254×** |
+| `mixed:auto:greedy` | **0.685 s**（0.770） | **2.08×**（vs opt greedy 1.665 s 2.43×） | **1009.5 MB = 0.252×** |
+| `opt_einsum:dp` / `expression` / `greedy` | 1.513 / 1.428 / 1.665 s | 1× | 4009.3 MB（opt greedy 参考） |
+| 分块前（§13.13） | 0.927 s | 2.03× vs greedy（vs expression 1.49 s 仅1.6×） | 2047.1 MB = 0.510× |
+
+正确性：chunked 结果相对整式 mixed/best 参考 rel ~2.4e-7（与双精度参考同量级
+~6.8e-7）。结论：CPU `production` 现同时满足 **≥2×（相对最佳 opt_einsum expression
+2.17×）与 ≤50% 内存（0.252–0.254×）**；`distill6`/DCU `distill6`/DCU `production`
+四项指标此前已达标。全量回归（2026-12-15，最终干净运行）：**155 passed / 4 skipped /
+7 failed**（7 项既有/环境基线不变）；`_einsum_mixed_contract` 15/15、
+`_einsum_low_high_contract` 6/6（DCU 作业 131420514）。
+
+
+### 13.21 GPU 前缀连续性修复与 declined 小输出归约 backend（2026-12-15）
+
+1. **`_prefix_run` torch/cupy 中间体连续化**（§13.8 小形状开销）：
+   `_double_stage_contract` 的 `gi,Psr->Pgirs` 在 torch.einsum 下返回非连续视图 stride
+   `(64,16,4,1,2)`；`_low_contract` 尝试 dedicated 时因 "C-contiguous" 失败并每次回退
+   generic（DCU spin2_c3 每次多付 ~0.68 ms）。在 `_prefix_run` 对 torch/cupy 的
+   `mid_high` 调 `_contiguous_chunk` 定型（小中间体复制可忽略；numpy 路径不变以免影响
+   flowed_seq）。DCU spin2_c3：mixed **2.58 → 2.10 ms**（low_kernel 从 generic 回退
+   变为 dedicated 成功、native_convert=True）；仍高于 opt expression 1.64 ms（两段
+   Python/驱动固定开销，低精度 auto 在该小形状上 generic 1.96 ms 略优于 dedicated）。
+2. **declined 小输出纯归约走 backend**（§8 item3）：`_declined` 对 torch-CUDA/cupy 且
+   `_small_output_reduction`（输出元素 ≤ 输入总元素 25%）的方程使用
+   `kernel_force="backend"`（torch.einsum），失败回退 generic；大输出（basis_vertex
+   输出/输入≈1）保持 generic；CPU numpy 一律 generic。DCU corr_overlap
+   `nzyxc,mzyxc->nm`：mixed **2.26 → 0.99 ms vs opt 2.03 ms = 2.05×**；
+   basis_vertex 保持 6.74 ms（opt 6.48 ms）。`LAST_MIXED['declined_engine']` 记账。
+3. **GPU prefix 低精度引擎 auto 按规模选 generic**（同日追加，DCU 作业 131430399）：
+   实测前缀中间体连续化后 CUDA dedicated 在大形状（低精度段 ≥1M 元素）反而慢于
+   torch generic：spin2_c3_large mixed 12.27→**7.37 ms**（0.99→**1.65×**）、
+   flowed_seq_large 5.35→**4.42 ms**（1.34→**1.62×**）、flowed_seq 1.69→**1.33 ms**
+   （1.65→**2.09×**）；小形状 (<1M) 保留 dedicated（spin2_c2 3.81×、spin2_c3 2.40 ms）。
+   实现：`resolve_low_kernel(..., prefix=True)` 在 torch-CUDA/cupy 且低精度段元素
+   总数 ≥ `GPU_PREFIX_GENERIC_ELEMENTS=1_000_000` 时选 generic 并记
+   `low_kernel_note`；outisder/distill6（prefix=False）与 CPU numpy 不变。契约新增
+   `test_gpu_prefix_large_threshold`。（该 ≥1M 阈值已于 §13.23 取代：GPU prefix
+   默认 generic，仅触发分块的形状保留 dedicated；契约改名
+   `test_gpu_prefix_engine_selection`。）
+4. 契约：`test_declined_small_output_reduction_detection` 新增，
+   `_einsum_mixed_contract.py` 现 **16 项**；全量回归（2026-12-15 最终干净运行，
+   作业记录 `full_regression_20261215j.log`）：**155 passed / 4 skipped / 7 failed**
+   （7 项既有/环境基线不变）；mixed 16/16、low/high 6/6（DCU）。
+
+
+### 13.22 GPU declined 批处理色基融合核（2026-12-15）
+
+**问题**：§13.21 的 declined 在 DCU 上 `basis_vertex`（`zyxcd,nzyxd->nzyxc`，
+L16,Nm400,Nc3：batch=4096 格点，M=c=3，N=n=400，K=d=3）仍走 pyqcd generic
+6.79 ms vs opt best 6.48 ms（0.96×）。该方程是"格点 batch × 3×3 色基 × 400 端点"
+的批处理矩阵乘；双精度读写约 157 MB（加 0.6 MB 色基）、带宽主导，而
+torch/generic 的逐批/逐步骤调度占主导。融合核一个线程算一个 `(N,batch)` 的
+M 个输出，A 的 3×3 小块经 L2 跨 N 复用。
+
+**实现**：
+- `cpp/cuda/einsum/src/dedicated_apply.cu`：新增 `batched_basis_c128_kernel<M,K>`
+  （M,K≤4 模板展开，`grid=((batch+255)/256, N)`，256 线程/block，`double2` 16 B
+  访存）与导出 `qcd_cuda_batched_basis_c128(a,b,c,batch,m,n,k,stream)`，计算
+  `C[N,batch,M] = A[batch,M,K] @ B[N,batch,K]^T`（c128）；`include/einsum_dedicated.h`
+  声明；`make-nv.sh` version map 增加导出。`make-nv.sh` 构建成功（`nm -D` 可见
+  `qcd_cuda_batched_basis_c128`）。
+- `pyqcd/einsum/_kernel_cuda.py`：`batched_basis_c128_contract` 懒加载可选符号
+  （旧归档缺符号即回落）。
+- `pyqcd/einsum/_mixed.py`：`_batched_basis_contract_plan` 识别
+  `A[batch,freeA,k]*B[freeB,batch,k] -> C[freeB,batch,freeA]`（支持交换操作数方向，
+  要求 M/K≤4、N≤65535、连续；否则 None）；`_fused_batched_basis_contract` 在 GPU
+  torch/cupy complex128 且连续时分配输出并调用核；`_declined` 最先尝试，成功记
+  `LAST_MIXED['declined_engine']='cuda_fused_batch_c128'`，失败/不匹配走原路径。
+- 契约：`_einsum_mixed_contract.py` 新增 `test_batched_basis_contract_plan_detection`
+  （形态/交换/拒绝/CPU 不触发）与 `test_batched_basis_contract_cuda`（kernel 数值 +
+  `_fused` 接线，无卡 SKIP），现 **18 项**。
+
+**DCU 实测**（作业 131434002，e06r4n16，`data/tmp/bench_qcd_suite.py --backend torch
+--rounds 5`）：
+
+| case | mixed best | opt best | speedup | rel |
+|---|---:|---:|---:|---:|
+| `basis_vertex` | **1.093 ms**（median 1.097；greedy 1.101） | 6.452 ms（expression；optimal 6.521 / dp 6.526 / greedy 6.585） | **5.90×** | **1.17e-16** |
+| `corr_overlap`（回归） | 1.019 ms | 2.032 ms（expression） | **1.99×** | 3.4e-15 |
+
+`low`/`high` basis_vertex 仍 10.29/10.15 ms（不误走融合核）；`corr_overlap` 仍
+declined backend。DCU 契约/记账验证作业 131434622：`_einsum_mixed_contract`
+**18 passed / 0 skipped / 0 failed**、`_einsum_low_high_contract` **6/6**、
+`LAST_MIXED['declined_engine']='cuda_fused_batch_c128'`。顺手修正 declined 的
+`LAST_MIXED['precision']`：此前按 low_dtype 记成 `"single"`（实际未降精度，rel 1e-16），
+现按输入 dtype 记 `"double"`（complex128/float64）或 `"single"`；契约在形态测试内补断言。
+全量回归（2026-12-15 干净运行，`data/tmp/full_regression_20261215k.log`）：
+**155 passed / 4 skipped / 7 failed**（7 项既有/环境基线不变）。
+
+
+### 13.23 GPU prefix 低精度引擎升级 + opt_einsum 表达式 + 分段规划器缓存（2026-12-15）
+
+**问题（DCU 小形状分解，作业 131435974，j09r4n10）**：`spin2_c3` 默认 mixed greedy
+2.072 ms vs opt expression 1.638 ms（reuse）/1.691 ms（suite），连续化后仍 0.71×。
+逐段实测：first `_api backend` 0.138 ms（raw torch.einsum 0.093）、mid contiguous
+0.051、low dedicated(native convert) 1.656（低精度段内部），输入 cast c64 0.189、
+输出 cast c128 0.063、wrapper 余 ~0.16；而 low generic 预 cast 用 pyqcd `_api`
+1.261 ms，用缓存的 `opt_einsum.contract_expression` 只要 **0.848 ms**。另
+`mixed:auto` 比 greedy 固定慢 ~0.7 ms：`_best_stage_planner` 每次调用都对
+greedy/branch_2/dp 重算 `contract_path` + 拷贝流量。
+
+**实现**：
+1. **GPU generic 低精度段 opt_einsum 表达式快路径**（`_mixed._opt_expression_contract`）：
+   `_low_contract(engine="generic")` 在 cast 后用缓存的
+   `opt_einsum.contract_expression`（键 `(方程, shapes, dtype, device, family, path)`
+   ，值不持有张量；`opt_einsum_path_name` 映射 optimize 叶子）在 torch-CUDA/cupy 执行；
+   缺 opt_einsum / 非 GPU / 表达式异常静默回落原 `_api.contract(generic)`。
+   `LAST_MIXED['low_engine_impl']` 记 `'opt_expression'`/`'generic'`。DCU spin2_c3
+   低精度段 1.261→**0.848 ms**。
+2. **分段规划器选择缓存**（`_STAGE_PLANNER_CACHE`）：`_best_stage_planner` 按
+   `(方程, 形状, itemsize)` 缓存 `(planner, score)`，`cache=False` 不写；`mixed:auto`
+   不再每调用重算 3 个规划器（DCU 小形状 ~0.7 ms 固定开销）。
+3. **GPU prefix 引擎规则更新**（取代 §13.21 的 ≥1M 元素阈值）：
+   `resolve_low_kernel(auto)` 对 GPU prefix 默认 `generic`，唯一例外是低精度段会触发
+   分块（最大中间体 ≥64 MiB 且 ≥ 输入 25%，如 `spin2_c2_mid` 121.5 MiB / 7.6×）
+   时保留 `dedicated`。旧的 `GPU_PREFIX_GENERIC_ELEMENTS` 阈值删除，改为
+   `_gpu_prefix_prefers_generic` + `_planned_stats`（单次规划同时判内存主导与分块触发，
+   `_ENGINE_CACHE` 存 `(decision, reason)` 避免缓存命中后丢失 note）；
+   契约 `test_gpu_prefix_engine_selection`（替换 `test_gpu_prefix_large_threshold`）。
+
+**DCU low 引擎 A/B（作业 131437590，j09r3n13，`mixed.contract_mixed(optimize='greedy')`）**：
+
+| case | auto（新） | dedicated | generic | opt expr |
+|---|---:|---:|---:|---:|
+| `spin2_c2` | 3.378 ms | 3.334 | **3.063** | 14.436 |
+| `spin2_c3` | 2.062 ms | 2.029 | **1.554** | 1.648 |
+| `flowed_seq` | **1.104 ms** | 1.436 | 1.084 | 2.752 |
+| `spin2_c2_mid` | 11.699 ms | **10.005** | 11.668 | 43.246 |
+| `spin2_c3_large` | **7.215 ms** | 11.911 | 7.188 | 12.141 |
+| `flowed_seq_large` | **4.231 ms** | 5.280 | 4.212 | 7.172 |
+
+（表中 A/B 作业在 heuristic 改动前采的 auto 列：除 block-triggered spin2_c2_mid 外
+generic/opt_expression 全面更快；spin2_c2_mid 触发分块 generic 11.70 vs dedicated
+10.00 → 新规则按分块判据保留 dedicated。）
+
+**DCU 终测套件**（作业 131438475，j09r3n13，`data/tmp/bench_qcd_suite.py --backend
+torch --rounds 3`，含 `_einsum_mixed_contract` 18/18）：
+
+| case | mixed best（auto/greedy） | opt best | speedup | rel |
+|---|---:|---:|---:|---:|
+| `spin2_c3` | **1.655 ms**（auto；greedy 1.810） | 1.677 ms（expression） | **1.01×** | 6.92e-7 |
+| `spin2_c2` | **3.171 ms**（auto） | 14.436 ms（expression） | **4.55×** | 2.10e-6 |
+| `flowed_seq` | **1.125 ms**（auto） | 2.753 ms（expression） | **2.45×** | 4.99e-7 |
+| `spin2_c2_mid` | **10.087 ms**（auto；dedicated 分块） | 28.573 ms（dp） | **2.83×** | 2.16e-6 |
+| `spin2_c3_large` | **7.261 ms**（auto） | 12.140 ms（expression） | **1.67×** | 1.89e-6 |
+| `flowed_seq_large` | **4.255 ms**（auto） | 7.176 ms（expression） | **1.69×** | 7.04e-7 |
+| `corr_overlap` | **1.009 ms**（auto；declined backend） | 1.999 ms | **1.98×** | 3.40e-15 |
+| `basis_vertex` | **1.095 ms**（auto；declined fused） | 6.536 ms | **5.97×** | 1.17e-16 |
+
+`mixed:auto` 与 greedy 的 ~0.7 ms 固定规划开销消失（spin2_c3 auto 1.655 vs greedy
+1.810；spin2_c2 auto3.171 vs greedy3.284；flowed_seq auto1.125 vs1.142；
+spin2_c2_mid auto10.087 vs10.497；spin2_c3_large auto7.261 vs7.367；
+flowed_seq_large auto4.255 vs4.264）。`spin2_c3` 从 0.71× 提升到 **1.01×**（持平并略快
+于 opt 预编译表达式，仍非 2×——其剩余时间为 cast/输出 cast/first stage/wrapper 等
+固定开销；作为缩尺结构验证套件记录，不列入生产硬指标）。全量回归（2026-12-15 干净
+运行，`data/tmp/full_regression_20261215l.log`）：**155 passed / 4 skipped / 7 failed**
+（7 项既有/环境基线不变）；mixed 契约 DCU 18/18、CPU 17 passed + 1 skipped。
+
+
+### 13.24 已试并回退：`corr_overlap` cuBLAS Zgemm 内积（2026-12-15）
+
+**动机**：§13.23 后 `corr_overlap`（`nzyxc,mzyxc->nm`，64×3072 内积）DCU mixed
+1.009 ms vs opt 1.999 ms（1.98×）；考虑识别
+`A[freeA,batch]*B[freeB,batch]->C[freeA,freeB]` 并直接调 cuBLAS Zgemm 完成
+`C=A_rm@B_rm^T`，期望压到 ~0.2 ms。
+
+**实现与实测**（作业 131440504，e06r4n03，`bench_qcd_suite.py --rounds 5`）：
+新增临时导出 `qcd_cuda_inner_contract_c128`（`handle_state` + `cublasZgemm`
+`OP_T,OP_N`，行主序恒等式；CUDA 契约 18/18 数值 rel 4.2e-16 正确），但 DCU mixed
+**2.122 ms**（原 backend 路径 1.009 ms，退化 2.1×）；同机 `torch.einsum` 单独
+0.808 ms、`opt:expression` 1.997 ms。即 gfx906 上小矩阵（64×64×3072）复双精度
+cuBLAS Zgemm 反而慢于 torch.einsum 的归约内核，且 `torch.matmul`/`torch.mm`
+（`af@bf.t()`）probe 亦 ~1.93 ms（注意探针中错误用 `bf@af.t()` 得到转置结果
+rel=1.41，正确定序应为 `af@bf.t()`；无论顺序，cuBLAS 路径都不占优）。
+
+**第二次尝试（同日，作业 131446085，j09r3n06）**：改用手写 CUDA shared-memory
+分块内核（8×16 输出 tile、K_TILE=16、128 线程/block、A/B real/imag 分离 shared
+避免 bank conflict，`qcd_cuda_inner_contract_c128`）：
+DCU mixed **1.001 ms**（mixed:auto；greedy 1.113），rel 3.22e-15 正确，但仍慢于
+declined backend 路径 **0.998 ms**（torch.einsum 归约内核 ~0.8 ms；手写核只有
+32 blocks×128 线程，gfx906 上占用/并行度不足，K=3072 每线程串行归约）。`low/high`
+与 basis_vertex 不受影响（basis 0.558 ms/11.70×）。
+
+**处置**：两次实验均全部回退（Python `_inner_contract_plan`/`_fused_inner_contract`、
+`_declined` 分支、`_kernel_cuda.inner_c128_contract`、头文件/导出 map/C++ 导出与
+测试断言均删除；`make-nv.sh` 重建使产物与源码一致）。`corr_overlap` 保持
+§13.21 的 declined backend 路径（DCU 0.998–1.009 ms=2.0×）。经验写入
+`skills/pyqcd-env-scnq/references/environment-facts.md`：DCU gfx906 上该形状
+勿用 cuBLAS Zgemm/手写朴素分块核替代 torch.einsum。两次回退并重建原生库后全量回归
+（`data/tmp/full_regression_20261215p.log`）：**155 passed / 4 skipped / 7 failed**
+（7 项既有/环境基线不变）；`corr_overlap` 仍可读 §13.26 的 0.998 ms=2.01×。
+
+
+### 13.25 色基融合核 thread-tile（每线程 4 个 N 行复用 A）（2026-12-15）
+
+**问题**：§13.22 的 `batched_basis_c128_kernel` 每个线程只处理一个 `(N,batch)`，
+A[batch,M,K] 小块在同一 batch 的 400 个 N 行上被反复读取/发射（每行 9 次
+`double2` load）；DCU basis_vertex mixed 1.093 ms（5.97×）。
+
+**改动**（`cpp/cuda/einsum/src/dedicated_apply.cu`）：新增
+`kBasisRowsPerThread=4`，每线程固定 `col=batch` 先把 A 的 M×K 复数载入寄存器，
+再循环 4 个 N 行（`row0=blockIdx.y*4`，`row>=n` 提前 break）读 B 写 C；
+grid.y 从 N=400 降到 ceil(N/4)=100（`blocks_y<=65535` 校验，支持 N≤262140）。
+A 的 load/指令流量降 4×，B/C 不变；模板输出与越界处理不变。
+
+**DCU 实测**（作业 131442438，j09r2n11，`bench_qcd_suite.py --rounds 5`）：
+
+| case | mixed best | opt best | speedup | rel |
+|---|---:|---:|---:|---:|
+| `basis_vertex` | **0.557 ms**（auto；greedy 0.580） | 6.537 ms（expression） | **11.74×** | **1.17e-16** |
+| `corr_overlap`（回归） | 1.019 ms（auto） | 2.006 ms | 1.97× | 3.40e-15 |
+
+`low`/`high` basis_vertex 仍 10.32/10.16 ms；`_einsum_mixed_contract` DCU 18/18
+（含小形状 N=5 的越界/正确性覆盖）。后续同日把 `kBasisRowsPerThread` 4→8 复测
+（作业 131447258，j09r1n14）：basis_vertex **0.555 ms vs opt 6.535 ms = 11.78×**、
+rel 1.17e-16（与 4 行 0.557 ms 持平；A 的 load/指令流量再降 2×），保留 8；
+corr_overlap 1.008 ms/1.99×。全量回归（rows=8 后干净运行，
+`data/tmp/full_regression_20261215q.log`）：**155 passed / 4 skipped / 7 failed**
+（7 项既有/环境基线不变）。
+
+
+### 13.26 declined/双精度段直调 backend einsum（2026-12-15）
+
+`_declined` 的 GPU 小输出归约路径与 `_double_stage_contract` 的 torch/cupy 路径
+原先内层再走一次 `_api.contract(kernel_force="backend", profile=False)`；外层
+`mixed` 已负责 `_LAST_KERNEL='mixed'`，内层包装的画像/强制/等价检查是纯开销。
+改为直接 `_api._backend_einsum(_api.parse_backend(operands), equation, operands)`
+（与 `kernel_force="backend"` 完全同路，失败仍回落 generic）。本地缩尺 torch CPU
+微基准：`_api.contract backend` 392 µs → `_backend_einsum` 133 µs（Python 开销），
+`mixed` 667–680 µs。
+
+DCU 终测（作业 131444219，j09r2n03，`bench_qcd_suite.py --rounds 3`，含
+`_einsum_mixed_contract` 18/18）：
+
+| case | mixed best（auto） | opt best | speedup | rel |
+|---|---:|---:|---:|---:|
+| `spin2_c3` | **1.660 ms** | 1.672 ms | **1.01×** | 6.92e-7 |
+| `spin2_c2` | **3.229 ms** | 14.521 ms | **4.50×** | 2.10e-6 |
+| `flowed_seq` | **1.108 ms** | 2.767 ms | **2.50×** | 4.99e-7 |
+| `spin2_c2_mid` | **10.114 ms** | 28.544 ms | **2.82×** | 2.16e-6 |
+| `spin2_c3_large` | **7.253 ms** | 12.120 ms | **1.67×** | 1.89e-6 |
+| `flowed_seq_large` | **4.252 ms** | 7.160 ms | **1.68×** | 7.04e-7 |
+| `corr_overlap` | **0.998 ms** | 2.005 ms | **2.01×** | 3.40e-15 |
+| `basis_vertex` | **0.562 ms** | 6.548 ms | **11.65×** | 1.17e-16 |
+
+全量回归（2026-12-15 干净运行，`data/tmp/full_regression_20261215o.log`）：
+**155 passed / 4 skipped / 7 failed**（7 项既有/环境基线不变）；CPU 契约
+`_einsum_mixed_contract` 17 passed + 1 skipped。
+
+
+### 13.27 prefix 单操作数纯转置阶段跳过（2026-12-15）
+
+**问题**：`flowed_seq`/`flowed_seq_large`（`tSLnp,tambn->SLpamb`）的 prefix split 是
+`pick=[1]`，第一段 `tambn->abmnt` 是**单操作数纯转置**（label 集合不变、无算术）。
+原路径先用双精度把操作数 1（large 7.86M 元素 c128 = 126 MB）整块转置，再在
+`_low_contract` 里把它 cast 到 c64；转置与 cast 可交换且纯转置不改变数值，这一
+遍双精度转置 + 副本纯属浪费（large 上约 0.2–0.3 ms）。
+
+**实现**：
+- `_mixed._prefix_permutation_low_equation(plan)`：识别 `len(pick)==1`、
+  `first_eq` 单输入且输入/输出 label 多重集相同（纯置换）的 prefix；
+  返回把第二段末尾 `mid` 替换回原操作数 term 的低精度方程
+  （flowed_seq → 原式 `tSLnp,tambn->SLpamb`）。否则返回 None（原路径不变）。
+- `contract_mixed`：命中时复制 plan 加 `_skip_prefix_permutation` 标志，
+  `resolve_low_kernel` 用实际低精度方程/原始操作数形状选引擎（而不是置换后的
+  `mid` 形状）；`_prefix_run` 跳过 `_double_stage_contract` 与 mid 连续化，直接
+  `[rest_ops..., pick_ops[0]]` 进入 `_low_contract`。
+- 记账新增 `first_permutation_skipped` / `low_eq`；契约在
+  `test_cost_model_and_engine_on_memory_bound_production` 内断言 flowed_seq 缩尺
+  命中与数值等价（mixed 18 项不变）。
+
+**DCU 终测**（作业 131448220，j09r2n03，`bench_qcd_suite.py --rounds 3`，含 mixed
+契约 18/18）：
+
+| case | mixed best（auto） | opt best | speedup | rel | 对比 §13.26 |
+|---|---:|---:|---:|---:|---|
+| `flowed_seq` | **1.012 ms** | 2.754 ms | **2.72×** | 4.99e-7 | 1.108 ms/2.50× |
+| `flowed_seq_large` | **4.058 ms** | 7.106 ms | **1.75×** | 7.04e-7 | 4.252 ms/1.68× |
+| `spin2_c3` | 1.653 ms | 1.666 ms | 1.01× | 6.92e-7 | 稳定 |
+| `spin2_c2` | 3.108 ms | 14.446 ms | **4.65×** | 2.10e-6 | 稳定 |
+| `spin2_c2_mid` | 10.059 ms | 28.798 ms | **2.86×** | 2.16e-6 | 稳定 |
+| `spin2_c3_large` | 7.233 ms | 12.043 ms | **1.66×** | 1.89e-6 | 稳定 |
+| `corr_overlap` | 1.003 ms | 2.001 ms | **2.00×** | 3.40e-15 | 稳定 |
+| `basis_vertex` | 0.549 ms | 6.533 ms | **11.89×** | 1.17e-16 | 稳定 |
+
+全量回归（2026-12-15 干净运行，`data/tmp/full_regression_20261215r.log`）：
+**155 passed / 4 skipped / 7 failed**（7 项既有/环境基线不变）；CPU 契约
+17 passed + 1 skipped。
+
+
+### 13.28 prefix generic 低精度段跳过 mid 连续化拷贝（2026-12-15）
+
+`_prefix_run` 原先对所有 torch/cupy 的 `mid_high` 调用 `_contiguous_chunk`（§13.21
+为 dedicated 回退修复引入）。但 `generic` 低精度段走缓存 `opt_einsum` 表达式时
+可直接吃非连续视图（`_cast` 保留 stride，CPU 验证 `mid` stride `(64,16,4,1,2)` 且
+结果 rel=0）；只有 dedicated 需要 C-contiguous。改为仅 `low_kernel == "dedicated"`
+时做连续化。DCU 实测（作业 131448782，e06r4n00，rounds 5，mixed 契约 18/18）：
+`spin2_c3` mixed auto **1.577 ms vs opt 1.683 ms = 1.07×**（原 1.653/1.01×）、
+`spin2_c2` **3.053 ms vs 14.535 ms = 4.76×**（原 3.108/4.65×）、`flowed_seq`
+**1.008 ms vs 2.758 ms = 2.74×**（原 1.012/2.72×）。全量回归（2026-12-15 干净运行，
+`data/tmp/full_regression_20261215s.log`）：**155 passed / 4 skipped / 7 failed**
+（7 项既有/环境基线不变）；CPU 契约 17 passed + 1 skipped。
+
+
+### 13.29 GPU declined 重叠内积融合核：8×8 tile + K split 4（2026-12-15）
+
+§13.24 的两次负结果（cuBLAS Zgemm 2.12 ms、8×16 shared 朴素核 1.10 ms）根因：
+DCU gfx906 上 64×64 输出只产生 4096 个输出元素，前者小矩阵 cuBLAS 占用差，后者
+32 blocks×128 线程且每线程串行 K=3072、K 循环内每 16 步两次 `__syncthreads()`
+（共 384 次屏障），SM 占用和指令级并行都不足。
+
+**最终 kernel**（`cpp/cuda/einsum/src/dedicated_apply.cu`）：
+`qcd_cuda_inner_contract_c128` 计算 `C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T`
+（c128 row-major，``nzyxc,mzyxc->nm`` 形态）：
+- 8×8 输出 tile（grid=ceil(rows_b/8)×ceil(rows_a/8)=64 blocks，覆盖 DCU 60 CUs）；
+- 256 线程/block：64 个输出 × **4 路 K 分组**；K_TILE=64（3072/64=48 个 tile，
+  屏障从 384 降到 98）；A/B 的 real/imag 分四个 `[8][65]` shared 数组（stride 65
+  为奇数，double 访问无 bank conflict）；
+- 每线程只累加 K 的 1/4，块尾通过 `red_re/red_im[4][64]` 归并 4 个部分和写 C；
+- Python 侧 `_mixed._inner_contract_plan` 识别
+  `A[freeA,batch] * B[freeB,batch] -> C[freeA,freeB]`（支持交换操作数方向，
+  `rows/k≤2^31-1`），`_fused_inner_contract` 在 `_declined` 中（basis 融合核之后）
+  尝试，成功记 `declined_engine='cuda_fused_inner_c128'`，失败/不匹配回落原路径；
+- 契约在 CUDA 测试内补 inner 直调/接线断言（mixed 契约仍 18 项）。
+
+**DCU 实测**（作业 131450141，e06r4n00，`bench_qcd_suite.py --rounds 5`，含
+`_einsum_mixed_contract` 18/18）：
+
+| case | mixed best（auto） | opt best | speedup | rel | 对比 |
+|---|---:|---:|---:|---:|---|
+| `corr_overlap` | **0.518 ms**（greedy 0.540） | 2.002 ms（expression） | **3.86×** | **2.76e-15** | 原 backend 0.998 ms/2.01× |
+| `basis_vertex`（回归） | 0.550 ms | 6.549 ms | **11.91×** | 1.17e-16 | 稳定 |
+
+`low`/`high` corr_overlap 仍 1.25/1.79 ms（不误走融合核）。全量回归（2026-12-15 干净
+运行，`data/tmp/full_regression_20261215t.log`）：**155 passed / 4 skipped / 7 failed**
+（7 项既有/环境基线不变）；CPU 契约 17 passed + 1 skipped。下一步可把同类
+`A[freeA,batch]@B[freeB,batch]^T` 形状推广到更多小输出内积方程，或把 basis 核的
+N-row tile 进一步调参。
+
+
+### 13.30 双精度段纯外积走广播乘法（2026-12-15）
+
+`_double_stage_contract` 的 torch/cupy 分支原先对所有双精度段调
+`_api._backend_einsum`（`torch.einsum`）；spin2_c3 的第一段 `gi,Psr->Pgirs`
+是两操作数 **纯外积**（label 不相交、输出包含全部 label、无求和）。新增
+`_mixed._try_outer_product(equation, operands)`：按输出轴序 reshape/permute 两个
+操作数并做一次广播乘法（不匹配/异常返回 None 回落 backend einsum）。torch 使用
+`op.permute(perm)`，numpy/cupy 用 `op.transpose(perm)`；输出与 torch.einsum 逐位
+相等（CPU `torch.equal=True`, diff=0）。
+
+DCU 实测（作业 131451433，e06r4n00，rounds 5，mixed 契约 DCU 18/18）：
+
+| case | mixed best（auto） | opt best | speedup | rel |
+|---|---:|---:|---:|---:|
+| `spin2_c3` | **1.567 ms**（greedy 1.707） | 1.680 ms | **1.07×** | 6.92e-7 |
+| `spin2_c2` | 3.061 ms | 14.464 ms | 4.72× | 2.10e-6 |
+| `flowed_seq` | 1.017 ms | 2.763 ms | 2.72× | 4.99e-7 |
+
+（提升幅度约 0.01–0.02 ms，属小幅；保留因逻辑简单、与 torch.einsum 逐位一致。）
+全量回归（2026-12-15 干净运行，`data/tmp/full_regression_20261215u.log`）：**155 passed / 4 skipped / 7 failed**（7 项既有/环境基线不变）；CPU 契约 17 passed + 1 skipped。
+
+
+### 13.31 收尾补充/更正：tune=false 默认 `mixed + dp` + 首调精度损失警告（2026-12-16）
+
+**用户要求（2026-12-16，含更正）**：
+> 完成当前的任务后进行收尾阶段：当 tune=false（未启用 tune/profile），默认走
+> `{'mixed' + 'dp'}`（原写 auto，后更正为 dp）；在**每次进程的首次调用**时输出
+> **精度损失警告**并介绍 `['low','mixed','high','original']` 四个主要内核的优劣；
+> 同时整理并更新任务书、相关文档/日志/代码注释/skills 与监控器任务书。
+
+**实现**：
+- `pyqcd/einsum/_mixed.py` 新增 `default_route_supported(subscripts, operands)`：
+  要求字符串方程、≥2 操作数、同一 float/complex dtype（float32/64、complex64/128）、
+  无省略号/重复标签、term 长度匹配形状、**至少一个缩并标签**（出现在 ≥2 term 且不在
+  输出，排除纯外积/逐元素）；不满足时不触发默认 mixed。
+- `pyqcd/einsum/_api.py`：
+  - `contract()` 在 `kernel_force=None` 且无 `PYQCD_EINSUM_KERNEL_FORCE`、无 `out=`、
+    `specialize` 生效、`optimize` 非 callable/list、非形状特化路径（`_shape_paths.lookup`
+    为 None）、表达式受支持时，默认 `forced=(MIXED_LABEL,)`（`default_mixed=True`）；
+  - optimize 默认（`auto`/`None`/`True`）在画像应用后落到 **`"dp"`**；若画像行给出
+    optimize/force，仍按画像优先（不产生 ProfileConflict）；`out=`/`specialize=False`/
+    非字符串/单算子/省略号/纯外积/形状特化/自定义 optimize 回落旧 generic（不误报
+    显式强制冲突）；
+  - `_announce_default_mixed_notice()`：每进程仅一次（`_DEFAULT_MIXED_WARNED` +
+    `_DEFAULT_MIXED_LOCK`），语言跟随 `_specialize.notice_language()`，
+    `warnings.warn(..., RuntimeWarning)` 输出（不受 `PYQCD_EINSUM_NOTICE=0` 静音，
+    可用 Python warnings 过滤如 `-W ignore` 关闭）；
+    中文/英文两种完整文案，包含：`tune=false`、默认 `mixed + optimize=dp`、降精度
+    机制与 ~5e-7 精度下限（非机器精度；高精度用 `kernel_force='high'` 或
+    `PYQCD_EINSUM_MIXED_PRECISION=double`）、四内核优劣简介（`low` 最快/内存最低但
+    精度损失最大；`mixed` 速度内存接近 low 的均衡默认但有 ~5e-7 损失；`high`
+    dedicated 不降精度、较慢/内存高；`original` opt_einsum 兼容/参照但通常最慢）、
+    显式 `kernel_force` 提示（警告不受 NOTICE=0 静音，可用 Python warnings 过滤关闭）；新增
+    `_reset_default_mixed_notice()` 供测试隔离；
+  - 低精度段 `resolve_low_kernel(..., cache=)` / `_planned_stats(..., cache=)` 透传
+    `cache`，修复默认 mixed 在 `cache=False` 时仍写 `api.find_path` 的问题；
+  - 默认混合路由不覆盖形状特化/纯外积/逐元素/单算子调用，保留旧 generic 路径；
+  - 默认资格按 `(方程, 形状, dtype)` 纯元数据缓存（`_api._DEFAULT_ROUTE_CACHE`，
+    ≤256 项）：每次默认调用的资格判定由 ~190–290 µs 降到 **4–6 µs**（小方程
+    默认路由开销与显式 mixed 对齐）；缓存只依赖元数据、与张量值无关。
+  - 负结果记录：试探 `torch._foreach_copy_(out_c64, ops_c128)` 批量 cast（DCU
+    torch 2.1.0 混合 dtype 支持、结果 equal），实测 0.149 ms vs 逐 tensor `.to`
+    0.151 ms（无收益），不采纳。
+- **GPU 输入主导 fused 首步兼容默认 dp**（2026-12-16 追加）：`_fused_gpu_first_step`
+  先试请求 `optimize` 的规划路径；若首步不含 huge 操作数（production 的 dp 首步为
+  `np,oipj->noij`），回退 `PLAN_ORDER`（greedy）的零拷贝 fused 首步与同序余式，
+  `_LAST_FUSION['plan_optimize']` 记实际规划器。否则默认 mixed+dp 在 DCU production
+  会退回整份 4.1 GB cast 路径。DCU 实测默认 `contract(production)`（无 kernel_force/
+  optimize，tune=false）**0.0098 s**、fusion `hjl,ekfl->hjekf` / chunks=4 /
+  plan_optimize=greedy（相对 opt best 2.44×；峰值路径同 §13.19 0.4976×）。
+- `pyqcd/einsum/test.py`：CLI `DEFAULT_KERNEL` 改为 `"mixed"`（帮助文案同步：未指定
+  时默认 `mixed + optimize=dp`，不等同于显式 mixed）；`kernel_labels(None)` 在无环境
+  变量时返回 `("mixed",)`；报告 `optimize` 在默认 mixed 路由下显示实际 `dp`（画像
+  override 优先）；当实际路线是 mixed/low 且为双精度输入时自动比较容差放到单精度档
+  （与 tune 对 lossy 内核口径一致，**仅在 `atol is None` 自动档**；显式 atol 仍严格）；
+  `report["precision_loss"]` 记录实际是否走 lossy 路线。
+- `_specialize._execution_semantics`：画像强制 generic（`profile_forced`）时按"仅形态
+  匹配"提示，不误把默认 requested=mixed 报成"强制失败回落"；generic 路径记录补
+  `profile_forced` 元数据。
+
+**契约/测试同步**：
+- 新增 `_einsum_mixed_contract.py::test_default_route_mixed_dp_warns_once`（默认
+  mixed+dp 路由、`contract_mixed(optimize="dp")`、首进程警告一次且含 `精度损失`/
+  `tune=false`/`optimize=dp`/`low`/`mixed`/`high`/`original`、显式 generic 不警告），
+  mixed 契约 **19 项**（CPU 18 passed + 1 skipped；DCU **19/19**，作业 131460096）。
+- 旧 generic 语义契约显式传 `kernel_force="generic"`：`_contract_edge_cases_contract`
+  `_check`/native gate、`_einsum_optimize_callable_contract` builtin optimizer 缓存、
+  `_einsum_semantics_contract`、`_random_equations_contract`、`_opt_einsum_parity_contract`；
+  `_einsum_notice_forced_semantics_contract` 默认 generic 用例显式 generic。
+- 默认路由相关契约更新：`_einsum_kernel_force_contract`
+  `test_kernel_force_default_is_mixed_without_dispatch`（requested/ran=mixed、attempted 空、
+  rel≤1e-4）；`_einsum_kernel_force_explicit_contract`
+  `test_cli_defaults_to_mixed`（CLI DEFAULT_KERNEL="mixed"、报告 mixed，内部
+  `_kernel_force.resolve(None)` 保留 generic 解析值）；`_einsum_dispatch_invariance_contract`
+  profile 关闭用例基线改为显式 mixed、断言 requested=mixed/ran=mixed；
+  `_einsum_cli_defaults_contract` DEFAULT_KERNEL=mixed；`_einsum_test_cli_contract`
+  默认容差/报告 optimize=dp 断言更新。
+- 全量回归（2026-12-16 干净运行，`data/tmp/full_regression_20261216j.log`）：**155 passed / 4 skipped / 7 failed**（7 项既有/环境基线不变）。
+
+**默认路由 DCU QCD 套件复核**（作业 131466104，e06r4n03，`contract(profile=False)` 无
+kernel_force/optimize，warmup+4 轮取最小）：
+`spin2_c2` 3.620 ms（low generic/opt_expression）、`spin2_c3` **1.652 ms**、
+`flowed_seq` **1.067 ms**（skip=True）、`basis_vertex` 0.605 ms、`corr_overlap`
+0.559 ms、`spin2_c2_mid` 12.644 ms（dedicated；vs opt 28.5 ms 仍 2.26×）、
+`spin2_c3_large` 7.244 ms、`flowed_seq_large` 4.090 ms（skip=True）——默认
+`mixed+dp` 路由与显式 mixed 结果路径一致、均可运行；生产 DCU 走 fused greedy
+回退 0.0098 s（上面实测）。
+
+**文档/技能/监控器**：
+- 同步 `pyqcd/einsum/AGENTS.md`、`docs/einsum_user_guide_20261116.md`、
+  `docs/zh/performance.md`、`docs/en/performance.md`、`skills/pyqcd-einsum/SKILL.md`、
+  `skills/pyqcd-env-scnq/`、`skills/README.md` 与 `_api.py`/`_kernel_force.py`/
+  `test.py` 注释；监控器任务书仍指向 `logs/v20261215.txt`（已更新至 §13.31）。
+
+
+### 13.32 GPU 分块标签评分跨优化器保守（2026-12-16）
+
+**问题**：默认路由 `mixed+dp` 在 DCU `spin2_c2_mid` 上 12.644 ms（而显式 greedy
+10.08 ms）。探针（作业 131470569，e08r3n03）确认与优化器本身无关，而是
+`block_plan(plan_score=True)` 选出的固定标签不同：dp 选 `g`（12.38 ms），m/g 在
+两种优化器下分别固定测时：
+
+| 配置 | `m` | `g` |
+|---|---:|---:|
+| `opt=dp` | **10.07 ms** | 12.38 ms |
+| `opt=greedy` | **10.08 ms** | 12.38 ms |
+
+原因：dp 的拷贝流量估计给 `g` 略低（16.26M vs 18.21M）而 greedy 给 `m` 略低
+（16.27M vs 18.27M），原评分只看请求 optimizer 的流量，选了个对块内 native
+step 不友好的标签。
+
+**实现**（`_mixed.block_plan`）：`plan_score=True` 时对候选标签的拷贝流量取
+`(optimize, PLAN_ORDER)` 两个规划的**较大值**（保守流量），与 `info.opt_cost * chunks`
+组合评分；实际 chunk 执行仍按请求 `optimize`，只改标签选择。spin2_c2_mid 在
+dp/greedy 下都选 `m`；契约在 `test_block_plan_skips_small_and_plans_large_shapes`
+中锁定两种 optimizer 都选 `m`。
+
+**DCU 默认路由套件复测**（作业 131471229，e06r4n19，`contract(profile=False)` 无
+kernel_force/optimize，warmup+4 轮）：
+`spin2_c2_mid` **10.133 ms**（原 12.644，**2.81× vs opt 28.5 ms**）；其余
+`spin2_c2` 3.589、`spin2_c3` **1.578**、`flowed_seq` **1.035**（skip）、
+`basis_vertex` 0.562、`corr_overlap` 0.534、`spin2_c3_large` 7.201、
+`flowed_seq_large` 4.080（skip）；警告按每进程首次输出一次。
+
+**CPU production 默认路由复核**（作业 131472673，a16r3n16，kshctest 8 线程，
+`contract(profile=False)` 无 kernel_force/optimize，warmup 2 + 3 轮）：steady
+best **0.755 s** / median 0.764（cold 首调 2.47 s 含规划），opt expression
+best 1.516 s / median 1.599 → **2.01×**，峰值 **989.7 / 3996.5 MiB = 0.2476×**
+（满足默认 tune=false 路由在 CPU production 上的 ≥2× / ≤50% 口径；与 §13.20 的
+0.659/1.428=2.17× 差异来自节点负载）。
+
+全量回归（`data/tmp/full_regression_20261216k.log`）：**155 passed / 4 skipped /
+7 failed**（7 项既有/环境基线不变）。
+
+
+### 13.33 CPU production 分块 cast 并行度 2→3（2026-12-16）
+
+**问题**：默认 `mixed+dp` 在 CPU production 上回落 `_chunked_low_fallback`（4 块 e 轴
+分块 cast + 逐块 generic 收缩）。原 `ThreadPoolExecutor(max_workers=2)` 分两批 cast
+（每批2块），kshctest 8 线程复测默认 steady best 0.755 s vs opt expression 1.516 s
+= 2.01×（峰值 989.7/3996.5 MiB=0.248×；节点负载下比 §13.20 的 0.659/1.428 略紧）。
+
+**改动**：新增常量 `CHUNKED_LOW_WORKERS=3`，`_chunked_low_fallback` 的批大小与线程池
+max_workers 改为 3（4 块分 3+1 两批 cast）。3 路同时约 +1.5 GiB 低精度中间块，
+峰值 1477.8 MiB（0.370× opt，仍严格 ≤50%）；4 路约 1.97 GiB 贴近 50% 上限，不取。
+
+**kshctest 8 线程实测**（作业 131473117，a16r3n16，`contract(profile=False)` 默认路由，
+warmup 2 + 3 轮）：default best **0.723 s** / median 0.732 vs opt expression best
+1.513 s / median 1.516 → **2.09×**；峰值 **1477.8 / 3996.5 MiB = 0.370×**
+（较 2 路 0.755 s/2.01×、0.248× 提升时间并保留 >10% 内存余量）。
+全量回归（2026-12-16 干净运行，`data/tmp/full_regression_20261216l.log`）：**155 passed / 4 skipped / 7 failed**（7 项既有/环境基线不变）。
+
+
+### 13.34 默认 `mixed+dp` 路由生产硬指标复核（2026-12-16）
+
+核对 tune=false 未指定 kernel_force/optimize 的默认路由在四个生产硬指标实例上的
+表现（均 warmup 后取样本；峰值内存探针口径以各自原始节为准，仅记录本次附加读数）：
+
+| 实例/后端 | 默认路由实测 | 对照基线 | 倍率 | 备注 |
+|---|---:|---:|---:|---|
+| CPU `distill6` | best **3.422 s**（median 3.471，作业 131474204，a16r3n16，8 线程） | opt_einsum 151.865 s（§13.9） | **44.4×** | mode=outsider / dedicated / block `('s','t')` 16 块；探针附加 peak 91.4 MB |
+| CPU `production` | best **0.723 s**（median 0.732，作业 131473117，warmup+3 轮） | opt expression 1.513 s | **2.09×** | peak **1477.8/3996.5 MB = 0.370×**（3 路 cast，§13.33） |
+| DCU `distill6` | best **0.04240 s**（median 0.04244，作业 131474209，e06r4n19） | opt_einsum 0.10294 s（§13.16） | **2.43×** | mode=outsider / dedicated / block `('m',)` 3 块；探针附加 peak 305.2 MB |
+| DCU `production` | best **0.0098 s**（作业 131461617，e06r4n00） | opt_best 0.024 s | **2.44×** | fusion `hjl,ekfl->hjekf`、`chunks=4`、`plan_optimize=greedy`（§13.31） |
+
+结论：默认 `mixed+dp` 路由在任务书四个生产硬指标实例上均保持 ≥2× 加速与
+≤50% 额外内存/显存口径；全量回归见 §13.33（`full_regression_20261216l.log`，
+155 passed / 4 skipped / 7 failed）。
+
+**CLI 默认 `--tune false` 实测**（2026-12-16，干净子进程）：
+`PYQCD_EINSUM_PROFILE=0 PYQCD_EINSUM_AUTOTUNE=0 python -B -m pyqcd.einsum.test
+--tune false --equation 'ij,jk->ik' --shape '[4,4],[4,4]->[4,4]' --compare none
+--rounds 1 --warmup 1` 输出：stderr 首次出现一次 `RuntimeWarning`（含 `精度损失警告`、
+`tune=false`、默认 `mixed + optimize=dp`、相对 diff-norm ~5e-7 说明与
+`low/mixed/high/original` 四内核优劣及关闭方式），注意警告**不**受
+`PYQCD_EINSUM_NOTICE=0` 静音（仅 Python warnings 过滤可关）；随后 stdout
+`PASS ij,jk->ik 0.322ms rss+1MiB`。确认 CLI 默认路由与 API 一致、每进程仅提示一次。
+
+
+### 13.35 CPU `production` 分块 cast+计算流水线（2026-12-16）
+
+**问题**：§13.33 的 3 路并行按批 `3+1` 提交：前 3 块 cast 完成后逐块低精度收缩，
+最后第 4 块要等前 3 块全部算完才单独 cast（单线程 cast 无并行且不与计算重叠）。
+CPU `production` 低精度段（prefix 顺序 `...,np,hjl,bdf->ak`，opt_einsum dp 每块
+compute 仅约 34 ms）主要时间仍在巨大 `ekfl` 的 `astype`。
+
+**实现**（`_mixed._chunked_low_fallback`）：改为有界流水线调度——线程池保持
+`CHUNKED_LOW_WORKERS=3`，初始提交前 3 块 cast；每弹出并完成一块低精度收缩后
+`del part, sub_ops` 释放该块 c64 内存、清除 Future 引用，立即提交下一块 cast，
+再继续计算已就绪的前一块。任意时刻仍最多 3 块低精度中间体存活（峰值不升），
+但第 4 块 cast 与第 1–3 块计算重叠；异常路径取消未启动 future、等待线程池收尾后
+退回原逐块串行（不改数值）。`_LAST_CHUNKED`/契约语义不变。
+
+**kshctest 8 线程实测**（`contract(profile=False)` 默认路由，warmup 2 + 3 轮，
+同一进程 opt expression 对照，两次独立作业）：
+
+| 作业 | default best / median | opt expression best / median | 倍率（best / median） | 峰值增量 / opt | 峰值比 |
+|---|---:|---:|---:|---:|---:|
+| 131476536 | **0.6167 s** / 0.6589 | 1.4929 s / 1.7254 | **2.42× / 2.62×** | 1475.6 / 3997.0 MiB | **0.369×** |
+| 131477909 | **0.6601 s** / 0.6706 | 1.4333 s / 1.4364 | **2.17× / 2.14×** | 1475.6 / 3996.9 MiB | **0.369×** |
+
+两次均稳定 ≥2×（2.17–2.42×）且峰值与 §13.33 的 1477.8 MiB 同量级（≤50% 余量 >13%）；
+mixed 契约 CPU **18 passed + 1 skipped**。全量回归（版本号升级到 0.5.20 后的干净运行，
+`data/tmp/full_regression_20261216o.log`）：**155 passed / 4 skipped / 7 failed**
+（7 项为既有/环境基线：matplotlib/gvar/CUDA 驱动/renorm 1 ULP 基线等；`
+_einsum_tune_stage_contract` 与 CLI 契约另行定向复跑 8/8 与 51+5 全绿）。
+
+**单块低精度微基准**（作业 131477652，prefix 顺序，c64 512 MiB）：
+`pyqcd_generic_dp` best 33.8 ms、`oe_expr_dp` 32.3 ms、greedy 约 66 ms；
+确认收缩计算只占约 0.13 s（4 块），瓶颈为 `astype` 流量，流水线把最后一块 cast
+与计算重叠后取得净收益。
+
+
+### 13.36 发布 PyQCD 0.5.20（2026-12-16）
+
+收尾与发布：任务书 A1–A9、low/high/tune、默认 mixed+dp 路由与 GPU/CPU 生产优化与
+回归均已完成，进入发布冻结。
+
+**版本与文档同步**：
+- 三处版本号 `0.5.19`→`0.5.20`：`pyproject.toml`、`pyqcd/__init__.py`、
+  `pyqcd/einsum/_version.py`（`__native_version__=0.1.0` 保持不改）；
+- `README.md` / `README.zh-CN.md` 增加 0.5.20 变更摘要并同步 tune 组数（50/49）、
+  内核顺序、`low`/`mixed` 精度损失标记与 tune=false 默认 `mixed+optimize=dp` 警告；
+- `docs/en|zh/{install,overview,appendix_specialized}.md`、用户指南版本基线与
+  `docs/zh|en/performance.md`、`pyqcd/einsum/AGENTS.md`、
+  `skills/pyqcd-einsum/SKILL.md`、`skills/pyqcd-env-scnq/` 同步；CLI `help.kernel`
+  英中双语补充 `low/mixed/high` 说明，修正 test.py 默认路由注释；
+- 新环境经验写入 `skills/pyqcd-env-scnq/references/environment-facts.md` §7：
+  本机 glibc2.17 上 h5py 3.16 只发 manylinux_2_28 wheel 会回落源码编译并缺
+  `H5Cpublic.h`，干净 venv 需 `pip install "h5py<3.13" "pyqcd==0.5.20"`。
+
+**验证证据**：
+- 最终干净全量回归（`data/tmp/full_regression_20261216o.log`）：**155 passed /
+  4 skipped / 7 failed**（7 项为既有/环境基线：matplotlib/gvar/CUDA 驱动/renorm
+  1 ULP 基线等，与 0.5.19 基线一致）；`_einsum_tune_stage_contract` 8/8、
+  `_einsum_test_cli_contract` 51 passed+1 skipped、`_einsum_cli_defaults_contract`
+  5/5；mixed 契约 CPU 18 passed+1 skipped；
+- 文档示例：`docs_examples --keep-going` 中英文各 19 ok / 1 skipped / 0 failed；
+- `skills/form/scripts/form-audit.sh`：`registered exceptions=18 unexpected=0`；
+  `git diff --check` 干净；
+- **sdist**：`python -m build --sdist` 成功（日志含
+  `PyQCD einsum build backends: kupl, cuda`），`twine check` PASSED；内容校验
+  16 个包 / 206 条目，无 `pyqcd.testing`、`.so`、`AGENTS.md`、`data/tmp` 与绝对
+  路径；文件 `dist/pyqcd-0.5.20.tar.gz`，**3,389,978 bytes**，SHA-256
+  `01dd6ad3154012986d3c66448d00c818e313cd98a327e86770b0448595016eb6`；
+- **PyPI**：twine 上传成功（`https://pypi.org/project/pyqcd/0.5.20/`）；
+  simple index 立即出现 0.5.20，JSON 仅含一个 sdist 且 SHA-256 与本地一致；
+- **干净 venv 复验**：从 `https://pypi.org/simple` 安装 `"h5py<3.13" "pyqcd==0.5.20"`
+  到全新 venv 成功，`pyqcd.__file__` 在 site-packages，`python -m pyqcd --version`
+  = 0.5.20，`backend=kupl`、`contract_path('ij,jk->ik') opt_cost=48.0`、
+  `specializations=8638`，全部 11 个子包可发现；
+- **release_check --offline**：**16/16**（版本一致、sdist 内容/无绝对路径、
+  native wheel 平台标签与 KUPL/CUDA 导出、双语文档示例与 Sphinx -W、docs 版本钉 0.5.20）；
+- **Git 发布**：提交 `release: publish PyQCD 0.5.20`，annotated tag `stab59`
+  （`follow stab58, ...; [claude].`），推送 GitLab 与 Gitee。

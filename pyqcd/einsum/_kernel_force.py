@@ -19,6 +19,9 @@
 ``generic``（缺省） 强制通用路径：完全跳过专用 kernel（等价 ``specialize=False``）
 ``dedicated``      只允许**当前后端的** dedicated（numpy → kupl，cupy → cuda）
 ``topology``       只允许**当前后端的** topology
+``mixed``          分段混合精度：主体降精度跑、双精度收尾（见 ``_mixed``）
+``low``            单精度 dedicated：双精度输入降为单精度计算后回转双精度；单精度输入直跑 dedicated
+``high``           直接指向 dedicated 内核（保持输入精度）
 ``backend``        直接调用 ``backend.einsum``，不进专用内核分派
 ``original``       交给 ``opt_einsum.contract``，后端由操作数推断
 ===============  ==========================================================
@@ -56,6 +59,9 @@ __all__ = [
     "KERNEL_FORCE_ENV",
     "KERNEL_LABELS",
     "KernelUnavailableError",
+    "LOW_LABEL",
+    "HIGH_LABEL",
+    "MIXED_LABEL",
     "ORIGINAL_LABEL",
     "OPT_EINSUM_PATHS",
     "forced_labels",
@@ -70,7 +76,9 @@ KERNEL_FORCE_ENV = "PYQCD_EINSUM_KERNEL_FORCE"
 
 #: 强制通用路径：完全跳过专用 kernel。
 GENERIC_LABEL = "generic"
-#: 缺省取值：强制通用路径（不再是"未指定 → 自动分派"）。
+#: 内部解析缺省：强制通用路径（保持 ``parse(None)`` 矩阵与兼容）。
+#: 运行期 ``contract()`` 在 tune=false 且未指定 ``kernel_force=`` 时的默认路由是
+#: ``mixed + optimize=dp``（见 ``_api.contract`` 的 ``default_route_supported``，§13.31）。
 DEFAULT_LABEL = GENERIC_LABEL
 #: 直接调用 ``backend.einsum``，不进专用内核分派；与其它标签互斥。
 BACKEND_LABEL = "backend"
@@ -80,12 +88,26 @@ BACKEND_LABEL = "backend"
 ORIGINAL_LABEL = "original"
 
 #: 可强制的**逻辑**标签：运行时按操作数后端解析成 ``*_dedicated`` / ``*_topology``。
+#: 混合精度内核的逻辑名：双精度调用按「单拎外层 + 低精度主体」分段收缩
+#: （见 :mod:`pyqcd.einsum._mixed`）。它不是语料/形态内核，不进 ``_specialize``
+#: 分派，与 ``original`` / ``backend`` 同一层。
+MIXED_LABEL = "mixed"
+
+#: 单精度 dedicated：双精度输入降一档到 complex64/float32 跑 dedicated、结果转回
+#: 双精度；单精度输入直接退化为 dedicated（不做额外转换）。
+LOW_LABEL = "low"
+#: 直接指向 dedicated 内核：保持输入精度，按操作数后端解析成 ``*_dedicated``。
+HIGH_LABEL = "high"
+
 KERNEL_LABELS = frozenset({
     "dedicated",
     "topology",
+    MIXED_LABEL,
+    LOW_LABEL,
+    HIGH_LABEL,
 })
 
-#: 全部合法取值（五个**具体**标签，没有 auto）：报错时按此集合列出。
+#: 全部合法取值（八个**具体**标签，没有 auto）：报错时按此集合列出。
 ALLOWED_LABELS = frozenset(
     KERNEL_LABELS | {GENERIC_LABEL, BACKEND_LABEL, ORIGINAL_LABEL})
 
@@ -259,7 +281,7 @@ def forced_labels(kernel_force: object = None) -> tuple[str, ...]:
     ``generic`` 不产生任何专用内核尝试，因此返回 ``()``（而不是一个"没强制"的哨兵）；
     其余取值原样返回，交给 ``_api`` 按操作数后端解析成具体标签。
 
-    **``()`` 有两个来源**（缺省 ``generic`` 与用户显式写 ``generic``），取值本身分不开
+    **``()`` 有两个来源**（内部解析缺省 ``generic`` 与用户显式写 ``generic``），取值本身分不开
     两者。调用方若要区分"用户真的给过"，必须在解析**之前**自己取显式布尔位
     （``_api.contract`` 的 ``caller_force_given``）；拿本函数的返回值反推，会把每一次
     默认调用都判成"用户点名了 generic"——画像的 ``force`` 槽与命中行号提示会整段失效。

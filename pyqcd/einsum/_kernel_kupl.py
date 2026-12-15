@@ -1583,6 +1583,36 @@ def _dedicated_cache_store(key: tuple[Any, ...], entry) -> None:
         _DEDICATED_CACHE_BYTES -= _dedicated_entry_bytes(evicted)
 
 
+#: ``mixed`` 的转换对：``(源 dtype, 计算 dtype) -> QCD_DTYPE_*`` 的 native id。
+#: 与 ``einsum_define.h`` 的 ``QCD_DTYPE_*_TO_*`` 逐字对应。
+_CONVERT_DTYPE_IDS = {
+    (np.dtype(np.complex128), np.dtype(np.complex64)): 4,
+    (np.dtype(np.float64), np.dtype(np.float32)): 5,
+}
+
+#: 线程局部的转换开关：``_mixed`` 在调 dedicated 前后进出 :func:`convert_to`。
+#: 用 thread-local 而不是模块全局：同一进程里不同线程可能各跑各的精度档。
+_LOCAL = threading.local()
+
+
+class convert_to:
+    """上下文管理器：本次 ``try_dedicated`` 用 ``low`` 作**计算** dtype，
+    操作数仍是调用方的高精度数组，原生在 pack 时逐元素转换。"""
+
+    def __init__(self, low):
+        self.low = np.dtype(low)
+        self._previous = None
+
+    def __enter__(self):
+        self._previous = getattr(_LOCAL, "convert_low", None)
+        _LOCAL.convert_low = self.low
+        return self
+
+    def __exit__(self, *exc):
+        _LOCAL.convert_low = self._previous
+        return False
+
+
 def _dedicated_cached(subscripts: str, shapes: Sequence[Sequence[int]],
                       dtype: np.dtype, optimize: str, backend: str = "kupl"):
     key = (_normalize(subscripts),
@@ -1652,6 +1682,15 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     dtype = np.dtype(operands[0].dtype)
     if any(np.dtype(operand.dtype) != dtype for operand in operands[1:]):
         return _fail("mixed operand dtypes are not supported by the native path")
+    convert_low = getattr(_LOCAL, "convert_low", None)
+    if convert_low is not None:
+        plan_dtype = np.dtype(convert_low)
+        call_dtype_id = _CONVERT_DTYPE_IDS.get((dtype, plan_dtype))
+        if call_dtype_id is None:
+            return _fail(f"no native conversion path for {dtype} -> {plan_dtype}")
+    else:
+        plan_dtype = dtype
+        call_dtype_id = _DEDICATED_DTYPE_IDS.get(dtype)
     optimize = _effective_dedicated_optimizer(optimize)
     shapes = tuple(tuple(int(extent) for extent in operand.shape) for operand in operands)
     if any(not operand.flags["C_CONTIGUOUS"] for operand in operands):
@@ -1661,7 +1700,7 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     cached_unsupported = _cached_unsupported(negative_key)
     if cached_unsupported is not None:
         return _fail(*cached_unsupported)
-    if dtype not in _DEDICATED_DTYPES:
+    if plan_dtype not in _DEDICATED_DTYPES:
         supported = ", ".join(str(item) for item in _DEDICATED_DTYPES)
         reason = (
             f"dtype {dtype} has no dedicated step-table path "
@@ -1672,7 +1711,7 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     if entry is None:
         return _fail("dedicated entry point is missing from the native library")
 
-    cached = _dedicated_cached(subscripts, shapes, dtype, optimize)
+    cached = _dedicated_cached(subscripts, shapes, plan_dtype, optimize)
     if cached is None:
         return _fail("the contraction path is not expressible as a fixed step table")
     plan, output_shape, plan_buffer, plan_flops = cached
@@ -1684,7 +1723,16 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
         return _fail(plan_gate, 4)
 
     if out is None:
-        output = np.empty(output_shape, dtype=dtype)
+        output = np.empty(output_shape, dtype=plan_dtype)
+    elif convert_low is not None:
+        # 转换模式：原生写的是**计算** dtype 的元素，直接拿 c128 的 out 去接会
+        # 按 c64 写入（越界/脏数据）。先接进低精度缓冲，返回前再写回。
+        if not isinstance(out, np.ndarray) or np.dtype(out.dtype) != dtype:
+            return _fail(f"out dtype {getattr(out, 'dtype', None)} does not match "
+                         f"operand dtype {dtype}")
+        if tuple(output_shape) != tuple(out.shape) or not out.flags["C_CONTIGUOUS"]:
+            return _fail("out shape/buffer does not match the plan")
+        output = np.empty(output_shape, dtype=plan_dtype)
     else:
         if not isinstance(out, np.ndarray):
             return _fail("out must be a numpy array")
@@ -1701,7 +1749,7 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     try:
         status = int(entry(ctypes.addressof(plan_buffer), len(plan), pointers,
                            len(operands), int(output.ctypes.data),
-                           _DEDICATED_DTYPE_IDS[dtype]))
+                           int(call_dtype_id)))
     except Exception as exc:  # noqa: BLE001 - 失败即回落，绝不抛给调用方
         status = getattr(exc, "status", None)
         reason = f"dedicated execution unavailable: {type(exc).__name__}: {exc}"
@@ -1717,7 +1765,7 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
         path="kupl_dedicated",
         equation=_normalize(subscripts),
         dtype=str(dtype),
-        dtype_id=_DEDICATED_DTYPE_IDS[dtype],
+        dtype_id=int(call_dtype_id),
         n_operands=len(operands),
         plan_bytes=len(plan),
         plan_flops=plan_flops,
@@ -1734,4 +1782,10 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
         # 否则报告会把一次亏本执行说成健康路线。原文照抄门槛自己的措辞。
         LAST_INFO["budget_gate"] = plan_gate
         LAST_INFO["budget_gate_bypassed"] = True
+    if convert_low is not None:
+        converted = output.astype(dtype)
+        if out is not None:
+            out[...] = converted
+            return out
+        return converted
     return output

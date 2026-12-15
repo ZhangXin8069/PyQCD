@@ -520,12 +520,17 @@ def try_topology_apply(subscripts: Any, operands: Sequence[Any],
     operands = list(operands)
     if not operands:
         return _fail("no operands")
-    try:
-        import cupy
-    except ImportError:
-        return _fail("cupy is not installed")
-    if any(not isinstance(operand, cupy.ndarray) for operand in operands):
-        return _fail("operands must be cupy arrays")
+    torch_ops = [_is_torch_like(operand) for operand in operands]
+    if any(torch_ops) and not all(torch_ops):
+        return _fail("mixed cupy/torch operands are not supported")
+    use_torch = bool(torch_ops) and all(torch_ops)
+    if not use_torch:
+        try:
+            import cupy
+        except ImportError:
+            return _fail("cupy is not installed")
+        if any(not isinstance(operand, cupy.ndarray) for operand in operands):
+            return _fail("operands must be cupy arrays")
     dtype = operands[0].dtype
     if any(operand.dtype != dtype for operand in operands[1:]):
         return _fail("mixed operand dtypes are not supported by the native path")
@@ -602,6 +607,40 @@ _DEDICATED_DTYPE_IDS = {
     np.dtype(np.complex128): 0, np.dtype(np.complex64): 1,
     np.dtype(np.float64): 2, np.dtype(np.float32): 3,
 }
+#: 源 dtype → 计算 dtype 的**原生转换** id（与 ``einsum_define.h`` 的
+#: ``QCD_DTYPE_COMPLEX128_TO_COMPLEX64`` / ``QCD_DTYPE_FLOAT64_TO_FLOAT32`` 同值）。
+#: ``mixed`` 用它让原生在 pack 时逐元素窄化，Python 侧不再付一整份 ``astype``。
+_CONVERT_DTYPE_IDS = {
+    (np.dtype(np.complex128), np.dtype(np.complex64)): 4,
+    (np.dtype(np.float64), np.dtype(np.float32)): 5,
+}
+
+#: 线程局部的转换开关：``_mixed`` 在调 dedicated 前后进出 :func:`convert_to`。
+_LOCAL = threading.local()
+
+
+class convert_to:
+    """上下文管理器：本次 ``try_dedicated`` 用 ``low`` 作**计算** dtype，
+    操作数仍是调用方的高精度张量，原生在 pack 时逐元素转换。
+
+    与 ``_kernel_kupl.convert_to`` 同一语义；两个后端各有一份是因为"计算 dtype"
+    这一状态属于各自模块（CPU 走 cblas、GPU 走 cuBLAS，白名单也不同）。
+    """
+
+    def __init__(self, low):
+        self.low = np.dtype(low)
+        self._previous = None
+
+    def __enter__(self):
+        self._previous = getattr(_LOCAL, "convert_low", None)
+        _LOCAL.convert_low = self.low
+        return self
+
+    def __exit__(self, *exc):
+        _LOCAL.convert_low = self._previous
+        return False
+
+
 _CUDA_PLAN_ARENA_LIMIT = 3 << 30
 _CUDA_PLAN_MAX_STEP_MACS_LIMIT = 40_000_000_000
 _CUDA_HEAVY_PACK_MIN_BYTES = 1 << 30
@@ -746,6 +785,164 @@ def _function_dedicated_locked():
     return _entry_dedicated
 
 
+_entry_fused = None
+_failed_fused = False
+
+
+def _function_fused_convert():
+    """可选的融合 c128→c64 小 M GEMM 入口（旧归档没有时返回 None）。"""
+    global _entry_fused, _failed_fused
+    if _entry_fused is not None or _failed_fused:
+        return _entry_fused
+    with _ENTRY_LOCK:
+        if _entry_fused is not None or _failed_fused:
+            return _entry_fused
+        try:
+            from ._native import _cuda_library_path
+            from .cuda._program import _bind_host_cublas
+
+            _bind_host_cublas()
+            library = ctypes.CDLL(str(_cuda_library_path()))
+            entry = getattr(library, "qcd_cuda_fused_c128_gemm", None)
+        except Exception:  # noqa: BLE001 - 缺库/缺符号即回落通用路径
+            _failed_fused = True
+            return None
+        if entry is None:
+            _failed_fused = True
+            return None
+        entry.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                          ctypes.c_longlong, ctypes.c_longlong, ctypes.c_longlong,
+                          ctypes.c_void_p]
+        entry.restype = ctypes.c_int
+        _entry_fused = entry
+        return _entry_fused
+
+
+def fused_c128_to_c64_gemm(a: Any, b: Any, c: Any, m: int, n: int, k: int) -> bool:
+    """C[M,N] c64 = A[M,K] c128 @ B[N,K]^T c128；成功返回 True，不支持 False。"""
+    entry = _function_fused_convert()
+    if entry is None:
+        return False
+    try:
+        status = int(entry(_device_ptr(a), _device_ptr(b), _device_ptr(c),
+                           int(m), int(n), int(k), None))
+    except Exception:  # noqa: BLE001
+        return False
+    return status == 0
+
+
+_entry_basis = None
+_failed_basis = False
+
+
+def _function_batched_basis():
+    """可选的 c128 批处理色基收缩入口（旧归档没有时返回 None）。"""
+    global _entry_basis, _failed_basis
+    if _entry_basis is not None or _failed_basis:
+        return _entry_basis
+    with _ENTRY_LOCK:
+        if _entry_basis is not None or _failed_basis:
+            return _entry_basis
+        try:
+            from ._native import _cuda_library_path
+            from .cuda._program import _bind_host_cublas
+
+            _bind_host_cublas()
+            library = ctypes.CDLL(str(_cuda_library_path()))
+            entry = getattr(library, "qcd_cuda_batched_basis_c128", None)
+        except Exception:  # noqa: BLE001 - 缺库/缺符号即回落通用路径
+            _failed_basis = True
+            return None
+        if entry is None:
+            _failed_basis = True
+            return None
+        entry.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                          ctypes.c_longlong, ctypes.c_longlong,
+                          ctypes.c_longlong, ctypes.c_longlong, ctypes.c_void_p]
+        entry.restype = ctypes.c_int
+        _entry_basis = entry
+        return _entry_basis
+
+
+def batched_basis_c128_contract(a: Any, b: Any, c: Any, batch: int, m: int,
+                                n: int, k: int) -> bool:
+    """C[n,batch,m] = A[batch,m,k] @ B[n,batch,k]^T（均 c128）；成功 True。"""
+    entry = _function_batched_basis()
+    if entry is None:
+        return False
+    try:
+        status = int(entry(_device_ptr(a), _device_ptr(b), _device_ptr(c),
+                           int(batch), int(m), int(n), int(k), None))
+    except Exception:  # noqa: BLE001
+        return False
+    return status == 0
+
+
+_entry_inner = None
+_failed_inner = False
+
+
+def _function_inner_contract():
+    """可选 c128 重叠内积入口（旧归档没有时返回 None）。"""
+    global _entry_inner, _failed_inner
+    if _entry_inner is not None or _failed_inner:
+        return _entry_inner
+    with _ENTRY_LOCK:
+        if _entry_inner is not None or _failed_inner:
+            return _entry_inner
+        try:
+            from ._native import _cuda_library_path
+            from .cuda._program import _bind_host_cublas
+
+            _bind_host_cublas()
+            library = ctypes.CDLL(str(_cuda_library_path()))
+            entry = getattr(library, "qcd_cuda_inner_contract_c128", None)
+        except Exception:  # noqa: BLE001
+            _failed_inner = True
+            return None
+        if entry is None:
+            _failed_inner = True
+            return None
+        entry.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                          ctypes.c_longlong, ctypes.c_longlong, ctypes.c_longlong,
+                          ctypes.c_void_p]
+        entry.restype = ctypes.c_int
+        _entry_inner = entry
+        return _entry_inner
+
+
+def inner_c128_contract(a: Any, b: Any, c: Any, rows_a: int, rows_b: int,
+                        k: int) -> bool:
+    """C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T（c128 row-major）；成功 True。"""
+    entry = _function_inner_contract()
+    if entry is None:
+        return False
+    try:
+        status = int(entry(_device_ptr(a), _device_ptr(b), _device_ptr(c),
+                           int(rows_a), int(rows_b), int(k), None))
+    except Exception:  # noqa: BLE001
+        return False
+    return status == 0
+
+
+def _is_torch_like(operand: Any) -> bool:
+    """torch.Tensor（DTK 的 CUDA 兼容层下 `torch.cuda` 就是 DCU）。"""
+    return hasattr(operand, "data_ptr") and not hasattr(operand, "ctypes")
+
+
+def _device_ptr(operand: Any) -> int:
+    """设备指针：cupy 走 `.data.ptr`，torch 走 `.data_ptr()`。"""
+    if _is_torch_like(operand):
+        return int(operand.data_ptr())
+    return int(operand.data.ptr)
+
+
+def _torch_dtype(value: Any) -> Any:
+    """numpy dtype → 同名 torch dtype（``complex64`` / ``float32`` 这两个转换档）。"""
+    import torch
+    return getattr(torch, str(np.dtype(value)))
+
+
 def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
                   *, optimize: str = "auto") -> Any:
     """把一次多算子收缩按下发前的固定步表交给 CUDA 原生执行；否则返回 ``None``。
@@ -763,6 +960,10 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     dtype 契约：``float32`` / ``float64`` / ``complex64`` / ``complex128``（原生分别
     走 cublasSgemm / Dgemm / Cgemm / Zgemm）。其余 dtype 直接返回 ``None`` 并记录
     原因 —— **不做隐式降精度**。
+
+    在 :func:`convert_to` 上下文里（``mixed`` 的低精度段）：操作数仍是双精度，原生
+    按 ``plan_dtype``（c64/f32）规划与执行，并在 pack 时逐元素窄化；返回值写回源
+    dtype。见 ``_CONVERT_DTYPE_IDS``。
     """
     LAST_INFO.clear()
     if not enabled() or not isinstance(subscripts, str):
@@ -770,31 +971,56 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     operands = list(operands)
     if not operands:
         return _fail("no operands")
-    try:
-        import cupy
-    except ImportError:
-        return _fail("cupy is not installed")
-    if any(not isinstance(operand, cupy.ndarray) for operand in operands):
-        return _fail("operands must be cupy arrays")
-    dtype = np.dtype(operands[0].dtype)
-    if any(np.dtype(operand.dtype) != dtype for operand in operands[1:]):
+    torch_ops = [_is_torch_like(operand) for operand in operands]
+    if any(torch_ops) and not all(torch_ops):
+        return _fail("mixed cupy/torch operands are not supported")
+    use_torch = bool(torch_ops) and all(torch_ops)
+    if not use_torch:
+        try:
+            import cupy
+        except ImportError:
+            return _fail("cupy is not installed")
+        if any(not isinstance(operand, cupy.ndarray) for operand in operands):
+            return _fail("operands must be cupy arrays")
+    def _np_dtype(value: Any) -> np.dtype:
+        """torch dtype → numpy dtype（`np.dtype(torch.complex128)` 会抛 TypeError）。"""
+        if use_torch:
+            return np.dtype(str(value).replace("torch.", ""))
+        return np.dtype(value)
+
+    dtype = _np_dtype(operands[0].dtype)
+    if any(_np_dtype(operand.dtype) != dtype for operand in operands[1:]):
         return _fail("mixed operand dtypes are not supported by the native path")
+    convert_low = getattr(_LOCAL, "convert_low", None)
+    if convert_low is not None:
+        plan_dtype = np.dtype(convert_low)
+        call_dtype_id = _CONVERT_DTYPE_IDS.get((dtype, plan_dtype))
+        if call_dtype_id is None:
+            return _fail(f"no native conversion path for {dtype} -> {plan_dtype}")
+    else:
+        plan_dtype = dtype
+        call_dtype_id = _DEDICATED_DTYPE_IDS.get(dtype)
     from . import _kernel_kupl
 
     optimize = _kernel_kupl._effective_dedicated_optimizer(optimize)
     shapes = tuple(tuple(int(extent) for extent in operand.shape) for operand in operands)
-    if any(not operand.flags['C_CONTIGUOUS'] for operand in operands):
+    if use_torch:
+        if any(not operand.is_contiguous() for operand in operands):
+            return _fail("dedicated kernel requires C-contiguous operands")
+    elif any(not operand.flags['C_CONTIGUOUS'] for operand in operands):
         return _fail("dedicated kernel requires C-contiguous operands")
     negative_key = _kernel_kupl._negative_cache_key(
         subscripts, shapes, dtype, optimize, "cuda_dedicated")
     cached_unsupported = _kernel_kupl._cached_unsupported(negative_key)
     if cached_unsupported is not None:
         return _fail(*cached_unsupported)
+    # 转换模式下**执行**的是低精度那份计划，白名单要按 plan_dtype 查（cuBLAS 缺
+    # Cgemm 时 c128->c64 照样跑不了，尽管 c128 自己可用）。
     supported_dtypes = dedicated_dtypes()
-    if dtype not in supported_dtypes:
+    if plan_dtype not in supported_dtypes:
         supported = ", ".join(str(item) for item in supported_dtypes) or "none"
         reason = (
-            f"dtype {dtype} has no dedicated step-table path on this machine "
+            f"dtype {plan_dtype} has no dedicated step-table path on this machine "
             f"(supported: {supported}); no implicit downcast is performed")
         _kernel_kupl._negative_cache_store(negative_key, reason, 4)
         return _fail(reason, 4)
@@ -805,7 +1031,7 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     # 步表生成端只有一份（KUPL 侧纯 Python 编码器），这里直接复用它的缓存。
     try:
         cached = _kernel_kupl._dedicated_cached(
-            subscripts, shapes, dtype, optimize, "cuda")
+            subscripts, shapes, plan_dtype, optimize, "cuda")
     except Exception as error:  # noqa: BLE001 - 规划失败也一律回落，绝不抛给调用方
         return _fail(f"step-table planning failed: {type(error).__name__}: {error}")
     if cached is None:
@@ -816,13 +1042,61 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     from . import _kernel_kupl
 
     stats = _kernel_kupl._plan_statistics(plan)
-    plan_gate = _plan_fallback_reason(dtype, stats)
+    plan_gate = _plan_fallback_reason(plan_dtype, stats)
     if plan_gate is not None and not _kernel_kupl.plan_gate_bypassed():
         _kernel_kupl._negative_cache_store(negative_key, plan_gate, 4)
         return _fail(plan_gate, 4)
 
-    if out is None:
-        output = cupy.empty(output_shape, dtype=dtype)
+    if convert_low is not None:
+        # 转换模式：原生写的是**计算** dtype 的元素，拿高精度 out 直接接会按窄宽度
+        # 写入（越界/脏数据）。先校验调用方的 out，再接进低精度缓冲，返回前写回。
+        if out is not None:
+            if use_torch:
+                if not _is_torch_like(out):
+                    return _fail("out must be a torch tensor when operands are")
+                if str(out.dtype) != str(operands[0].dtype):
+                    return _fail(
+                        f"out dtype {out.dtype} does not match operand dtype {dtype}")
+                if tuple(output_shape) != tuple(out.shape) or not out.is_contiguous():
+                    return _fail("out shape/buffer does not match the plan")
+                if out.device != operands[0].device:
+                    return _fail("out must live on the same CUDA device as the operands")
+            else:
+                if not isinstance(out, cupy.ndarray):
+                    return _fail("out must be a cupy array")
+                if np.dtype(out.dtype) != dtype:
+                    return _fail(
+                        f"out dtype {out.dtype} does not match operand dtype {dtype}")
+                if tuple(output_shape) != tuple(out.shape):
+                    return _fail(
+                        f"out shape {out.shape} does not match plan shape {output_shape}")
+                if not out.flags['C_CONTIGUOUS']:
+                    return _fail("out buffer must be C-contiguous")
+                if int(out.device.id) != int(operands[0].device.id):
+                    return _fail("out must live on the same CUDA device as the operands")
+        if use_torch:
+            import torch
+            output = torch.empty(output_shape, dtype=_torch_dtype(plan_dtype),
+                                 device=operands[0].device)
+        else:
+            output = cupy.empty(output_shape, dtype=plan_dtype)
+    elif out is None:
+        if use_torch:
+            import torch
+            output = torch.empty(output_shape, dtype=operands[0].dtype,
+                                 device=operands[0].device)
+        else:
+            output = cupy.empty(output_shape, dtype=dtype)
+    elif use_torch:
+        if not _is_torch_like(out):
+            return _fail("out must be a torch tensor when operands are")
+        if str(out.dtype) != str(operands[0].dtype):
+            return _fail(f"out dtype {out.dtype} does not match operand dtype {dtype}")
+        if tuple(output_shape) != tuple(out.shape) or not out.is_contiguous():
+            return _fail("out shape/buffer does not match the plan")
+        if out.device != operands[0].device:
+            return _fail("out must live on the same CUDA device as the operands")
+        output = out
     else:
         if not isinstance(out, cupy.ndarray):
             return _fail("out must be a cupy array")
@@ -837,11 +1111,11 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
         output = out
 
     pointers = (ctypes.c_void_p * len(operands))(
-        *[int(operand.data.ptr) for operand in operands])
+        *[_device_ptr(operand) for operand in operands])
     try:
         status = int(entry(ctypes.addressof(plan_buffer), len(plan), pointers,
-                           len(operands), int(output.data.ptr),
-                           _DEDICATED_DTYPE_IDS[dtype], None))
+                           len(operands), _device_ptr(output),
+                           int(call_dtype_id), None))
     except Exception as error:  # noqa: BLE001 - 失败即回落，绝不抛给调用方
         status = getattr(error, "status", None)
         reason = f"dedicated execution unavailable: {type(error).__name__}: {error}"
@@ -860,7 +1134,7 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
         path="cuda_dedicated",
         equation=''.join(subscripts.split()),
         dtype=str(dtype),
-        dtype_id=_DEDICATED_DTYPE_IDS[dtype],
+        dtype_id=int(call_dtype_id),
         n_operands=len(operands),
         plan_bytes=len(plan),
         plan_flops=plan_flops,
@@ -876,4 +1150,14 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
         # 门槛被旁路（强制内核 / --tune）：跑是跑了，但事实要留下。
         LAST_INFO["budget_gate"] = plan_gate
         LAST_INFO["budget_gate_bypassed"] = True
+    if convert_low is not None:
+        if use_torch:
+            converted = output.to(operands[0].dtype)
+        else:
+            converted = output.astype(dtype)
+        del output
+        if out is not None:
+            out[...] = converted
+            return out
+        return converted
     return output

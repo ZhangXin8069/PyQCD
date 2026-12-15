@@ -25,8 +25,9 @@
 "``[match: topology]`` + ``[kernel: kupl_dedicated]``"说的是"拓扑形态这次由 dedicated
 内核执行"，不是标签取错。
 
-``kernel_force`` **只接受单值强制**（``backend`` / ``dedicated`` / ``generic`` /
-``topology``，缺省 ``generic``），**不存在"依次尝试多个内核"**：强制了哪个就只下发哪个，
+``kernel_force`` **只接受单值强制**（八值：``low`` / ``mixed`` / ``high`` / ``original`` / ``dedicated`` / ``generic`` /
+``topology``；tune=false 未指定时运行期默认路由为 ``mixed + dp``，见 ``_api.contract``），
+**不存在"依次尝试多个内核"**：强制了哪个就只下发哪个，
 跑不成就报错或回落。默认 ``generic`` 时一个专用内核都不试——语料命中只换来这一行形态
 提示，执行仍是通用分步收缩。行尾说明因此按**本次执行语义**分三档拼（见
 ``_NOTE_ZH`` / ``_NOTE_EN`` 与 :func:`_execution_semantics`）：强制跑成的写"已按
@@ -385,7 +386,7 @@ def _execution_semantics(kernel: str) -> tuple[str, str]:
     api = sys.modules.get(f"{__package__}._api")
     record = getattr(api, "_LAST_KERNEL", None) or {}
     requested = tuple(record.get("requested") or ())
-    if requested and not record.get("ran"):
+    if requested and not record.get("ran") and not record.get("profile_forced"):
         return "fallback", ", ".join(requested)
     return "generic", ""
 

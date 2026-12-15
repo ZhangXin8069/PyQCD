@@ -17,6 +17,11 @@ import numpy as np
 
 import pyqcd.einsum as pe
 
+
+def _contract(*args, **kwargs):
+    kwargs.setdefault("kernel_force", "generic")
+    return pe.contract(*args, **kwargs)
+
 LABELS = list("abcdef")
 OPTIMIZERS = ("dp", "greedy", "optimal", False, "auto")
 
@@ -61,13 +66,13 @@ def _run_case(seed: int, n_ops: int, ellipsis: bool) -> None:
     reference = np.einsum(equation, *operands, optimize="optimal")
 
     optimizer = randomizer.choice(OPTIMIZERS)
-    result = np.asarray(pe.contract(equation, *operands, optimize=optimizer))
+    result = np.asarray(_contract(equation, *operands, optimize=optimizer))
     assert result.shape == reference.shape, (equation, result.shape, reference.shape)
     assert np.allclose(result, reference, rtol=1e-6, atol=1e-8), equation
 
     # the planned path must reproduce the same numbers when handed back in
     path, _info = pe.contract_path(equation, *operands, optimize="dp")
-    replay = np.asarray(pe.contract(equation, *operands, optimize=path))
+    replay = np.asarray(_contract(equation, *operands, optimize=path))
     assert np.allclose(replay, reference, rtol=1e-6, atol=1e-8), (equation, path)
 
 
@@ -84,9 +89,9 @@ def test_random_ellipsis_equations_match_numpy() -> None:
 def test_repeated_labels_and_scalars() -> None:
     rng = np.random.default_rng(7)
     a = rng.standard_normal((5, 5))
-    assert np.allclose(pe.contract("ii->", a), np.trace(a))
-    assert np.allclose(pe.contract("ii->i", a), np.diag(a))
+    assert np.allclose(_contract("ii->", a), np.trace(a))
+    assert np.allclose(_contract("ii->i", a), np.diag(a))
     b = rng.standard_normal((5, 5))
-    assert np.allclose(pe.contract("ij,ji->", a, b), np.trace(a @ b))
+    assert np.allclose(_contract("ij,ji->", a, b), np.trace(a @ b))
     scalar = np.array(3.0)
-    assert np.allclose(pe.contract(",ij->ij", scalar, a), 3.0 * a)
+    assert np.allclose(_contract(",ij->ij", scalar, a), 3.0 * a)
