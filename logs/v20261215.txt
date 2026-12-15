@@ -57,7 +57,7 @@
 >   = **2.42×/2.17×**，峰值 **1475.6/3997 MiB = 0.369×**（仍 ≤50%；§13.33 批 3+1 为
 >   0.723 s/2.09×、0.370×，2 路为 0.755 s/0.248×）；
 > - 全量回归 155 passed / 4 skipped / 7 failed（7 项为既有/环境基线）。
-> 历史章节与 §13.1–§13.18 全部保留备查；最新改动见 §13.15–§13.35。
+> 历史章节与 §13.1–§13.18 全部保留备查；最新改动见 §13.15–§13.36。
 > 监控器：本文件是唯一权威任务书。
 
 > 本文件是本次任务的**唯一权威任务书**：目标、验收、设计、进度、证据都写在这里。
@@ -341,10 +341,11 @@ RuntimeError: CUDA error: HIPBLAS_STATUS_ALLOC_FAILED when calling `hipblasCreat
 
 ## 8. 下一步（监控器醒来先看这里）
 
-> **状态（2026-12-16 最新）**：§0–§13.31 的验收（A1–A9）与收尾补充/更正已完成；
-> mixed / low / high / tune / CUDA-TT / 更多 QCD 方程套件 / 默认 mixed+dp 路由与
-> 首调精度损失警告均已落地，并通过全量回归（155 passed / 4 skipped / 7 failed，
-> 7 项为既有/环境基线）。当前状态与可继续方向：
+> **状态（2026-12-16 发布完成，§13.36）**：§0–§13.36 的验收（A1–A9）、收尾补充/更正、
+> 默认路由、CPU/DCU 优化与 **PyQCD 0.5.20 发布**（commit `20d80a13`、tag `stab59`、
+> PyPI/GitLab/Gitee 同步）均已完成；全量回归 155 passed / 4 skipped / 7 failed（7 项
+> 为既有/环境基线）。**无未完成硬性任务或已验证的新收益方向；除非用户给出新目标，
+> 保持发布状态、不继续改动。** 以下为已完成工作的索引（保留备查）：
 
 1. **DCU `production`（4.1 GB 输入主导）**：已由 §13.19 融合 c128→c64 首步 GEMM +
    e 轴 4 块切片解决——`mixed:auto:greedy` 0.010 s vs opt best 0.024 s = **2.36×**，
@@ -372,7 +373,7 @@ RuntimeError: CUDA error: HIPBLAS_STATUS_ALLOC_FAILED when calling `hipblasCreat
    **0.0098 s**、chunks=4）；mixed 契约 19 项（DCU 19/19）。
 5. 任何新改动后跑全量 `python -B -m pyqcd.testing` 与关键契约（mixed 19、low/high 6、
    tune_plan 4、tune_report 4、kernel_force 9、explicit 5）；最近一次干净全量回归
-   `data/tmp/full_regression_20261216j.log` = **155 passed / 4 skipped / 7 failed**。
+   `data/tmp/full_regression_20261216o.log` = **155 passed / 4 skipped / 7 failed**（发布后已推送 `20d80a13`/`stab59`，`release_check --offline` 16/16）。
 
 ### 8.1 历史清单（已执行，保留备查）
 
