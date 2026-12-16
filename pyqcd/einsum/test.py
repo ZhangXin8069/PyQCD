@@ -107,12 +107,20 @@
   best=kernel_force=… as_equivalence=… optimize=…  vram+…``。``--tune`` 时把**剪枝上界**
   与**最终 best 配置**一并写进这一行——数值相同也要都显示，因为"上界确实来自最优组"
   正是靠这两个数相等来确认的（2026-11-18 用户要求）。
-* **``--tune`` 的取值**（2026-11-18 用户裁定）：它**带取值**，不是开关。留空 /
-  ``true`` / ``all`` = ``all``（下面各条描述的完整模式）；``pass`` = **快速通过模式**
-  ——强制 B3 的 49 组（无 ``topology``）、``as_equivalence`` 固定 ``false``、跳过分支
-  探测与全部 ``--compare``/数值校验（``rel`` 一律 ``-``、不做 MISMATCH 判定），并关闭
-  提示/详解等无关功能，表尾注 ``pass 模式：跳过数值校验``；``false`` / 空串 = 不跑。
-  非法取值退出码 2，绝不静默当成 off（那会让拼写错误看起来像"跑了没输出"）。
+* **``--tune`` 的取值**（2026-12-16 更新）：它**带取值**，不是开关。裸 ``--tune`` /
+  ``true`` / ``1`` / ``yes`` / ``on`` / ``k4o4`` = **默认模式 ``k4o4``**（继承
+  ``pass`` 的快速语义；``[low,mixed,high,original] ×
+  [greedy,branch_1,branch_2,dp]``）；``k2o4`` 继承 ``pass`` 且只跑
+  ``[high,original] × 4``；``k4o4_k1o1`` 继承 ``all`` 并加 ``topology × none``；
+  ``k2o2_k1o1`` 继承 ``all``、按用户显式清单 ``[high,original] × 4`` +
+  ``topology × none``；``k7o7`` 直接指向 ``pass``、``k7o7_k1o1`` 直接指向
+  ``all``；``all`` 仍是完整模式，``pass`` 仍是强制 B3 的 49 组（无 ``topology``）旧
+  快速通过模式；``false`` / 空串 = 不跑。非法取值退出码 2，绝不静默当成 off。
+  在 ``k4o4`` / ``k4o4_k1o1`` 中，单精度输入（``complex64``/``float32``）跳过
+  ``low``/``mixed``（显式 skip 行）；双精度输入（``complex128``/``float64``）照测
+  但仅作参考（状态 ``reference_only(精度损失,仅供参考)``、原因写明精度损失与
+  record/profile/min_wall 口径；写 record.csv、不写 profile.csv、不参与
+  min_wall_ms）。
 * **初始化过程输出**：遍历开始之前按阶段逐行打印 ``tune init :``（mode/形状规模/
   分支探测**起止**/内核准入**起止**/session/首组**起止**）。字段名与取值是**机器可读**
   的稳定 token、不跟 ``--language`` 翻译，耗时以 ``ms`` 取整——目的只有一个：
@@ -135,7 +143,10 @@
    **单次运行的实测，不是基准**。
 * **有精度损失档**：``low`` 与 ``mixed`` 在逐组行/汇总表/``tune best`` 标
   ``精度损失=是``（JSON 行字段 ``precision_loss=true``），且其耗时**不更新**
-  ``min_wall_ms`` 剪枝上界；双精度输入上的数值自检对它们采用至少单精度容差。
+  ``min_wall_ms`` 剪枝上界；双精度输入上的数值自检对它们采用至少单精度容差。在
+  ``k4o4`` / ``k4o4_k1o1`` 双精度输入下它们进一步标 ``reference_only``：只进
+  ``pyqcd.einsum.record.csv``、不进 ``pyqcd.einsum.profile.csv``、不参与 ``tune best``
+  与 ``min_wall_ms``。
 * **``min_wall_ms`` 剪枝**：上界初值 = ``--tune-timeout``；任一组的单次 ``contract()``
   耗时超过当前上界即**终止该组**（原文 ``耗时大于min_wall_ms,此组被终止``，并附
   ``wall_ms`` 与 ``min_wall_ms`` 两个数值）、继续下一组、**不写缓存**；某组测到更小耗时
@@ -156,7 +167,7 @@
   用户根本看不到那一格的数字）。
 * **tune 的输出必须完整**（规格 §12/§13，2026-11-17）：遍历期间**每一组都给一行**
  ``tune comb : 序号/总数  kernel_force=…  as_equivalence=…  optimize=…  backend=…
- dtype=…  device=…  精度损失=<是|否>  wall_ms=…  状态=<ok|timeout|error|mismatch|pruned|skip>  原因=…``
+ dtype=…  device=…  精度损失=<是|否>  wall_ms=…  状态=<ok|timeout|error|mismatch|pruned|skip|reference_only>  原因=…``
   （后三项是该组 **实际下发**的性能配置），与 ``--verbose`` 无关、不去重、不截断。
   ``timeout`` / ``error`` / ``mismatch`` / ``pruned`` 的**原因原文**逐字打出：原文含
   换行时逐行续打（``tune due  :``），绝不折叠成"…等 N 项"，也不只报首个。保存信息
@@ -242,15 +253,19 @@ __all__ = ["main", "run", "parse_shape_spec", "DTYPES", "COMPARE_MODES",
            "DEFAULT_TUNE_TIMEOUT", "DEFAULT_TUNE_BUDGET",
            "TUNE_STATUSES", "TUNE_STATUS_OK", "TUNE_STATUS_TIMEOUT",
            "TUNE_STATUS_ERROR", "TUNE_STATUS_MISMATCH", "TUNE_STATUS_SKIP",
+           "TUNE_STATUS_REFERENCE", "TUNE_REFERENCE_ONLY_REASON",
            "tune_status", "tune_comb_lines", "tune_skip_line",
            "TUNE_BRANCHES", "TUNE_BRANCH_RAW", "TUNE_BRANCH_EQUIVALENT",
            "TUNE_BRANCH_NONE", "tune_branch", "tune_plan",
            "tune_unavailable_kernels", "tune_plan_trimmed",
            "tune_plan_sizes_trimmed",
            "TERMINATION_MESSAGE",
-           "TUNE_MODE_ALL", "TUNE_MODE_PASS", "TUNE_MODES", "parse_tune_mode",
-           "tune_mode_enabled", "TUNE_PASS_SKIP_NOTE", "TUNE_INIT_PREFIX",
-           "run_tune", "print_tune", "tune_best"]
+           "TUNE_MODE_ALL", "TUNE_MODE_PASS", "TUNE_MODE_K4O4", "TUNE_MODE_K2O4",
+           "TUNE_MODE_K4O4_K1O1", "TUNE_MODE_K2O2_K1O1", "TUNE_MODE_K7O7",
+           "TUNE_MODE_K7O7_K1O1", "TUNE_MODE_DEFAULT", "TUNE_MODES",
+           "parse_tune_mode", "tune_mode_enabled", "TUNE_PASS_SKIP_NOTE",
+           "TUNE_INIT_PREFIX", "tune_plan_for_mode",
+           "run_tune", "print_tune", "tune_best", "_tune_axes"]
 
 class UsageError(SystemExit):
     """参数或环境错误。
@@ -411,10 +426,19 @@ DEFAULT_TUNE_BUDGET = 1000.0
 #: （分支判定 + 50/49 组遍历 + 剪枝 + 参照校验），``pass`` = **快速通过模式**（强制
 #: ``B3`` 的 49 组、无 ``topology``、``as_equivalence`` 全 ``false``、不跑参照、
 #: 不判 MISMATCH）。
-TUNE_MODE_ALL = "all"
-TUNE_MODE_PASS = "pass"
+TUNE_MODE_ALL = _tune_axes.TUNE_MODE_ALL
+TUNE_MODE_PASS = _tune_axes.TUNE_MODE_PASS
+TUNE_MODE_K4O4 = _tune_axes.TUNE_MODE_K4O4
+TUNE_MODE_K2O4 = _tune_axes.TUNE_MODE_K2O4
+TUNE_MODE_K4O4_K1O1 = _tune_axes.TUNE_MODE_K4O4_K1O1
+TUNE_MODE_K2O2_K1O1 = _tune_axes.TUNE_MODE_K2O2_K1O1
+TUNE_MODE_K7O7 = _tune_axes.TUNE_MODE_K7O7
+TUNE_MODE_K7O7_K1O1 = _tune_axes.TUNE_MODE_K7O7_K1O1
+TUNE_MODE_DEFAULT = _tune_axes.TUNE_MODE_DEFAULT
 TUNE_MODE_OFF = "false"
-TUNE_MODES = (TUNE_MODE_ALL, TUNE_MODE_PASS)
+TUNE_MODES = (TUNE_MODE_K4O4, TUNE_MODE_K2O4, TUNE_MODE_K4O4_K1O1,
+              TUNE_MODE_K2O2_K1O1, TUNE_MODE_K7O7, TUNE_MODE_K7O7_K1O1,
+              TUNE_MODE_ALL, TUNE_MODE_PASS)
 #: ``pass`` 模式的表尾注记：**固定原文**，两种语言逐字相同（它是"这一轮没做数值校验"
 #: 的唯一标记，翻译掉脚本就抓不到）。
 TUNE_PASS_SKIP_NOTE = "pass 模式：跳过数值校验"
@@ -749,111 +773,74 @@ MESSAGES: dict[str, dict[str, str]] = {
                "out=、额外 kwargs、逐元素方程与显式优化器路径不施加。缺省 {default}"),
     },
     "help.tune": {
-        "en": ("Mode argument, not a switch. Leave it empty (bare --tune), or write "
-               "true, True or all = the FULL sweep described below (branch probe + 50/49 "
-               "combinations + min_wall_ms pruning + numeric self-check). Write pass = "
-               "FAST PASS mode: the branch is forced to B3 (49 combinations, no "
-               "topology), as_equivalence is pinned to false, every --compare feature is "
-               "disabled (no reference is computed, rel stays '-', no MISMATCH verdict; "
-               "the table ends with 'pass mode: numerical check skipped'), and the side "
-               "features (--explain/--verbose breakdowns, the specialize notices, the "
-               "extra backend/dtype/device probe, the reference) are skipped so the run "
-               "is fast and never blocks. Leave it out (or write false / an empty string) "
-               "= run no sweep. Any other value is a usage error (exit code 2), never a "
-               "silent 'off'.\n"
-               "Before the sweep starts, progress lines prefixed 'tune init :' are "
-               "printed one per stage (mode/shapes, branch probe start+done, kernel "
-               "admission start+done, session start, first group start+done), each with "
-               "its own start and end and with timings in whole ms, so a hang shows "
-               "exactly which stage it is stuck in. In pass mode the branch probe lines "
-               "read 'skipped (pass mode)'.\n"
-               "Sweep kernel_force × as_equivalence × optimize and report the minimum of "
-               "THIS run for every combination. The equation, shapes, dtype, device and "
-               "backend are FIXED (they are this run's invariants); --compare defaults "
-               "to OFF under --tune (no reference is timed unless you pass --compare "
-               "explicitly, in which case the main path times it once). The three swept "
-               "axes are supplied by "
-               "--tune itself, so an explicit --kernel-force / --as-equivalence / "
-               "--optimize outside the grid (--kernel-force other than generic, the "
-               "other two other than auto) is IGNORED with one warning line per option "
-               "on stderr (the sweep still runs and the exit code stays 0). The "
-               "combinations are NOT a cartesian product: they form an ordered list per "
-               "branch (common prefix low -> mixed -> high -> original -> dedicated -> generic, then one "
-               "branch-specific topology combination, then the backend tail; inside each kernel "
-               "greedy/branch_1/branch_2/dp/branch_all/optimal/none) with 50 "
-               "combinations for B1/B2 and 49 for B3 (the branch is probed from whether "
-               "the original equation and its equivalent spelling can be specialised; "
-               "probing does not time anything). Hard cap 60; more is a usage error, "
-               "never a silent truncation. Each combination reuses --warmup / --rounds "
-               "and the minimum is what was measured now — a single-run measurement, NOT "
-               "a benchmark; that minimum IS the wall_ms of the winning row.\n"
-               "min_wall_ms pruning: the bound starts at --tune-timeout; a combination "
-               "whose single contract() call is slower than the current bound is "
-               "TERMINATED (reported as 'pruned', never written) and the sweep "
-               "continues; any combination that measures faster lowers the bound "
-               "immediately, so every later combination is pruned against it. The best "
-               "row is the smallest recorded wall_ms.\n"
-               "The whole sweep runs inside the cache's tune session, so the "
-               "configuration table is neither read nor written while measuring. After "
-               "the sweep ONLY the winning combination is written: if it came from "
-               "as_equivalence=false its configuration is written under the original "
-               "equation; if it came from as_equivalence=true a full configuration row "
-               "is written under target_equation AND a second row under the original "
-               "equation carries only the equivalence payload (operand_order / "
-               "operand_permutations / output_permutation) plus a note that the "
-               "rewritten configuration is faster. Each write deletes every other row "
-               "of that key (one row per key), and the number of rows written and "
-               "deleted is printed.\n"
-               "The table goes to stderr (existing lines unchanged): header lines + the "
-               "5 fastest rows + the fastest row of EVERY kernel_force value + the "
-               "written/deleted rows + the best row; without --verbose only the header, "
-               "the written/deleted rows and the best line. A combination that raises is "
-               "marked error=<type>, one that exceeds --tune-timeout is marked timeout, "
-               "one whose rel exceeds --atol/--rtol is marked MISMATCH: all three are "
-               "printed, the sweep continues, and none of them can win or be written. "
-               "Default off"),
-        "zh": ("**带取值的模式参数，不是开关**。留空（裸 --tune）或写 true / True / "
-               "all = 下面的**完整模式**（分支判定 + 50/49 组遍历 + min_wall_ms 剪枝 + "
-               "数值自检）；写 **pass = 快速通过模式**：强制 B3（49 组、无 topology）、"
-               "as_equivalence 固定 false、禁用 --compare 的**全部**功能（不解析参照、"
-               "不算 np.einsum、rel 一律 '-'、不做 MISMATCH 判定，表尾注"
-               "「pass 模式：跳过数值校验」），并跳过与 tune 本身无关的功能"
-               "（--explain/--verbose 的详解、专用路径提示、额外的 backend/dtype/device "
-               "探测、参照）——专注快速且无阻塞。不给该选项（或写 false / 空串）= "
-               "不跑遍历。其它取值一律用法错误（退出码 2），**绝不**静默当成 off。\n"
-               "遍历开始之前先逐阶段打印 'tune init :' 过程行（mode 与规模、分支探测"
-               "起止、内核准入起止、session 起止、首组起止），每步都有起有止、耗时用"
-               "整数 ms——卡住时一眼看出卡在哪一步；pass 模式的分支探测行写 "
-               "'skipped (pass mode)'。\n"
-               "遍历 kernel_force × as_equivalence × optimize，逐组给出**本次**实测最小值。"
-               "方程、形状、dtype、设备与后端**固定不动**（它们是本次的不变量）；"
-               "--compare 在 --tune 下**缺省关闭**（不给就不跑参考基准；显式给出时由"
-               "主路径照旧跑一次）。被遍历的三维由 --tune 自己"
-               "提供：显式 --kernel-force / --as-equivalence / --optimize 只要不在网格里"
-               "（--kernel-force 非 generic，另两轴非 auto），"
-               "就会**被忽略**，每个参数在 stderr 上给一行警告（遍历照常进行，退出码仍为 "
-               "0）。组合**不是笛卡尔积**：按分支给出**有序清单**（共同前缀 low → mixed → high → original "
-               "→ dedicated → generic，再一条分支专属 topology，最后 backend 尾部；"
-               "每个内核内 greedy/branch_1/branch_2/dp/branch_all/optimal/none），"
-               "B1/B2 = 50 组、B3 = 49 组（分支由「原方程能否特化、等价写法能否特化」"
-               "探测得出，探测不计时）。硬上限 60，超出即用法错误，**绝不静默截断**。"
-               "每组沿用 --warmup / --rounds，最小值就是此刻测到的值——"
-               "**单次运行的实测，不是基准**，那个最小值**就是**胜出行里的 wall_ms。\n"
-               "min_wall_ms 剪枝：上界初值 = --tune-timeout；某组的单次 contract() 耗时"
-               "超过当前上界即**终止该组**（标 pruned、绝不写表）并继续下一组；任何一组"
-               "测到更小耗时都**立刻**压低上界，后续所有组都用它剪枝。最优行就是记录到的"
-               "最小 wall_ms。\n"
-               "整轮遍历在缓存的 tune session 里跑，期间配置表**既不读也不写**。遍历结束"
-               "只写**胜出的那一组**：胜出组 as_equivalence=false → 以原方程写该配置；"
-               "胜出组 as_equivalence=true → 以 target_equation 为方程写一条完整性能配置，"
-               "**另**以原方程写一条只含等价载荷（operand_order / operand_permutations / "
-               "output_permutation）+ 备注「走等价转换后的配置性能更佳」的记录。每次写都会"
-               "**删除该键的其它所有行**（同键只允许 1 行），写入与删除的行数都会打印。\n"
-               "表格打到 stderr（既有输出行不动）：表头 + 最快 5 行 + 每个 kernel_force "
-               "取值的最快一行 + 写入/删除行 + 最优行；不加 --verbose 时只给表头、"
-               "写入/删除行与最优行。抛异常的组合标 error=<类型>，超过 --tune-timeout 的"
-               "标 timeout，rel 超 --atol/--rtol 的标 MISMATCH：三者只打印、遍历继续，"
-               "都不参与选优、也不写进配置表。缺省关闭"),
+        "en": ("Mode argument, not a switch. Bare --tune (or true/1/yes/on) selects "
+               "the DEFAULT mode k4o4: [low,mixed,high,original] x "
+               "[greedy,branch_1,branch_2,dp] inheriting pass semantics (no branch "
+               "probe, no reference/numeric check, rel stays '-', side notices/verbose "
+               "skipped). k2o4 = [high,original] x [greedy,branch_1,branch_2,dp] "
+               "(inherits pass). k4o4_k1o1 inherits all and adds topology x none to the "
+               "k4o4 grid; k2o2_k1o1 inherits all and uses [high,original] x "
+               "[greedy,branch_1,branch_2,dp] plus topology x none (topology is skipped "
+               "when unsupported or unmatched). k7o7 points directly to pass and "
+               "k7o7_k1o1 points directly to all; all is the full 50/49-group sweep "
+               "(branch probe + numeric self-check + min_wall_ms pruning), pass is the "
+               "legacy fast pass mode. In k4o4/k4o4_k1o1: on single-precision inputs "
+               "(complex64/float32) low and mixed groups are skipped with explicit skip "
+               "rows; on double-precision inputs (complex128/float64) low and mixed are "
+               "measured as reference-only data (status=reference_only and reason state "
+               "precision loss + reference only), written to pyqcd.einsum.record.csv, "
+               "never written to pyqcd.einsum.profile.csv, and never used as "
+               "min_wall_ms. Leave --tune out (or false / empty) = no sweep; unknown "
+               "values are usage errors (exit code 2), never a silent off. "
+               "Progress lines prefixed 'tune init :' print mode/shapes, branch probe "
+               "start+done, kernel admission start+done, session start and first group "
+               "start+done; in pass-family modes the branch probe line reads "
+               "'skipped (pass mode)'. The equation/shapes/dtype/device/backend are "
+               "fixed invariants; --compare defaults to OFF under tune and is "
+               "disabled entirely in pass-family modes; explicit --kernel-force / "
+               "--as-equivalence / --optimize values are warned about and ignored. "
+               "The grid is an ordered list, not a Cartesian product; hard cap 60. "
+               "Each group reuses --warmup/--rounds and the minimum is wall_ms. "
+               "min_wall_ms starts at --tune-timeout; groups slower than the current "
+               "bound are pruned (reported as pruned, never written) and a faster "
+               "eligible group lowers the bound immediately; lossy/reference-only rows "
+               "never lower it. The sweep runs inside tune_session (profile table "
+               "neither read nor written while measuring); afterwards ONLY the winner "
+               "is written to the profile table (one row per key, equivalent rows get "
+               "the target_equation payload). The table goes to stderr: header + "
+               "fastest rows + written/deleted rows + best; error/timeout/MISMATCH rows "
+               "are printed and excluded from best/write. When a mode has no usable "
+               "group nothing is written. Default off"),
+        "zh": ("**带取值的模式参数，不是开关**。裸 --tune（或 true/1/yes/on）选择"
+               "**默认模式 k4o4**：`[low,mixed,high,original] × "
+               "[greedy,branch_1,branch_2,dp]`（继承 pass 语义：不探测分支、不算参照/"
+               "不做数值校验、rel 一律 '-'、静音过程提示与 verbose 详解）。k2o4 = "
+               "`[high,original] × [greedy,branch_1,branch_2,dp]`（继承 pass）。"
+               "k4o4_k1o1 继承 all：在 k4o4 基础上增加 `topology × none`；"
+               "k2o2_k1o1 继承 all：`[high,original] × "
+               "[greedy,branch_1,branch_2,dp]` + `topology × none`（topology 不支持或"
+               "未匹配上则跳过）。k7o7 直接指向 pass，k7o7_k1o1 直接指向 all；"
+               "all 是完整 50/49 组遍历（分支探测 + 数值自检 + min_wall_ms 剪枝），"
+               "pass 是旧快速通过模式。在 k4o4/k4o4_k1o1 中：单精度输入"
+               "（complex64/float32）跳过 low/mixed 组并输出显式 skip 行；双精度输入"
+               "（complex128/float64）照测 low/mixed，但仅作参考（状态 reference_only、"
+               "原因明确说明精度损失与仅供参考），计入 pyqcd.einsum.record.csv，"
+               "不计入 pyqcd.einsum.profile.csv，且不作为 min_wall_ms。"
+               "不给 --tune（或 false/空串）= 不跑遍历；其它取值一律用法错误"
+               "（退出码 2），绝不静默当成 off。\n"
+               "遍历开始前逐阶段打印 'tune init :' 过程行（mode 与规模、分支探测起止、"
+               "内核准入起止、session 起止、首组起止），每步有起有止、耗时整数 ms；"
+               "pass 系列模式的分支探测行写 'skipped (pass mode)'。\n"
+               "方程/形状/dtype/设备/后端固定不动；--compare 在 --tune 下缺省关闭，"
+               "pass 系列模式完全禁用；显式 --kernel-force / --as-equivalence / "
+               "--optimize 会逐项警告并忽略。组合不是笛卡尔积而是有序清单，上限 60；"
+               "每组沿用 --warmup/--rounds 取最小值作为 wall_ms。min_wall_ms 初值 = "
+               "--tune-timeout；超过当前上界的组标 pruned、绝不写表；可用组测到更小"
+               "耗时立即压低上界；有损/仅参考行不压低上界。遍历在 tune_session 中跑"
+               "（配置表既不读也不写），结束后只写胜出组（每键一行；as_equivalence="
+               "true 时另写等价载荷行）。表格打 stderr：表头 + 最快行 + 写入/删除行 + "
+               "最优行；error/timeout/MISMATCH 只打印、不参选、不写表。无可用组时不写。"
+               "缺省关闭"),
     },
     "help.tune_timeout": {
         "en": ("Upper bound, in seconds, for EACH contract() call of --tune (warmup and "
@@ -1517,10 +1504,12 @@ MESSAGES: dict[str, dict[str, str]] = {
     },
     "error.tune_mode": {
         "en": ("--tune must be one of {values} (or empty / omitted = no sweep), got "
-               "{value!r}; 'pass' is the fast pass mode, everything else that is truthy "
-               "means the full mode"),
+               "{value!r}; the default mode is k4o4, 'pass' is the legacy fast pass "
+               "mode, 'all' is the full sweep, k7o7/k7o7_k1o1 point directly to "
+               "pass/all"),
         "zh": ("--tune 必须是 {values} 之一（留空或不给 = 不跑遍历），得到 {value!r}；"
-               "pass 是快速通过模式，其余真值一律是完整模式"),
+               "默认模式为 k4o4，pass 是旧快速通过模式，all 是完整模式，"
+               "k7o7/k7o7_k1o1 直接指向 pass/all"),
     },
     "error.tune_timeout": {
         "en": "--tune-timeout must be >= 0 seconds (0 disables the bound), got {value!r}",
@@ -3848,42 +3837,76 @@ TERMINATION_MESSAGE = _tune_axes.TERMINATION_MESSAGE
 #: ``原因=`` 的拼装：固定原文 + ``wall_ms`` 与 ``min_wall_ms`` 两个数值。
 prune_reason = _tune_axes.prune_reason
 #: ``分支 → 有序清单``（组数与逐项顺序的唯一声明处）。
-tune_plan = _tune_axes.tune_plan
+def tune_plan(branch: str, *, mode: str | None = None
+              ) -> list[tuple[str, str, str]]:
+    """旧分支清单；给定新 ``mode`` 时返回该模式的原始清单（供契约/查询）。"""
+    if mode is None:
+        return _tune_axes.tune_plan(branch)
+    canonical = parse_tune_mode(mode)
+    return _tune_axes.tune_plan_for_mode(canonical, str(branch).strip())
 
 
-#: ``--tune`` 取值的**稳定名**（机器可读，不翻译）：``all`` / ``pass`` 两种模式，
-#: ``off`` 表示"不跑遍历"（不给该选项，或显式 ``false`` / 空串）。
-TUNE_MODE_NAMES = (TUNE_MODE_ALL, TUNE_MODE_PASS, TUNE_MODE_OFF)
+def tune_plan_for_mode(mode: str, branch: str = TUNE_BRANCH_NONE
+                       ) -> list[tuple[str, str, str]]:
+    """按模式名查询原始组合清单（``k7o7`` / ``k7o7_k1o1`` 先规范成 pass/all）。"""
+    canonical = parse_tune_mode(mode)
+    return _tune_axes.tune_plan_for_mode(canonical, str(branch).strip())
+
+
+#: ``--tune`` 取值的**稳定名**（机器可读，不翻译）：新增 ``k4o4`` / ``k2o4`` /
+#: ``k4o4_k1o1`` / ``k2o2_k1o1`` 以及直接指向旧模式的 ``k7o7`` / ``k7o7_k1o1``，
+#: 加上完整 ``all`` / 快速 ``pass``；``off`` 表示"不跑遍历"。
+TUNE_MODE_NAMES = (*TUNE_MODES, TUNE_MODE_OFF)
 
 
 def parse_tune_mode(value: bool | None | str,
                     language: str = "zh") -> str:
-    """``--tune`` 的取值 → ``"all"`` / ``"pass"`` / ``"off"``（**唯一解析点**）。
+    """``--tune`` 的取值 → 规范模式名 / ``"off"``（**唯一解析点**）。
 
-    用户 2026-11-18 的裁定把 ``--tune`` 从开关变成了**带取值的模式参数**：
+    2026-12-16 用户指定默认模式为 ``k4o4``（四个主要内核 × 四个优化器，继承
+    ``pass`` 的快速语义）；裸 ``--tune``（argparse ``const="true"``）、``None``、
+    ``True`` 以及 ``true/1/yes/on`` 都归一成 ``k4o4``。``all`` 仍是完整模式；
+    ``pass`` 仍是旧的快速通过模式；``k7o7`` 直接指向 ``pass``、``k7o7_k1o1``
+    直接指向 ``all``；其余取值是未定义模式，抛 ``UsageError``（退出码 2），绝不
+    静默当成 ``off``。
 
     ======================  ==================================================
     输入                   语义
     ======================  ==================================================
-    留空 / ``None`` / ``True`` / ``true`` / ``True`` / ``all``   ``all``（完整模式）
+    留空 / ``None`` / ``True`` / ``true`` / ``1`` / ``yes`` / ``on`` / ``k4o4``
+                            ``k4o4``（默认；继承 ``pass``）
+    ``k2o4``                ``k2o4``（继承 ``pass``）
+    ``k4o4_k1o1``           ``k4o4`` + ``topology×none``（继承 ``all``）
+    ``k2o2_k1o1``           ``[high,original]×[greedy,branch_1,branch_2,dp]``
+                            + ``topology×none``（继承 ``all``）
+    ``k7o7``                ``pass``（直接指向）
+    ``k7o7_k1o1``           ``all``（直接指向）
+    ``all``                 ``all``（完整模式）
     ``pass``                ``pass``（快速通过模式）
-    ``false`` / 空串 / ``"0"`` / ``False``                      ``off``（不跑）
+    ``false`` / 空串 / ``"0"`` / ``False`` / ``no`` / ``off``
+                            ``off``（不跑）
     ======================  ==================================================
-
-    "留空"在 argparse 层是 ``const="true"``（``nargs="?"``），API 层是 ``None`` 或
-    ``True``——三者在**同一个**出口归一成 ``"all"``，下游只看模式名，不再各自判布尔。
-
-    未知取值抛 ``UsageError``（退出码 2）而不是静默当 ``off``：拼错一个字母就得到
-    "跑了一遍却没有输出"比直接报错更难查（tune 关闭时字面上什么都没有）。
     """
     if value is None or value is True:
-        return TUNE_MODE_ALL
+        return TUNE_MODE_DEFAULT
     if value is False:
         return TUNE_MODE_OFF
     text = str(value).strip().lower()
     if text in ("", "false", "0", "no", "off"):
         return TUNE_MODE_OFF
-    if text in ("true", "1", "yes", "on", TUNE_MODE_ALL):
+    if text in ("true", "1", "yes", "on", TUNE_MODE_K4O4):
+        return TUNE_MODE_K4O4
+    if text == TUNE_MODE_K2O4:
+        return TUNE_MODE_K2O4
+    if text == TUNE_MODE_K4O4_K1O1:
+        return TUNE_MODE_K4O4_K1O1
+    if text == TUNE_MODE_K2O2_K1O1:
+        return TUNE_MODE_K2O2_K1O1
+    if text == TUNE_MODE_K7O7:
+        return TUNE_MODE_PASS
+    if text == TUNE_MODE_K7O7_K1O1:
+        return TUNE_MODE_ALL
+    if text == TUNE_MODE_ALL:
         return TUNE_MODE_ALL
     if text == TUNE_MODE_PASS:
         return TUNE_MODE_PASS
@@ -3896,6 +3919,34 @@ def tune_mode_enabled(value: bool | None | str,
     """:func:`parse_tune_mode` 的"要不要跑"版本：``off`` → ``None``，其余原样。"""
     mode = parse_tune_mode(value, language)
     return None if mode == TUNE_MODE_OFF else mode
+
+
+#: 继承 ``pass`` 快速语义的模式（强制 B3、无 topology、无参照/数值校验、静音提示）。
+_TUNE_PASS_FAMILY = frozenset({
+    TUNE_MODE_PASS, TUNE_MODE_K4O4, TUNE_MODE_K2O4,
+})
+#: 新规则适用的模式：双精度上 low/mixed 仅作参考记录，单精度上跳过。
+_TUNE_LOSSY_REFERENCE_MODES = frozenset({
+    TUNE_MODE_K4O4, TUNE_MODE_K4O4_K1O1,
+})
+
+
+def _tune_dtype_name(dtype: Any) -> str:
+    """尽量把 numpy/字符串/torch dtype 归一成稳定 dtype 名（失败返回原字面量）。"""
+    try:
+        return np.dtype(str(dtype).replace("torch.", "")).name
+    except Exception:                           # noqa: BLE001 - 判定失败按未知
+        return str(dtype).strip().lower()
+
+
+def _is_single_precision_dtype(dtype: Any) -> bool:
+    """用户要求跳过低精度有损内核的单精度输入：``complex64`` / ``float32``。"""
+    return _tune_dtype_name(dtype) in ("complex64", "float32")
+
+
+def _is_double_precision_dtype(dtype: Any) -> bool:
+    """有损内核的“仅参考”规则适用于 ``complex128`` / ``float64`` 输入。"""
+    return _tune_dtype_name(dtype) in ("complex128", "float64")
 
 
 def _tune_init(line: str) -> None:
@@ -3981,39 +4032,51 @@ def tune_branch(equation: str, language: str = "zh") -> dict[str, Any]:
 
 
 def tune_combos(language: str = "zh", *,
-                equation: str | None = None) -> list[tuple[str, str, str]]:
+                equation: str | None = None,
+                mode: str | None = None,
+                dtype: Any | None = None) -> list[tuple[str, str, str]]:
     """``--tune`` 的**有序**组合清单：``(kernel_force, as_equivalence, optimize)``。
 
-    不再是笛卡尔积：清单按"最可能快"排序（共同前缀 → 分支专属 → ``backend`` 尾部），
-    好让 :class:`_tune_axes.MinWall` 的上界尽早被压低、后面的格子一超界就被终止。
-    顺序与组数是冻结口径，见 :mod:`pyqcd.einsum._tune_axes`。
-
-    ``equation`` 省略时按"两轴都不可特化"的分支（``B3``）给清单——这是**不依赖任何
-    方程**的最小清单，供只需要"有哪些格子"的调用方使用；真跑 tune 一律显式传方程。
+    不再是笛卡尔积：清单按模式给出（见 :mod:`pyqcd.einsum._tune_axes`）。
+    ``mode=None`` 保持历史查询语义（完整 ``all`` 分支清单，``equation`` 省略时是
+    ``B3`` 最小清单）；``run_tune`` 总会传入规范化后的模式。``dtype`` 仅为调用方
+    签名兼容保留（单精度跳过 ``low/mixed`` 由 :func:`run_tune` 在清单之后做，
+    以便同时产出可读的 ``skip`` 行与计数），这里不丢组。
 
     组数超过 :data:`TUNE_MAX_COMBOS` 时抛 ``UsageError``（退出码 2），**绝不**截断
     ——截断后的"最优"不再是这张清单里的最优，而报告里看不出来。
     """
-    if equation is None:
-        combos = _tune_axes.tune_plan(TUNE_BRANCH_NONE)
+    if mode is None:
+        effective_mode = TUNE_MODE_ALL
     else:
-        combos = _tune_axes.tune_plan(
-            tune_branch(equation, language)["branch"])
+        effective_mode = parse_tune_mode(mode, language)
+    if effective_mode in (TUNE_MODE_K4O4, TUNE_MODE_K2O4):
+        combos = _tune_axes.tune_plan_for_mode(effective_mode, TUNE_BRANCH_NONE)
+    elif equation is None:
+        combos = _tune_axes.tune_plan_for_mode(effective_mode, TUNE_BRANCH_NONE)
+    else:
+        combos = _tune_axes.tune_plan_for_mode(
+            effective_mode, tune_branch(equation, language)["branch"])
     if len(combos) > TUNE_MAX_COMBOS:
         raise UsageError(translate("error.tune_grid", language,
                                    count=len(combos), limit=TUNE_MAX_COMBOS))
     return combos
 
 
-def _tune_combos_for(equation: str,
-                     language: str) -> list[tuple[str, str, str]]:
-    """本轮的清单来源：等价写法是 ``tune_combos(language, equation=equation)``。
+def _tune_combos_for(equation: str, language: str, *,
+                     mode: str | None = None,
+                     dtype: Any | None = None) -> list[tuple[str, str, str]]:
+    """本轮的清单来源：传给 ``tune_combos(language, equation=..., mode=..., dtype=...)``。
 
-    为什么单独一层：既有契约用 ``cli.tune_combos`` 的**一元**替身
-    （``lambda language="zh": [...]``）注入小清单，好让"坏组合不留配置行"那几条断言
-    跑在 3 组上而不是完整的 50/49 组上。替身不收 ``equation``，于是这里退回只传语言——注入的
-    清单与真清单走的是同一条路径（都是"一串三元组"），不改变遍历语义。
+    既有契约用 ``cli.tune_combos`` 的替身（``lambda *args, **kwargs: [...]``）注入
+    小清单；替身可能只收旧签名，于是这里逐级退回旧参数形式，保证注入清单仍然生效。
     """
+    if mode is not None:
+        try:
+            return tune_combos(language, equation=equation, mode=mode,
+                               dtype=dtype)
+        except TypeError:
+            pass
     try:
         return tune_combos(language, equation=equation)
     except TypeError:
@@ -4334,8 +4397,18 @@ TUNE_STATUS_TIMEOUT = "timeout"
 TUNE_STATUS_ERROR = "error"
 TUNE_STATUS_MISMATCH = "mismatch"
 TUNE_STATUS_PRUNED = "pruned"
+#: 双精度输入上的有损内核（``low`` / ``mixed``）：已实测但只作参考，不写配置表。
+TUNE_STATUS_REFERENCE = "reference_only"
 TUNE_STATUSES = (TUNE_STATUS_OK, TUNE_STATUS_TIMEOUT, TUNE_STATUS_ERROR,
-                 TUNE_STATUS_MISMATCH, TUNE_STATUS_PRUNED, TUNE_STATUS_SKIP)
+                 TUNE_STATUS_MISMATCH, TUNE_STATUS_PRUNED, TUNE_STATUS_SKIP,
+                 TUNE_STATUS_REFERENCE)
+#: 仅参考行的固定原因（双语关键词便于中英文日志检索；不得写入 profile.csv）。
+TUNE_REFERENCE_ONLY_REASON = (
+    "精度损失内核，性能数据仅供参考：计入 pyqcd.einsum.record.csv，"
+    "不计入 pyqcd.einsum.profile.csv，且不作为 min_wall_ms"
+    " (precision-loss kernel: reference data only; recorded in "
+    "pyqcd.einsum.record.csv, not written to pyqcd.einsum.profile.csv, "
+    "excluded from min_wall_ms)")
 
 
 def tune_status(row: dict[str, Any]) -> str:
@@ -4364,7 +4437,19 @@ def tune_status(row: dict[str, Any]) -> str:
         return TUNE_STATUS_ERROR
     if row.get("mismatch"):
         return TUNE_STATUS_MISMATCH
-    return TUNE_STATUS_OK if _tune_wall_ms(row) is not None else TUNE_STATUS_ERROR
+    if _tune_wall_ms(row) is None:
+        return TUNE_STATUS_ERROR
+    if row.get("reference_only"):
+        return TUNE_STATUS_REFERENCE
+    return TUNE_STATUS_OK
+
+
+def _tune_status_text(row: dict[str, Any]) -> str:
+    """打印用状态文本：``reference_only`` 行在状态列同时标注精度损失/仅供参考。"""
+    status = str(row.get("status") or tune_status(row))
+    if row.get("reference_only") and status == TUNE_STATUS_REFERENCE:
+        return "reference_only(精度损失,仅供参考)"
+    return status
 
 
 def tune_comb_lines(index: int, total: int, row: dict[str, Any]) -> list[str]:
@@ -4393,7 +4478,7 @@ def tune_comb_lines(index: int, total: int, row: dict[str, Any]) -> list[str]:
         row.get("as_equivalence") or "-", row.get("optimize") or "-",
         row.get("backend") or "-", row.get("dtype") or "-",
         row.get("device") or "-", "是" if lossy else "否", wall_text,
-        _memory.format_peak_mb(row.get("peak_memory_mb") or 0.0), tune_status(row))
+        _memory.format_peak_mb(row.get("peak_memory_mb") or 0.0), _tune_status_text(row))
     reason = str(row.get("reason") or "-")
     lines = reason.splitlines() or ["-"]
     return (["tune comb : " + head + lines[0]]
@@ -4432,6 +4517,7 @@ def tune_best(rows: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     """
     usable = [row for row in rows
               if _tune_wall_ms(row) is not None
+              and not row.get("reference_only")
               and not row.get("error") and not row.get("mismatch")
               and not row.get("timeout") and not row.get("budget")
               and not row.get("pruned")]
@@ -4491,7 +4577,7 @@ def tune_table_lines(tune: dict[str, Any],
             str(row.get("optimize") or "-"),
             "是" if lossy else "否",
             "-" if wall is None else f"{float(wall):.6f}",
-            tune_status(row),
+            _tune_status_text(row),
         ))
     widths = [max([_display_width(headers[col])]
                   + [_display_width(item[col]) for item in body])
@@ -4940,6 +5026,8 @@ def _tune_record_note(row: dict[str, Any], is_best: bool) -> str:
     if row.get("precision_loss") or _tune_axes.is_lossy_kernel(
             row.get("kernel_force")):
         parts.append("precision_loss")
+    if row.get("reference_only"):
+        parts.append("reference_only")
     for flag in ("pruned", "timeout", "budget", "mismatch"):
         if row.get(flag):
             parts.append(flag)
@@ -5205,16 +5293,20 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
              timeout: float = DEFAULT_TUNE_TIMEOUT,
              budget: float = DEFAULT_TUNE_BUDGET,
              compare: str = "none",
-             mode: bool | str | None = TUNE_MODE_ALL,
+             mode: bool | str | None = TUNE_MODE_DEFAULT,
              isolate: bool | None = None,
              language: str | None = None) -> dict[str, Any]:
     """遍历网格并返回 ``{"rows", "best", "write", ...}``（表格由 :func:`print_tune` 打）。
 
-    ``mode`` 是 ``--tune`` 的取值（:func:`parse_tune_mode`）：``all``（缺省）跑完整
-    模式，``pass`` 跑**快速通过模式**——分支直接钉成 ``B3``（49 组、无 ``topology``）、
-    ``as_equivalence`` 全 ``false``、不探测准入、不算参照、不判 MISMATCH，并静音专用
-    路径提示。``off`` 传到这里没有意义（调用方不该调用），按 ``all`` 处理而不是静默
-    什么都不做。
+    ``mode`` 是 ``--tune`` 的取值（:func:`parse_tune_mode`）：默认 **``k4o4``**
+    （``[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]``，继承 ``pass``
+    的快速语义）；``k2o4`` 继承 ``pass``；``k4o4_k1o1`` / ``k2o2_k1o1`` 继承
+    ``all`` 并含 ``topology × none``；``k7o7``/``k7o7_k1o1`` 直接指向 ``pass``/
+    ``all``。``pass`` 系列模式分支直接钉成 ``B3``、不探测准入、不算参照、不判
+    MISMATCH，并静音专用路径提示；``all`` 跑完整分支探测 + 数值校验。``k4o4`` /
+    ``k4o4_k1o1`` 单精度输入跳过 ``low``/``mixed``，双精度输入把 ``low``/``mixed``
+    标为 ``reference_only``（只入 record.csv、不写 profile.csv、不参与 min_wall_ms）。
+    ``off`` 传到这里没有意义（调用方不该调用），按 ``all`` 处理而不是静默什么都不做。
 
     ``isolate`` 决定**这一组跑在哪里**：``None``（缺省）跟随
     ``PYQCD_EINSUM_TUNE_INPROCESS``——未设时每组跑在**全新解释器**里，超时由父进程
@@ -5286,7 +5378,10 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
     # 模式解析放在**最前**（早于任何探测与张量构造）：非法取值必须立刻以退出码 2
     # 结束，而不是先跑一段再报错。
     tune_mode = parse_tune_mode(mode, lang)
-    pass_mode = tune_mode == TUNE_MODE_PASS
+    if tune_mode == TUNE_MODE_OFF:
+        # ``run_tune`` 被直接以 off 调用时没有意义：按文档退回完整模式，不静默空跑。
+        tune_mode = TUNE_MODE_ALL
+    pass_mode = tune_mode in _TUNE_PASS_FAMILY
     # ① mode 与本次不变量（方程 / 操作数个数 / dtype / 设备 / 后端）。
     _tune_init("mode={}  equation={}  operands={}  dtype={}  device={}  backend={}".format(
         tune_mode, _tune_init_equation(equation), len(shapes), dtype, device, backend))
@@ -5305,7 +5400,8 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
         _tune_init("branch probe done  skipped (pass mode)  raw_ok=false  "
                    "equiv_ok=false  branch={}  {}".format(
                        TUNE_BRANCH_NONE, _tune_init_ms(probe_started)))
-        combos = tune_combos(lang)
+        raw_combos = _tune_combos_for(equation, lang, mode=tune_mode,
+                                      dtype=dtype)
     else:
         _tune_init("branch probe start")
         branch = tune_branch(equation, lang)
@@ -5313,11 +5409,42 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
             str(bool(branch.get("raw_ok"))).lower(),
             str(bool(branch.get("equiv_ok"))).lower(),
             branch.get("branch") or "-", _tune_init_ms(probe_started)))
-        combos = _tune_combos_for(equation, lang)  # 超上限在构造任何张量之前就报错
+        # 超上限在构造任何张量之前就报错
+        raw_combos = _tune_combos_for(equation, lang, mode=tune_mode,
+                                      dtype=dtype)
     np_dtype = np.dtype(dtype)
+    planned = len(raw_combos)
+    # 新调参模式的 dtype 规则（2026-12-16）：
+    # * 单精度输入：``low`` / ``mixed`` 两项跳过（显式 skip 行，不进入 rows）；
+    # * 双精度输入：``low`` / ``mixed`` 照测，但只作参考：写 record.csv，不写
+    #   profile.csv，不参与 min_wall_ms，状态/原因明确标注。
+    combos = list(raw_combos)
+    dtype_skipped_rows: list[dict[str, Any]] = []
+    if tune_mode in _TUNE_LOSSY_REFERENCE_MODES and _is_single_precision_dtype(np_dtype):
+        kept: list[tuple[str, str, str]] = []
+        skipped_counts: dict[str, int] = {}
+        for combo in combos:
+            if combo[0] in ("low", "mixed"):
+                skipped_counts[combo[0]] = skipped_counts.get(combo[0], 0) + 1
+            else:
+                kept.append(combo)
+        for kernel in ("low", "mixed"):
+            if kernel in skipped_counts:
+                dtype_skipped_rows.append({
+                    "kernel_force": kernel, "skip": True,
+                    "status": TUNE_STATUS_SKIP,
+                    "precision_loss": True,
+                    "combos": int(skipped_counts[kernel]),
+                    "reason": (
+                        f"skip: {kernel} 为精度损失内核，单精度输入（{_tune_dtype_name(np_dtype)}）"
+                        f"跳过；tune 模式 {tune_mode} 仅在双精度输入上测量有损内核 "
+                        "(precision-loss kernel skipped for single-precision input)")})
+        combos = kept
+    lossy_reference_active = bool(
+        tune_mode in _TUNE_LOSSY_REFERENCE_MODES
+        and _is_double_precision_dtype(np_dtype))
     # ③ 内核准入**起止**。``pass`` 模式整段跳过：清单里没有 ``topology`` 组，而
     # ``dedicated`` 的准入本身要规划一次步表——两者都属于"与快速通过无关"的成本。
-    planned = len(combos)
     admit_started = time.perf_counter()
     if pass_mode:
         _tune_init("kernel admission start  skipped (pass mode)")
@@ -5335,7 +5462,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
         _tune_init("kernel admission done  unavailable={}  {}".format(
             ",".join(sorted(unavailable)) or "-", _tune_init_ms(admit_started)))
     combos, dropped = _tune_axes.plan_without(combos, unavailable)
-    skipped_rows: list[dict[str, Any]] = [
+    skipped_rows: list[dict[str, Any]] = list(dtype_skipped_rows) + [
         {"kernel_force": kernel, "skip": True, "status": TUNE_STATUS_SKIP,
          "combos": int(count),
          "reason": f"skip: {kernel} 不可用（{unavailable.get(kernel) or '未知原因'}）"}
@@ -5414,6 +5541,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
     # 与表尾 ``tune plan : planned=… kept=…`` 的 ``kept`` 是同一个数，两条输出
     # 因此可以互相核对。
     total_groups = len(combos)
+    reference_from_lossy = False
     first_started = time.perf_counter()
     first_done = False
     if isolated:
@@ -5431,11 +5559,15 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                 if deadline is not None and time.monotonic() >= deadline:
                     stopped = True
                     break
+                reference_only = bool(
+                    lossy_reference_active
+                    and _tune_axes.is_lossy_kernel(kernel))
                 row: dict[str, Any] = {
                     "kernel_force": kernel,
                     "as_equivalence": as_equiv,
                     "optimize": optimize,
                     "precision_loss": _tune_axes.is_lossy_kernel(kernel),
+                    "reference_only": reference_only,
                     # §13.2：该组**实际下发**的 backend / dtype / device。
                     "backend": dispatched["backend"],
                     "dtype": dispatched["dtype"],
@@ -5648,6 +5780,14 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                             if reference is None:
                                 reference = np.asarray(got)
                                 reference_note = "self(first ok combination)"
+                                reference_from_lossy = bool(reference_only)
+                            elif reference_from_lossy and not reference_only:
+                                # 大形状自洽参照先前取到了有损首组：非有损组到来时
+                                # 换用它自己的结果作参照（并归一为精确口径），避免
+                                # 高精度组被 ~1e-7 误差误判 MISMATCH。
+                                reference = np.asarray(got)
+                                reference_note = "self(first ok non-lossy combination)"
+                                reference_from_lossy = False
                             row["rel"] = _relative_error(got, reference)
                             # 有损内核（low/mixed）在双精度输入上按单精度容差判数值：
                             # 它们的精度损失是定义的一部分（行里标 precision_loss），
@@ -5675,10 +5815,15 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                                         row_atol, float(rtol),
                                         reference_note))
                                 bad = True
+                    # 有损内核双精度输入：测出的性能数据只作参考（写 record.csv，
+                    # 不写 profile.csv，不参与 min_wall_ms）；成功行在原因中明确说明。
+                    if reference_only and not bad:
+                        row["reason"] = TUNE_REFERENCE_ONLY_REASON
                     # 用户规则 §4：这一组的最小值比当前上界更小 → **立即**压低上界，
                     # 后续所有组都用它剪枝。只在"可用"的组上压低：数值不符/跑不成
-                    # 的那些不该定义"要多快才算值得跑"。
-                    if (not bad and not _tune_axes.is_lossy_kernel(kernel)
+                    # 的那些不该定义"要多快才算值得跑"。有损/仅参考行不参与。
+                    if (not bad and not reference_only
+                            and not _tune_axes.is_lossy_kernel(kernel)
                             and min_wall.observe(
                                 row["wall_ms"], (kernel, as_equiv, optimize))):
                         row["min_wall"] = True
@@ -5715,7 +5860,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                 if not first_done:
                     first_done = True
                     _tune_init("first group done  {}/{}/{}  状态={}  {}".format(
-                        kernel, as_equiv, optimize, row["status"],
+                        kernel, as_equiv, optimize, _tune_status_text(row),
                         _tune_init_ms(first_started)))
                 if stopped:                     # 预算用尽：不再开新的一组
                     break
@@ -5804,16 +5949,25 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
         "mode": tune_mode,
         "pass_mode": bool(pass_mode),
         "skip_note": TUNE_PASS_SKIP_NOTE if pass_mode else None,
+        # 是否有“有损内核仅参考”规则生效（双精度 + k4o4/k4o4_k1o1）。
+        "lossy_reference": bool(lossy_reference_active),
+        # 单精度输入被跳过的低精度有损内核（显式记录，便于 JSON/报告核对）。
+        "dtype_skipped": [dict(item) for item in dtype_skipped_rows],
         # 本次遍历实际下发的三列（§13.2）：表格与 JSON 共用同一份取值。
         "dispatched": dict(dispatched),
         # 分支判定（只探测、不计时）：B1 原方程可特化 / B2 只有等价写法可特化 /
         # B3 都不可特化。它决定清单里有没有 ``topology`` 那一组。
         "branch": branch,
         "axes": {
-            "kernel_force": list(TUNE_KERNEL_FORCE),
-            "as_equivalence": list(TUNE_AS_EQUIVALENCE),
-            "optimize": list(TUNE_OPTIMIZERS),
-            "precision_loss": sorted(_tune_axes.TUNE_LOSSY_KERNELS),
+            "kernel_force": [kernel for kernel in TUNE_KERNEL_FORCE
+                             if kernel in {item[0] for item in combos}],
+            "as_equivalence": [value for value in TUNE_AS_EQUIVALENCE
+                               if value in {item[1] for item in combos}],
+            "optimize": [value for value in TUNE_OPTIMIZERS
+                         if value in {item[2] for item in combos}],
+            "precision_loss": sorted(
+                _tune_axes.TUNE_LOSSY_KERNELS
+                & {item[0] for item in combos}),
         },
     }
 
@@ -6027,7 +6181,7 @@ def print_tune(tune: dict[str, Any], language: str = "zh",
               ",".join(str(item) for item in (axes.get("kernel_force") or ())) or "-",
               ",".join(str(item) for item in (axes.get("as_equivalence") or ())) or "-",
               ",".join(str(item) for item in (axes.get("optimize") or ())) or "-",
-              ",".join(sorted(_tune_axes.TUNE_LOSSY_KERNELS))),
+              ",".join(str(item) for item in (axes.get("precision_loss") or ())) or "-"),
           file=out)
     # 分支判定（只探测、不计时）：它决定清单里有没有 ``topology`` 那一组，
     # 以及"为什么这一轮没试它"到底是什么原因。机器可读，字段名不翻译。
@@ -6451,7 +6605,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 是 ``False``——那会把 pass 模式静默变成"不跑"）。
     tune_mode = parse_tune_mode(args.tune, language)
     tune_on = tune_mode != TUNE_MODE_OFF
-    pass_mode = tune_mode == TUNE_MODE_PASS
+    pass_mode = tune_mode in _TUNE_PASS_FAMILY
     # ``--tune`` 自己会遍历这三轴：显式非 auto 取值只**警告 + 忽略**（每个参数一行），
     # 遍历照常进行、退出码仍为 0——顺手写上的一维不该让整轮 tune 变成用法错误。
     # ``pass`` 模式也一样（它把 as_equivalence 钉成 false，同样不采纳用户给的值）。

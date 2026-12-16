@@ -23,17 +23,24 @@ python -m pyqcd.einsum.test --equation "ab,bc,cd->ad" \
 
 | Form | Behaviour |
 |---|---|
-| `--tune` (no value) / `--tune true` | **Full mode**: probe whether the equation can be specialised, or specialised after an equivalent rewrite, then run the **ordered** sweep |
-| `--tune pass` | **Fast pass**: take the `[if_equivalence=false, if_specialized=false]` line only, disable `--compare` and everything unrelated to the sweep, so it stays fast and never blocks |
+| `--tune` (no value) / `--tune true` / `--tune k4o4` | **Default mode k4o4** (inherits `pass`): `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`, no branch probe / reference / numeric self-check |
+| `--tune k2o4` | Inherits `pass`: `[high,original] × [greedy,branch_1,branch_2,dp]` |
+| `--tune k4o4_k1o1` | Inherits `all`: k4o4's 16 groups + `topology × none` (skipped if unsupported/unmatched) |
+| `--tune k2o2_k1o1` | Inherits `all`: `[high,original] × [greedy,branch_1,branch_2,dp]` + `topology × none` (explicit group list) |
+| `--tune k7o7` / `--tune pass` | Direct alias to the legacy `pass` mode (B3 49 groups, no topology, no reference/check) |
+| `--tune k7o7_k1o1` / `--tune all` | Direct alias to the full `all` mode (B1/B2 50 groups, B3 49) |
 | omitting `--tune` | no sweep; use the profile table or the built-in default |
 
-The sweep is **not** a Cartesian product: it walks a branch-dependent **ordered** list
-(50 groups for each specialisable branch, 49 for the plain branch). The order is
-`low`, `mixed`, `high`, `original`, `dedicated`, `generic`, `topology`, `backend`;
-`low` and `mixed` are marked `精度损失=是` (precision loss) and do **not** update
-`min_wall_ms`, so the pruning bound is pinned by the accurate routes (starting with
-`high` / `original`, where `original` = `opt_einsum` honours all seven `optimize`
-values). A group is cut short as
+For `k4o4` / `k4o4_k1o1`: single-precision inputs (`complex64` / `float32`) **skip**
+`low` / `mixed` (explicit skip rows and counts); double-precision inputs
+(`complex128` / `float64`) still measure them but as **reference-only** data — written
+to `pyqcd.einsum.record.csv`, **not** to `pyqcd.einsum.profile.csv`, **not** used for
+`min_wall_ms`, with `状态=reference_only(精度损失,仅供参考)` and a `原因=` that states the
+precision-loss/reference rule. `k2o4` / `k2o2_k1o1` contain only `high` / `original`.
+
+`all` / `pass` (and aliases `k7o7_k1o1` / `k7o7`) walk a branch-dependent **ordered** list
+(50 groups for each specialisable branch, 49 for the plain branch): `low`, `mixed`,
+`high`, `original`, `dedicated`, `generic`, `topology`, `backend`. A group is cut short as
 soon as it exceeds **that best time itself** (`min_wall_ms`, 1x); the `pruned` reason
 reports both `wall_ms` and `min_wall_ms`. **Every group prints a `tune comb :` line the
 moment it finishes** (index/total, the three axes, wall_ms, peak, status, reason verbatim),
@@ -95,15 +102,16 @@ tune init : mode=all  equation=ab,bc,cd->ad  operands=3  dtype=complex128  devic
 tune init : shapes ok  total_elements=192  est_bytes=0MiB
 tune init : branch probe done  raw_ok=false  equiv_ok=false  branch=B3
 tune init : kernel admission done  unavailable=topology
-tune axes : kernel_force=low,mixed,high,original,dedicated,generic,topology,backend  as_equivalence=false,true  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none  precision_loss=low,mixed
+tune axes : kernel_force=low,mixed,high,original,dedicated,generic,backend  as_equivalence=false  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none  precision_loss=low,mixed
 tune branch: branch=B3  raw_ok=false  equiv_ok=false  target_equation=-
 tune plan : planned=49  kept=49  trimmed=0  skipped-kernels=-
 ```
 
-* `tune axes` — the three swept axes. `optimize` only ever holds the seven leaves
+* `tune axes` — the axes actually swept for this run (after mode/admission trimming).
+  `optimize` in `all` only ever holds the seven leaves
   `greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none`;
-  `kernel_force` only ever holds `low` / `mixed` / `high` / `original` / `dedicated` / `generic` /
-  `topology` / `backend`; `low` and `mixed` carry `精度损失=是`.
+  `kernel_force` lists only kernels present in the plan; `low` / `mixed` carry
+  `精度损失=是` (or `-` when skipped in single-precision k4o4/k4o4_k1o1).
 * `tune branch` — whether the equation itself, or an equivalent spelling of it, is
   specialisable. That is what decides whether a `topology` group exists at all.
 * `tune plan` — how many groups were planned and how many survive kernel admission; a
@@ -114,8 +122,10 @@ Every measured group then gets one `tune comb` line (its three axis values, `wal
 and a status token), followed by `tune best` with the winner and `tune prune` with the
 live upper bound that stopped the slow groups. The status vocabulary is machine
 readable and **never translated**: `ok`, `pruned` (slower than the current bound and
-cut), `timeout`, `error`, `mismatch` (outside the tolerance) and `skip` (that kernel
-fundamentally has no route for this shape).
+cut), `timeout`, `error`, `mismatch` (outside the tolerance), `skip` (that kernel
+fundamentally has no route for this shape or was skipped by a dtype rule) and
+`reference_only` (double-precision lossy kernel measured for reference only; printed as
+`reference_only(精度损失,仅供参考)`).
 
 ## The exact limit of `--tune-timeout`
 

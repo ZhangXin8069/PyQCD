@@ -372,7 +372,7 @@ def _run_tune_small(work: str, tag: str, combos: Sequence[tuple[str, str, str]],
             stack.enter_context(patch.object(pe, "contract", contract))
         stack.enter_context(_quiet())
         tune = cli.run_tune(equation=TUNE_EQUATION, shapes=TUNE_SHAPES,
-                            warmup=1, rounds=1, profile=True,
+                            warmup=1, rounds=1, profile=True, mode="all",
                             profile_kwargs={"profile": True,
                                             "profile_dir": cache_dir},
                             isolate=False)
@@ -430,7 +430,7 @@ def test_tune_warns_and_ignores_the_axes_it_sweeps_itself():
     被悄悄改过的网格上选的，报告里看不出来。
     """
     cli = _require_tune()
-    grid = list(cli.tune_combos())
+    grid = list(cli.tune_combos(mode="k4o4"))
     cases = (
         (("--kernel-force", "dedicated"), "kernel-force", "kernel_force",
          {combo[0] for combo in grid}),
@@ -522,7 +522,7 @@ def test_tune_refuses_more_than_the_combination_cap():
         with patch.object(pe, "contract", lambda *a, **k: seen.append(k)):
             try:
                 cli.run_tune(equation=TUNE_EQUATION, shapes=TUNE_SHAPES,
-                             warmup=1, rounds=1)
+                             warmup=1, rounds=1, mode="all")
             except SystemExit as exc:
                 assert getattr(exc, "code", None) == 2, exc
             else:
@@ -586,7 +586,7 @@ def test_tune_excludes_a_mismatching_combination_from_best():
             patch.object(pe, "contract", fake_contract), \
             contextlib.redirect_stderr(stderr):
         tune = cli.run_tune(equation=TUNE_EQUATION, shapes=TUNE_SHAPES,
-                            warmup=1, rounds=1,
+                            warmup=1, rounds=1, mode="all",
                             atol=cli.DEFAULT_ATOL, rtol=cli.DEFAULT_RTOL,
                             isolate=False)
         cli.print_tune(tune, verbose=False)

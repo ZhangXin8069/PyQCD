@@ -169,12 +169,18 @@ c = pe.contract("ij,jk->ik", a, b)      # 等价于 a @ b
 > **任何性能都必须以实测为准。本 README 不引用任何加速比、倍率或基准表——
 > 从别处抄来的数字只反映别人的机器、形状与负载。**
 
-`--tune` 是配置表**唯一的写者**。在固定的方程 / 形状 / dtype / 设备 / 后端上，
-它按**有序清单**遍历 `kernel_force × as_equivalence × optimize`（两个可特化分支各 50 组、
-通用分支 49 组；内核顺序 `low → mixed → high → original → dedicated → generic →
-topology → backend`），超过当前 `min_wall_ms` 上界的组直接剪枝，最后只写胜出的一行。
-`low` 与 `mixed` 标注精度损失且不更新 `min_wall_ms`。普通调用只读这张表；
-没有表时只警告一次、打印该配置的 tune 命令，然后照常计算。
+`--tune` 是配置表**唯一的写者**。默认模式是 **`k4o4`**（裸 `--tune`/`true`/`k4o4`），
+继承 `pass`，遍历 `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`；
+`k2o4` 为 `[high,original] × [greedy,branch_1,branch_2,dp]`（继承 `pass`）；
+`k4o4_k1o1` 与 `k2o2_k1o1` 继承 `all` 并附加 `topology × none`（不支持或未匹配则跳过）；
+`k7o7` 直接指向 `pass`、`k7o7_k1o1` 直接指向 `all`；旧 `all` 模式仍是 B1/B2 各 50 组、
+B3 49 组，内核顺序 `low → mixed → high → original → dedicated → generic →
+topology → backend`。在 `k4o4`/`k4o4_k1o1` 中：单精度输入（`complex64`/`float32`）跳过
+`low`/`mixed` 并输出显式 skip 行；双精度输入（`complex128`/`float64`）照测但仅作参考
+（计入 `pyqcd.einsum.record.csv`，不写入 `pyqcd.einsum.profile.csv`，不参与
+`min_wall_ms`，状态标 `reference_only` 且原因明确说明）。超过当前 `min_wall_ms` 上界的组
+直接剪枝，最后只写非仅参考的胜出行。普通调用只读这张表；没有表时只警告一次、打印该配置的
+tune 命令，然后照常计算。
 
 当 `tune=false`（未启用 tune/profile）且未显式指定 `kernel_force` 时，默认路由为
 `mixed + optimize=dp`。每个进程首次走该默认路由时通过 Python `warnings` 输出一次
@@ -215,6 +221,16 @@ python -m pyqcd.einsum.verify_specialized "cadb,menf,ac,em,bd,fn->"
 
 ## 版本变更摘要
 
+* **0.5.21** — 新增 `--tune` 模式：`k4o4`（现为裸 `--tune` 的默认模式：
+  `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`，继承 `pass`）、
+  `k2o4`（`[high,original] × [greedy,branch_1,branch_2,dp]`，继承 `pass`）、
+  `k4o4_k1o1`（继承 `all`，附加 `topology × none`）、`k2o2_k1o1`（继承 `all`，
+  `[high,original] × [greedy,branch_1,branch_2,dp]` 加 `topology × none`），以及直接
+  别名 `k7o7` → `pass`、`k7o7_k1o1` → `all`。在 `k4o4`/`k4o4_k1o1` 中，单精度输入
+  （`complex64`/`float32`）跳过 `low`/`mixed`；双精度输入（`complex128`/`float64`）
+  照测但标为仅参考（`状态=reference_only`，原因明确说明）：计入
+  `pyqcd.einsum.record.csv`，不写入 `pyqcd.einsum.profile.csv`，且不作为
+  `min_wall_ms`/`tune best`。文档、CLI 帮助、契约、skills 与发布元数据同步更新。
 * **0.5.20** — 新增强制内核 `mixed`（分段混合精度：主体收缩降为低精度，仅含缩并维度
   的子项与最后收尾保持双精度）、`low`（单双精度输入均走单精度 dedicated，双精度输入
   整体降档后回转）与 `high`（直接指向 dedicated，保持输入精度）。`--tune` 顺序改为

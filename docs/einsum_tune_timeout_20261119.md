@@ -172,14 +172,20 @@ as_equivalence=True  kernel_force=topology -> OK rel=1.54e-16
 
 | 输入 | 语义 |
 |---|---|
-| 留空（裸 `--tune`）/ `true` / `True` / `all` | **完整模式**：分支探测 → 有序清单（B1/B2 = 50 组、B3 = 49 组）→ `min_wall_ms` 剪枝 → 参照校验 |
-| `pass` | **快速通过**：强制 B3 那条线（49 组、无 `topology`）、`as_equivalence` 全 `false`、`--compare` 全关、不跑参照、不判 MISMATCH，表尾注"pass 模式：跳过数值校验" |
+| 留空（裸 `--tune`）/ `true` / `1` / `yes` / `on` / `k4o4` | **默认模式 k4o4**（继承 `pass`）：`[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`（双精度 16 组；单精度跳过 low/mixed 后 8 组）；`low`/`mixed` 在双精度下仅参考（record 不 profile、不入 min_wall_ms） |
+| `k2o4` | 继承 `pass`：`[high,original] × [greedy,branch_1,branch_2,dp]`（8 组） |
+| `k4o4_k1o1` | 继承 `all`：k4o4 16 组 + `topology × none`；不支持/未匹配则跳过 |
+| `k2o2_k1o1` | 继承 `all`：`[high,original] × [greedy,branch_1,branch_2,dp]` + `topology × none` |
+| `k7o7` / `pass` | 直接指向旧**快速通过**（强制 B3、49 组、无 `topology`、`as_equivalence` 全 `false`、`--compare` 全关、不跑参照、不判 MISMATCH，表尾注"pass 模式：跳过数值校验"） |
+| `k7o7_k1o1` / `all` | 直接指向**完整模式**：分支探测 → 有序清单（B1/B2 = 50 组、B3 = 49 组）→ `min_wall_ms` 剪枝 → 参照校验 |
 | 不给 / `false` / 空串 | 不遍历，只读配置表 |
 
 实测（`ab,bc,cd->ad`，CPU、`--profile false`）：`pass` 模式共 **9 行** `tune init :`
 （其中 `branch probe` / `kernel admission` / `first group` **三对**起止成对，其余
 `mode` / `shapes ok` / `session start` 各一行）、遍历 49 组、末行
-`mode: pass 模式：跳过数值校验`。
+`mode: pass 模式：跳过数值校验`。默认 `k4o4` 继承同一 pass 语义，但只遍历
+`[low,mixed,high,original]×[greedy,branch_1,branch_2,dp]`（双精度 16 组；单精度跳过
+low/mixed 为 8 组），双精度 low/mixed 仅参考并显式标 `reference_only`。
 
 判据：**"不给"≠"给 true"**，而 `_as_bool("pass")` 是 `False`——任何新入口都必须走
 `parse_tune_mode()`（唯一解析点），不要各自把字符串翻成布尔。

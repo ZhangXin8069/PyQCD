@@ -717,12 +717,17 @@ use_blas；callable 与显式路径不缓存，返回值按**只读**复用）�
    一律未命中（量的是被测配置自己的耗时，不是历史命中），写侧**静默不写**（不排队）：
    胜出配置在 `with` 块**之外**写一次。
 2. 锁定键 `(shape, dtype, device, equation, backend)`，遍历其余性能维度：**不是**笛卡尔积，
-   而是**分支化有序清单**（`_tune_axes.tune_plan()`）：共同前缀 `low` → `mixed` → `high` → `original` → `dedicated`
-   → `generic`（每个内核内 `greedy/branch_1/branch_2/dp/branch_all/optimal/none`）→
-   一条分支专属 `topology` → 尾部 `backend`。组数是**冻结口径**：`B1`/`B2` = **50**、
-   `B3` = **49**（`TUNE_PLAN_SIZES`），硬上限 `TUNE_MAX_COMBOS = 60`，超了报用法错误而
-   **绝不静默截断**。`auto` 已从 `kernel_force` 轴删除（2026-11-18）：该轴现在遍历全部
-   八个强制值（`low`/`mixed`/`high`/`original`/`dedicated`/`generic`/`topology`/`backend`）。
+   而是按模式的有序清单（`_tune_axes.tune_plan_for_mode()`）。2026-12-16 起默认模式为
+   **`k4o4`**（裸 `--tune` / `true` / `k4o4`；继承 `pass`）：`[low,mixed,high,original] ×
+   [greedy,branch_1,branch_2,dp]`；`k2o4` 继承 `pass` 为 `[high,original]×4`；
+   `k4o4_k1o1` 继承 `all` 并加 `topology×none`；`k2o2_k1o1` 继承 `all` 为
+   `[high,original]×4 + topology×none`（按用户显式清单）；`k7o7`→`pass`、
+   `k7o7_k1o1`→`all` 直接别名。`all`/`pass` 仍是 **B1/B2=50、B3=49** 的旧冻结清单
+   （`TUNE_PLAN_SIZES`），硬上限 `TUNE_MAX_COMBOS = 60`，超了报用法错误而**绝不静默截断**。
+   dtype 规则：`k4o4`/`k4o4_k1o1` 在单精度输入（complex64/float32）跳过 `low`/`mixed`
+   （显式 skip 行，`planned` 仍计原组数）；在双精度输入（complex128/float64）照测但标
+   `reference_only`（状态 `reference_only(精度损失,仅供参考)` + 原因说明）：计入
+   `record.csv`、**不**写入 `profile.csv`、不参与 `min_wall_ms` 与 `tune_best`。
 3. 单次调用 `timeout` 缺省 **30 s**（`--tune-timeout`）；**异常 / 超时 / MISMATCH 只打印、
    不退出**，继续遍历下一组。缺省路线（每组一个全新解释器）下它是**硬上限**（父进程
    `killpg`）；只有 `PYQCD_EINSUM_TUNE_INPROCESS=1` 才退回**尽力而为上限（best-effort）**

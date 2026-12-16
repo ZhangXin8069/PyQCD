@@ -19,15 +19,23 @@ python -m pyqcd.einsum.test --equation "ab,bc,cd->ad" \
 
 | 形态 | 行为 |
 |---|---|
-| `--tune`（留空）/ `--tune true` | **完整模式**：先探测方程能否特化、等价改写后能否特化，选定分支后按**有序清单**逐组实跑 |
-| `--tune pass` | **快速通过**：直接走 `[if_equivalence=false, if_specialized=false]` 这条线，禁用 `--compare` 与全部与 tune 无关的功能，专注快速、无阻塞 |
+| `--tune`（留空）/ `--tune true` / `--tune k4o4` | **默认模式 k4o4**（继承 `pass`）：`[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`，无分支探测/参照/数值校验 |
+| `--tune k2o4` | 继承 `pass`：`[high,original] × [greedy,branch_1,branch_2,dp]` |
+| `--tune k4o4_k1o1` | 继承 `all`：k4o4 16 组 + `topology × none`（不支持/未匹配则跳过） |
+| `--tune k2o2_k1o1` | 继承 `all`：`[high,original] × [greedy,branch_1,branch_2,dp]` + `topology × none`（按用户显式组清单） |
+| `--tune k7o7` / `--tune pass` | 直接指向旧 `pass` 模式（B3 49 组、无 topology、无参照/校验） |
+| `--tune k7o7_k1o1` / `--tune all` | 直接指向完整 `all` 模式（B1/B2 50 组、B3 49 组） |
 | 不给 `--tune` | 不遍历；无可用配置表时按默认 `mixed + optimize=dp`（首进程调用警告一次并介绍 `low/mixed/high/original` 优劣） |
 
-遍历**不是**笛卡尔积：它按分支走一份**有序**清单（两个可特化分支各 50 组，普通分支
-49 组），顺序为 `low` → `mixed` → `high` → `original` → `dedicated` → `generic` →
-`topology` → `backend`；`low`（单精度 dedicated）与 `mixed`（分段混合精度）标 `精度损失=是`
-且不更新 `min_wall_ms`，剪枝上界由精确档（`high` / `original` 等）确立，`original`
-（`opt_einsum`）是唯一能吃满 `optimize` 七档的路线。任何一组一旦超过
+`k4o4` / `k4o4_k1o1` 的 dtype 规则：单精度输入（`complex64` / `float32`）**跳过**
+`low` / `mixed`（显式 skip 行并计数）；双精度输入（`complex128` / `float64`）照测，
+但性能数据**仅供参考**：计入 `pyqcd.einsum.record.csv`，**不**计入
+`pyqcd.einsum.profile.csv`，**不**作为 `min_wall_ms`，输出 `状态=reference_only(精度损失,仅供参考)`
+并在 `原因=` 中明确写明精度损失与参考口径。`k2o4` / `k2o2_k1o1` 只含 `high` / `original`，无此问题。
+
+`all` / `pass`（及别名 `k7o7_k1o1` / `k7o7`）仍按分支走**有序**清单（B1/B2 50 组、B3 49 组），
+顺序为 `low` → `mixed` → `high` → `original` → `dedicated` → `generic` →
+`topology` → `backend`。任何一组一旦超过
 **当前最快耗时本身**（`min_wall_ms`，1×）就被当场终止，被终止那组的 `原因=` 里给出
 `wall_ms` 与 `min_wall_ms` 两个数。**每一组跑完就实时打一行 `tune comb :`**（序号/总数
 + 三轴配置 + wall_ms + 峰值 + 状态 + 原因原文），不用等整轮结束就知道跑到哪了。
@@ -79,15 +87,15 @@ tune init : mode=all  equation=ab,bc,cd->ad  operands=3  dtype=complex128  devic
 tune init : shapes ok  total_elements=192  est_bytes=0MiB
 tune init : branch probe done  raw_ok=false  equiv_ok=false  branch=B3
 tune init : kernel admission done  unavailable=topology
-tune axes : kernel_force=low,mixed,high,original,dedicated,generic,topology,backend  as_equivalence=false,true  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none  precision_loss=low,mixed
+tune axes : kernel_force=low,mixed,high,original,dedicated,generic,backend  as_equivalence=false  optimize=greedy,branch_1,branch_2,dp,branch_all,optimal,none  precision_loss=low,mixed
 tune branch: branch=B3  raw_ok=false  equiv_ok=false  target_equation=-
 tune plan : planned=49  kept=49  trimmed=0  skipped-kernels=-
 ```
 
-* `tune axes` —— 被遍历的三个轴。`optimize` 只会出现七个叶子
+* `tune axes` —— 本次实际遍历的轴（按模式/准入裁剪后）；`all` 的 `optimize` 只会出现七个叶子
   `greedy` / `optimal` / `dp` / `branch_1` / `branch_2` / `branch_all` / `none`；
-  `kernel_force` 只会出现 `low` / `mixed` / `high` / `original` / `dedicated` / `generic` /
-  `topology` / `backend`；`low` / `mixed` 还带 `精度损失=是`。
+  `kernel_force` 只出现清单中实际存在的内核；`low` / `mixed` 带 `精度损失=是`（单精度
+  k4o4/k4o4_k1o1 中跳过时为 `-`）。
 * `tune branch` —— 方程本身或它的等价写法能否特化，这决定清单里有没有 `topology` 组。
 * `tune plan` —— 计划多少组、经内核准入后还剩多少组；对本形状不可用的内核在这里被
   剔除并如实报告一次，因此"少了一组"不会被误读成静默跳过。
@@ -95,7 +103,8 @@ tune plan : planned=49  kept=49  trimmed=0  skipped-kernels=-
 之后每个实测组各有一行 `tune comb`（三个轴取值、`wall_ms` 与状态 token），末尾是
 `tune best`（胜出组）与 `tune prune`（把慢组截断的动态上界）。状态词表机器可读、
 **从不翻译**：`ok`、`pruned`（比当前上界慢而被剪枝）、`timeout`、`error`、
-`mismatch`（超出容差）、`skip`（该内核对本形状本质上没有路）。
+`mismatch`（超出容差）、`skip`（该内核对本形状本质上没有路或被 dtype 规则跳过）、
+`reference_only`（双精度有损内核，仅供参考；打印为 `reference_only(精度损失,仅供参考)`）。
 
 ## `--tune-timeout` 的执行边界
 

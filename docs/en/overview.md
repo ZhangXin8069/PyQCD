@@ -16,7 +16,7 @@ speed, never results.
 import pyqcd
 import pyqcd.einsum as pe
 
-print(pyqcd.__version__)    # e.g. 0.5.20
+print(pyqcd.__version__)    # e.g. 0.5.21
 print(pe.build_info())      # backend / native_available / native_library
 
 info = pe.build_info()
@@ -89,12 +89,13 @@ The engine can keep a per-equation configuration table with exactly one owner:
   sweep and is never consulted for dispatch (nothing on the hot path reads it; only
   reports and tooling do) — copying a record row into the profile table by hand is how
   you opt into a cheaper configuration.
-* First call without a matching row: by default the engine runs a full `--tune` for
-  that key and then executes; `PYQCD_EINSUM_AUTOTUNE=0` turns that off.
+* First call without a matching row: by default the engine runs `--tune` (default
+  mode `k4o4`) for that key and then executes; `PYQCD_EINSUM_AUTOTUNE=0` turns that off.
 * Performance column: `wall_ms`, the wall clock of the **whole** `contract()` call
   — there is no separate per-step timer.
-* `--tune` takes a value: empty / `true` = full sweep, `pass` = the fast pass that
-  skips compare and equivalence rewriting.
+* `--tune` takes a value: empty / `true` = default `k4o4`, plus `k2o4`,
+  `k4o4_k1o1`, `k2o2_k1o1`, `all`, `pass`, and aliases `k7o7`/`k7o7_k1o1`; see
+  :doc:`performance` for each mode's grid.
 
 See :doc:`performance` for the command, what a sweep prints, and how to read it.
 

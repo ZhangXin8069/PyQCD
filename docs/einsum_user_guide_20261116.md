@@ -6,7 +6,7 @@
 | 项 | 值 |
 |---|---|
 | 适用范围 | `python -m pyqcd.einsum.test`、`python -m pyqcd.einsum.verify_specialized`、`pyqcd.einsum.contract` |
-| 版本基线 | pyqcd 0.5.20（选项与行为按当前实现核对） |
+| 版本基线 | pyqcd 0.5.21（选项与行为按当前实现核对） |
 | 性能口径 | **本文不给出任何性能数字**；一切以你在目标机器上的实测为准 |
 | 已删除的历史名 | `profile.csv`（旧表名）、独立等价表、`--compare` 的 numpy 档、`dim=4` 等长探针与 `--optimize-topology-v2`；本文其余部分不再提 |
 
@@ -85,32 +85,33 @@ python -m pyqcd.einsum.test --equation "ij,jk->ik" --shape "[4,4],[4,4]->[4,4]"
 
 | 项 | 行为 |
 |---|---|
+| 默认模式 | **`k4o4`**（裸 `--tune` / `true` / `1` / `yes` / `on`）：继承 `pass`，`[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`；无分支探测/参照/数值校验 |
+| 其它模式 | `k2o4`（继承 `pass`，`[high,original] × 4`）；`k4o4_k1o1`（继承 `all`，k4o4 16 组 + `topology × none`）；`k2o2_k1o1`（继承 `all`，`[high,original] × 4` + `topology × none`）；`k7o7`→`pass`、`k7o7_k1o1`→`all`（直接别名）；`all` 完整、`pass` 旧快速通过 |
 | 固定不动的维度 | 方程、形状、dtype、设备、后端 |
-| 遍历的三个轴 | `kernel_force × as_equivalence × optimize` |
-| 分支 | 探测得出（不计时）：**B1** 原方程可特化 / **B2** 只有等价写法可特化 / **B3** 都无法特化 |
-| 组数 | **B1、B2 各 50 组；B3 49 组**（冻结口径） |
-| 顺序 | 共同前缀（`low` → `mixed` → `high` → `original` → `dedicated` → `generic`，每个内核内 `greedy → branch_1 → branch_2 → dp → branch_all → optimal → none`）→ 一条分支专属 `topology` → `backend` 尾部（同样 7 个 optimize） |
-| 精度损失 | `low` 与 `mixed` 带精度损失：每组输出 `精度损失=是`，且**不更新** `min_wall_ms` 剪枝上界 |
-| 剪枝 | `min_wall_ms` 上界初值 = `--tune-timeout`；某组单次 `contract()` 超界即**终止该组**（标 `pruned`、绝不写表）并继续下一组；任何一组测到更小耗时都**立刻压低**上界，后续全部按新上界剪枝 |
+| `all` 的遍历 | 探测分支（不计时）：B1 原方程可特化 / B2 只有等价写法可特化 / B3 都无法特化；组数 **B1/B2 各 50、B3 49**；顺序为共同前缀 `low`→`mixed`→`high`→`original`→`dedicated`→`generic`（各 7 个 optimize）→ 分支专属 `topology` → `backend` 7 组 |
+| dtype 规则（k4o4 / k4o4_k1o1） | 单精度输入（`complex64`/`float32`）跳过 `low`/`mixed`（显式 `skip` 行与 `组数=4`）；双精度输入（`complex128`/`float64`）照测但**仅供参考**：写 `pyqcd.einsum.record.csv`、**不写** `pyqcd.einsum.profile.csv`、**不参与** `min_wall_ms`，输出 `状态=reference_only(精度损失,仅供参考)`，`原因=` 明确说明精度损失与参考口径 |
+| 精度损失（其它模式） | `low`/`mixed` 每组输出 `精度损失=是`，且**不更新** `min_wall_ms` 剪枝上界 |
+| 剪枝 | `min_wall_ms` 上界初值 = `--tune-timeout`；某组单次 `contract()` 超界即**终止该组**（标 `pruned`、绝不写表）并继续下一组；可用且非仅参考组测到更小耗时立刻压低上界 |
 | 每组的数 | 沿用 `--warmup` / `--rounds`；该组样本最小值就是写进表里的 `wall_ms` |
-| 表读写 | 整轮在 tune session 里：表**既不读也不写**；结束后只写**胜出的那一组**，并删除同键其它所有行 |
+| 表读写 | 整轮在 tune session 里：表**既不读也不写**；结束后只写**非仅参考胜出组**（每键一行），并删除同键其它所有行；record.csv 收下整轮所有行（含仅参考 low/mixed） |
 | 失败处置 | 抛异常标 `error=`、超 `--tune-timeout` 标 `timeout`、误差超 `--atol`/`--rtol` 标 `MISMATCH`：**只打印、不退出**，不参与选优、不写表 |
 
 ### 3.3 输出怎么读
 
 ```text
-tune comb : 1/50  kernel_force=low  as_equivalence=false  optimize=greedy  backend=numpy  dtype=complex128  device=cpu  精度损失=是  wall_ms=<t1>  peak=<p1>  状态=ok  原因=-
-tune comb : 2/50  kernel_force=low  as_equivalence=false  optimize=branch_1  backend=numpy  dtype=complex128  device=cpu  精度损失=是  wall_ms=<t2>  peak=<p2>  状态=ok  原因=-
-tune comb : 16/50  kernel_force=high  as_equivalence=false  optimize=greedy  backend=numpy  dtype=complex128  device=cpu  精度损失=否  wall_ms=<t_best>  peak=<p3>  状态=ok  原因=-
-tune comb : 17/50  kernel_force=high  as_equivalence=false  optimize=branch_1  backend=numpy  dtype=complex128  device=cpu  精度损失=否  状态=pruned  原因=耗时大于min_wall_ms,此组被终止  wall_ms=<t2>  min_wall_ms=<t_best>
+tune comb : 1/16  kernel_force=low  as_equivalence=false  optimize=greedy  backend=numpy  dtype=complex128  device=cpu  精度损失=是  wall_ms=<t1>  peak=<p1>  状态=reference_only(精度损失,仅供参考)  原因=精度损失内核，性能数据仅供参考：计入 pyqcd.einsum.record.csv，不计入 pyqcd.einsum.profile.csv，且不作为 min_wall_ms (...)
+tune comb : 5/16  kernel_force=mixed  as_equivalence=false  optimize=greedy  backend=numpy  dtype=complex128  device=cpu  精度损失=是  wall_ms=<t2>  peak=<p2>  状态=reference_only(精度损失,仅供参考)  原因=精度损失内核，性能数据仅供参考：计入 pyqcd.einsum.record.csv，不计入 pyqcd.einsum.profile.csv，且不作为 min_wall_ms (...)
+tune comb : 9/16  kernel_force=high  as_equivalence=false  optimize=greedy  backend=numpy  dtype=complex128  device=cpu  精度损失=否  wall_ms=<t_best>  peak=<p3>  状态=ok  原因=-
+tune comb : 10/16  kernel_force=high  as_equivalence=false  optimize=branch_1  backend=numpy  dtype=complex128  device=cpu  精度损失=否  状态=pruned  原因=耗时大于min_wall_ms,此组被终止  wall_ms=<t2>  min_wall_ms=<t_best>
 tune prune: N 组因超过 min_wall_ms 被提前终止；最终上界 min_wall_ms=<t_best>，由 kernel_force=high  as_equivalence=false  optimize=greedy 设定
 tune file : /tmp/xxx/pyqcd.einsum.profile.csv
-tune wrote: kind=config  shape='<shape>'  kernel=mixed  optimize=dp  wall_ms=<t_best2>  note=-
-tune best : kernel_force=mixed  as_equivalence=false  optimize=dp  精度损失=是  wall_ms=<t_best2>
+tune wrote: kind=config  shape='<shape>'  kernel=high  optimize=greedy  wall_ms=<t_best2>  note=-
+tune best : kernel_force=high  as_equivalence=false  optimize=greedy  精度损失=否  wall_ms=<t_best2>
 ```
 
 - `tune comb`：第 n / N 组，**全列逐行打，与 `--verbose` 无关**；`状态` 是
-  `ok` / `pruned` / `error=` / `timeout` / `MISMATCH` 之一。
+  `ok` / `reference_only(精度损失,仅供参考)` / `pruned` / `error=` / `timeout` / `MISMATCH`
+  / `skip` 之一。
 - `tune prune`：剪枝汇总，并点名把上界压到最低的那一组。
 - `tune file` / `tune wrote` / `tune best`：表在哪、写了什么、最优是哪组。
 - `--verbose` 额外给"最快 5 行 + 每个内核最快一行"的速览。
@@ -121,7 +122,7 @@ tune best : kernel_force=mixed  as_equivalence=false  optimize=dp  精度损失=
 
 | 选项 | 缺省 | 含义 |
 |---|---|---|
-| `--tune [all\|pass]` | 关 | `all`（或裸 `--tune`）跑完整遍历；`pass` 跑快速通过模式；`false`/空串关闭 |
+| `--tune [k4o4\|k2o4\|k4o4_k1o1\|k2o2_k1o1\|k7o7\|k7o7_k1o1\|all\|pass\|false]` | 关 | 裸 `--tune`/`true` 默认 **`k4o4`**；`k4o4`/`k2o4` 继承 `pass`，`k4o4_k1o1`/`k2o2_k1o1` 继承 `all`；`k7o7`→`pass`、`k7o7_k1o1`→`all`；`all` 完整、`pass` 旧快速通过；`false`/空串关闭 |
 | `--tune-timeout` | `15` | **每一次** `contract()` 调用的上限秒数；整组窗口为 `15 × (1 + warmup + rounds)` 秒。`0` = 不设上限。超时只跳过该组，绝不中止整轮 |
 | `--tune-budget` | `1000` | 整轮遍历的总时长上限（秒）；用尽即跳过剩余组合并在报告里给出"已测 N/M"。`0` = 不限 |
 | `--compare`（tune 下） | 关 | 不给就不跑参考基准；显式给出时主路径照旧跑一次参考，但不影响遍历维度 |

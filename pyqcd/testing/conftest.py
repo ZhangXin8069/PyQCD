@@ -189,6 +189,11 @@ from pyqcd.testing._einsum_tune_equivalence_contract import (
 from pyqcd.testing._einsum_tune_plan_contract import (
     test_einsum_tune_plan_contracts,
 )
+# 新调参模式（2026-12-16）：默认 k4o4、k2o4、k4o4_k1o1、k2o2_k1o1、k7o7/k7o7_k1o1
+# 别名；单精度跳过 low/mixed；双精度有损行仅参考（record 不 profile、不 min_wall）。
+from pyqcd.testing._einsum_tune_modes_contract import (
+    test_einsum_tune_modes_contracts,
+)
 # `--tune` 报告的**用户实测**三缺陷（2026-11-18）：缺表提示必须复现本次实参（GPU 仍 GPU、
 # `--shape` 带输出段、不替用户加 `--compare`）、准入不过的内核整档 `skip` 而非逐组
 # `error`、`N` 用裁剪后组数、末行 `PASS` 带 `min_wall_ms=` 与 `best=`。
@@ -328,6 +333,7 @@ TESTS = (
     test_einsum_profile_robustness_contracts,
     test_einsum_tune_equivalence_contracts,
     test_einsum_tune_plan_contracts,
+    test_einsum_tune_modes_contracts,
     test_einsum_tune_report_contracts,
     test_einsum_tune_timeout_doc_contracts,
     test_einsum_tune_isolation_contracts,

@@ -146,7 +146,7 @@ def _run_tune(work: str, tag: str, *, unavailable: dict[str, str] | None
         with patch.object(cli, "tune_unavailable_kernels",
                           lambda **kwargs: dict(unavailable or {})):
             tune = cli.run_tune(equation=EQUATION, shapes=SHAPES, warmup=1, rounds=1,
-                                profile=True,
+                                profile=True, mode="all",
                                 profile_kwargs={"profile": True,
                                                 "profile_dir": cache_dir})
         cli.print_tune(tune, "zh-cn", verbose=False)

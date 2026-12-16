@@ -337,9 +337,16 @@ MISS 时本入口会查"换个写法能不能命中特化路径"（`pyqcd/einsum
 - `kernel_force="high"`：直接指向当前后端的 `dedicated`（保持输入精度），
   `last_kernel()['ran'] == "high"`，`attempted` 为具体的 `kupl_dedicated` / `cuda_dedicated`。
 - 二者都走强制内核语义：跑不成抛 `KernelUnavailableError`，不静默回落。
-- tune 网格：`low` 第 1 块、`mixed` 第 2 块、`high` 第 3 块、`original` 第 4 块，其余
-  `dedicated` → `generic` → `topology` → `backend`；B1/B2 = 50、B3 = 49 组；
-  `low`/`mixed` 标 `精度损失=是`（JSON `precision_loss=true`）且不更新 `min_wall_ms`。
+- tune 网格：2026-12-16 起**默认模式 `k4o4`**（裸 `--tune`/`true`/`k4o4`，继承 `pass`）：
+  `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`；`k2o4` = `pass` 继承
+  的 `[high,original]×4`；`k4o4_k1o1` = `all` 继承的 k4o4 16 组 + `topology×none`；
+  `k2o2_k1o1` = `all` 继承的 `[high,original]×4 + topology×none`；`k7o7`→`pass`、
+  `k7o7_k1o1`→`all`；旧 `all`/`pass` 仍 B1/B2=50、B3=49 组，内核顺序
+  `low`→`mixed`→`high`→`original`→`dedicated`→`generic`→`topology`→`backend`。
+  k4o4/k4o4_k1o1 在单精度输入（complex64/float32）跳过 low/mixed（显式 skip 行）；
+  双精度输入（complex128/float64）照测但标 `reference_only`（仅入 record.csv，不写
+  profile.csv、不参与 min_wall_ms/tune_best，状态与原因明确说明）。其余模式下
+  `low`/`mixed` 标 `精度损失=是` 且不更新 `min_wall_ms`。
 
 `LAST_INFO['path']` / `kernel   :` 行里的 `kupl_dedicated`、`cuda_topology` 等**不受影响**：
 那是运行时真实路径名，不是输入。`backend` 与其它取值互斥，且它**不**沿用调用方的
@@ -640,8 +647,9 @@ shape,dtype,device,equation,backend,kernel,optimize,wall_ms,target_equation,oper
   缓存关闭、未命中都**不改写**。`true` / `false` 是显式强制，`force` 供 tune 刷新。
 - **tune 期间缓存关闭**：`tune_session()` 让读一律未命中、写静默不写；`--tune-timeout`
   缺省 15 s、`--tune-budget` 缺省 1000 s，异常 / 超时 / MISMATCH **只打印不退出**；
-  遍历分支化有序清单（`B1/B2 = 50` 组、`B3 = 49` 组），写入选优行并
-  **删同键其它所有行（含更快的历史行）**，防异环境污染。
+  默认 `k4o4`（16 组双精度 / 8 组单精度），`all` 按 `B1/B2=50`、`B3=49` 组遍历；
+  只写非仅参考胜出行并**删同键其它所有行（含更快的历史行）**，防异环境污染；
+  record.csv 收整轮所有行，双精度 low/mixed 标 `reference_only` 不进 profile。
 
 ## 强制工作流
 
@@ -1995,7 +2003,9 @@ applyInitQcd/applyEndQcd` + `qcd_kupl_{topology,dedicated,family}_apply`）；
    覆盖与 `status 4` 两道门，"命中但不可执行"真实存在。
 6. **验收只用三条**：`python -B -m pyqcd.testing._einsum_tune_timeout_doc_contract`（4 项）、
    `--tune` / `--tune pass` / 不给 三种形态各跑一次小方程（`--profile false`）、
-   小形状与大形状各验一次 `rel`（只验小形状会把"参照为 None ⇒ mismatch 恒假"放回去）。
+   小形状与大形状各验一次 `rel`（只验小形状会把"参照为 None ⇒ mismatch 恒假"放回去）；
+   新调参模式用 `_einsum_tune_modes_contract.py` 验 7 项（默认 k4o4、别名、dtype 跳过、
+   仅参考 record/profile/min_wall 口径）。
 
 ## 2026-11-20 增补：original 内核 / 峰值内存 / 记录表 / 自动 tune
 

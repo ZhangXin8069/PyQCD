@@ -13,7 +13,7 @@ pip install -U pyqcd
 import pyqcd
 import pyqcd.einsum as pe
 
-print(pyqcd.__version__)    # e.g. 0.5.20
+print(pyqcd.__version__)    # e.g. 0.5.21
 print(pe.build_info())      # backend / native_available / native_library
 
 info = pe.build_info()
@@ -81,11 +81,11 @@ assert np.allclose(pe.contract_expression("ij,jk->ik", (2, 3), (3, 4))(a, b), a 
 * 参考表：`pyqcd.einsum.record.csv`，同目录、列与配置表相同但多一列
   `peak_memory_mb`。它记录遍历里的**每一组**，且**从不**参与选路（运行时不读它，只有
   报告/工具读）——想换更省内存的配置，就自己把参考表里那一行手工搬进配置表。
-* 第一次调用缺行：缺省会先为该键跑一整轮 `--tune` 再执行；`PYQCD_EINSUM_AUTOTUNE=0`
-  可关闭。
+* 第一次调用缺行：缺省会先为该键跑默认 `--tune`（默认模式 `k4o4`）再执行；
+  `PYQCD_EINSUM_AUTOTUNE=0` 可关闭。
 * 性能列：`wall_ms`，量的是**整个** `contract()` 调用的墙钟——没有单独的逐步计时列。
-* `--tune` 带取值：留空 / `true` = 完整遍历，`pass` = 跳过 compare 与等价改写的快速
-  通过模式。
+* `--tune` 带取值：留空 / `true` 默认 `k4o4`，另有 `k2o4`、`k4o4_k1o1`、
+  `k2o2_k1o1`、`all`、`pass` 与别名 `k7o7`/`k7o7_k1o1`；各模式清单见 :doc:`performance`。
 
 命令、遍历输出与读法见 :doc:`performance`。
 

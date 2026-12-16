@@ -1,6 +1,12 @@
 # 任务书 — pyqcd.einsum 内核 "mixed" / "low" / "high"（v20261215）
 
-> **本版（2026-12-16，发布 0.5.20）**：由 `logs/v20261214.txt` 接续并整合全部最新工作：
+> **本版（2026-12-16，发布 0.5.21）**：由 `logs/v20261214.txt` 接续并整合全部最新工作：
+> - **`--tune` 新调参模式（§13.37，用户 2026-12-16 微调）**：默认模式改为 **`k4o4`**
+>   （裸 `--tune`/`true`，继承 `pass`：`[low,mixed,high,original] ×
+>   [greedy,branch_1,branch_2,dp]`），新增 `k2o4`、`k4o4_k1o1`、`k2o2_k1o1` 与直接
+>   别名 `k7o7`→`pass`、`k7o7_k1o1`→`all`；单精度输入在 k4o4/k4o4_k1o1 跳过 low/mixed；
+>   双精度输入 low/mixed 仅参考（状态/原因明确标注，入 record.csv、不入 profile.csv、
+>   不作 min_wall_ms）；
 > - 新增强制内核 `low`（单精度 dedicated，双精度输入降档后回转）/`high`（直指 dedicated）；
 > - `--tune` 顺序 `low → mixed → high → original → dedicated → generic → topology → backend`
 >   （B1/B2=50、B3=49、`TUNE_MAX_COMBOS=60`），`low`/`mixed` 标 `精度损失=是` 且不更新
@@ -57,7 +63,7 @@
 >   = **2.42×/2.17×**，峰值 **1475.6/3997 MiB = 0.369×**（仍 ≤50%；§13.33 批 3+1 为
 >   0.723 s/2.09×、0.370×，2 路为 0.755 s/0.248×）；
 > - 全量回归 155 passed / 4 skipped / 7 failed（7 项为既有/环境基线）。
-> 历史章节与 §13.1–§13.18 全部保留备查；最新改动见 §13.15–§13.36。
+> 历史章节与 §13.1–§13.18 全部保留备查；最新改动见 §13.15–§13.38。
 > 监控器：本文件是唯一权威任务书。
 
 > 本文件是本次任务的**唯一权威任务书**：目标、验收、设计、进度、证据都写在这里。
@@ -341,11 +347,12 @@ RuntimeError: CUDA error: HIPBLAS_STATUS_ALLOC_FAILED when calling `hipblasCreat
 
 ## 8. 下一步（监控器醒来先看这里）
 
-> **状态（2026-12-16 发布完成，§13.36）**：§0–§13.36 的验收（A1–A9）、收尾补充/更正、
-> 默认路由、CPU/DCU 优化与 **PyQCD 0.5.20 发布**（commit `20d80a13`、tag `stab59`、
-> PyPI/GitLab/Gitee 同步）均已完成；全量回归 155 passed / 4 skipped / 7 failed（7 项
-> 为既有/环境基线）。**无未完成硬性任务或已验证的新收益方向；除非用户给出新目标，
-> 保持发布状态、不继续改动。** 以下为已完成工作的索引（保留备查）：
+> **状态（2026-12-16 发布完成，§13.38）**：§0–§13.38 的验收（A1–A9）、收尾补充/更正、
+> 默认路由、CPU/DCU 优化、**`--tune` 新模式（默认 k4o4，§13.37）** 与 **PyQCD 0.5.21
+> 发布**（tag `stab60`，PyPI/GitLab/Gitee 同步）均已完成；全量回归 156 passed /
+> 4 skipped / 7 failed（7 项为既有/环境基线，+1 为本轮新增 tune 模式契约）。
+> **无未完成硬性任务或已验证的新收益方向；除非用户给出新目标，保持发布状态。**
+> 以下为已完成工作的索引（保留备查）：
 
 1. **DCU `production`（4.1 GB 输入主导）**：已由 §13.19 融合 c128→c64 首步 GEMM +
    e 轴 4 块切片解决——`mixed:auto:greedy` 0.010 s vs opt best 0.024 s = **2.36×**，
@@ -2266,3 +2273,75 @@ _einsum_tune_stage_contract` 与 CLI 契约另行定向复跑 8/8 与 51+5 全�
   native wheel 平台标签与 KUPL/CUDA 导出、双语文档示例与 Sphinx -W、docs 版本钉 0.5.20）；
 - **Git 发布**：提交 `release: publish PyQCD 0.5.20`，annotated tag `stab59`
   （`follow stab58, ...; [claude].`），推送 GitLab 与 Gitee。
+
+
+### 13.37 `--tune` 新模式与默认 `k4o4`（2026-12-16）
+
+用户新增六种 tune 模式并要求 `k4o4` 成为默认：
+
+| 模式 | 继承 | 原始组合清单 | 说明 |
+|---|---|---|---|
+| `k4o4`（默认） | `pass` | `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`（16 组） | 裸 `--tune` / `true` / `1` / `yes` / `on` / `k4o4` 均归一为此模式 |
+| `k2o4` | `pass` | `[high,original] × [greedy,branch_1,branch_2,dp]`（8 组） | 无 topology、无参照/数值校验 |
+| `k4o4_k1o1` | `all` | k4o4 16 组 + `topology × none`（17 组；B2 `as_equivalence=true`） | 分支探测 + 准入；topology 不支持/未匹配（含 B3）输出 skip 行 |
+| `k2o2_k1o1` | `all` | 按用户显式清单 `[high,original] × [greedy,branch_1,branch_2,dp]` + `topology × none`（9 组） | 名字按用户命名，组清单按显式公式 |
+| `k7o7` | 直接指向 `pass` | 旧 pass 清单（B3 49 组） | `parse_tune_mode("k7o7") == "pass"` |
+| `k7o7_k1o1` | 直接指向 `all` | 旧 all 清单（B1/B2 50、B3 49 组） | `parse_tune_mode("k7o7_k1o1") == "all"` |
+
+`k4o4` / `k4o4_k1o1` 的 dtype 规则（实现于 `_tune_axes._mode_plan` + `run_tune`）：
+- 单精度输入（`complex64` / `float32`）：`low` / `mixed` **跳过**，不进入 `rows`；
+  输出显式 `skipped-kernels` skip 行（每个内核 `combos=4`、`状态=skip`、原因写明精度
+  损失/单精度跳过），`planned=16(17)`、`trimmed=8`（另 topology 1）。
+- 双精度输入（`complex128` / `float64`）：`low` / `mixed` 照测但标记
+  `reference_only=True`：`status=reference_only`，打印
+  `状态=reference_only(精度损失,仅供参考)`，`原因=` 写明“精度损失内核，性能数据仅供
+  参考：计入 pyqcd.einsum.record.csv，不计入 pyqcd.einsum.profile.csv，且不作为
+  min_wall_ms”（含英文关键词）；**计入 record.csv、不写入 profile.csv**（`tune_best`
+  排除 reference_only，profile 只写非仅参考 winner）、`min_wall_ms` 不更新。
+- 新状态常量 `TUNE_STATUS_REFERENCE="reference_only"`、
+  `TUNE_REFERENCE_ONLY_REASON`、`TUNE_MODE_K4O4` 等常量与
+  `tune_plan_for_mode()` 已导出；`run_tune` 默认 `mode=TUNE_MODE_DEFAULT`（k4o4）；
+  `axes` 按实际 combos 报告；`help.tune` 与错误文案同步。
+
+**契约**：新增 `pyqcd/testing/_einsum_tune_modes_contract.py`（**8 项**，已登记 conftest）：
+别名/默认解析、模式清单逐项顺序、k4o4 双精度仅参考（record/profile/min_wall/状态
+原因中文关键词）、k4o4 单精度跳过 low/mixed、k2o4 pass 语义、k4o4_k1o1 topology skip
+与仅参考、k2o2_k1o1 清单/单精度 skip、大形状 self-reference 先取到有损首组时非有损组
+不被误判 MISMATCH（`reference_from_lossy` 在首个非有损组到来时切换自洽参照）。已有 tune 契约按旧语义显式传 `mode="all"` 或
+更新默认网格断言：
+`_einsum_tune_plan_contract` 4/4、`_einsum_tune_modes_contract` 8/8、
+`_einsum_tune_report_contract` 4/4、`_einsum_tune_equivalence_contract` 6/6、
+`_einsum_tune_isolation_contract` 7/7、`_einsum_tune_stage_contract` 8/8、
+`_einsum_timing_compare_contract` 7 passed+3 skipped、
+`_einsum_record_table_contract` 7/7、`_einsum_tune_gate_contract` 4/4、
+`_einsum_tune_timeout_doc_contract` 4/4；docs_examples 中英文各 19 ok/1 skipped。
+
+**文档/技能同步**：README 中英、docs/en|zh performance/overview/install/appendix、
+用户指南、`docs/einsum_tune_timeout_20261119.md`、`pyqcd/einsum/AGENTS.md`（§9.1f）、
+`skills/pyqcd-einsum/SKILL.md` 与 `pyqcd/einsum/test.py` 模块 docstring/帮助文案均已
+更新；版本号三处同步 0.5.21（`__native_version__` 仍 0.1.0）。
+
+**最终干净全量回归**（`data/tmp/full_regression_20261216r.log`）：**156 passed /
+4 skipped / 7 failed**（7 项为既有/环境基线，较 0.5.20 的 155/4/7 恰好多 1 项即本轮
+新增 `_einsum_tune_modes_contract`；`_release_metadata_contract` 在 0.5.21 下通过）。
+
+
+### 13.38 发布 PyQCD 0.5.21（2026-12-16）
+
+- 版本三处同步 0.5.20→0.5.21：`pyproject.toml`、`pyqcd/__init__.py`、
+  `pyqcd/einsum/_version.py`（`__native_version__=0.1.0` 不变）；README 中英新增
+  0.5.21 摘要；docs/en|zh install/overview/appendix 与用户指南版本基线同步；
+- 发布检查 `python -B -m pyqcd.testing.release_check --offline`：**16/16**（版本一致、
+  fresh sdist 内容/无绝对路径、twine check、native wheel 平台标签与 KUPL/CUDA 导出、
+  双语文档示例与 Sphinx -W、docs 版本钉 0.5.21）；
+- sdist：`dist/pyqcd-0.5.21.tar.gz`，**3,393,913 bytes**，SHA-256
+  `2c2c55550f5d9ba407af4c7be024a9b388bf71b0b6000be47c6c36424a9dc22a`，16 包 / 206
+  条目，无 `pyqcd.testing`、`.so`、`AGENTS.md`、`data/tmp` 与绝对路径；`twine check`
+  PASSED；PyPI 上传成功（`https://pypi.org/project/pyqcd/0.5.21/`），simple index
+  ~5 s 可见且 JSON 单 sdist 哈希与本地一致；
+- 干净 venv 复验（`https://pypi.org/simple`，`pip install "h5py<3.13"
+  "pyqcd==0.5.21"`；CDN 首次约数秒后可见）：`pyqcd.__file__` 在 site-packages，
+  版本 0.5.21，`backend=kupl`、`opt_cost=48.0`、`specializations=8638`，新 tune 默认
+  `parse_tune_mode(None)=="k4o4"`、`k7o7`→`pass`、`k7o7_k1o1`→`all` 均通过；
+- Git：release commit `release: publish PyQCD 0.5.21`，annotated tag `stab60`
+  （`follow stab59, ...; [claude].`），推送 GitLab 与 Gitee 并核实 `main` 与 tag。

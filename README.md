@@ -182,15 +182,22 @@ The public surface mirrors `opt_einsum`: `contract`, `contract_path`,
 > quotes no speed-ups, no ratios and no benchmark tables — any number copied from
 > elsewhere is about someone else's machine, shapes and load.**
 
-`--tune` is the **only writer** of the configuration table. On a fixed equation /
-shape / dtype / device / backend it walks an *ordered* list of
-`kernel_force × as_equivalence × optimize` combinations (50 groups for the two
-specialisable branches, 49 for the generic one; kernel order `low → mixed → high →
-original → dedicated → generic → topology → backend`), prunes any group slower than the
-current `min_wall_ms` bound, and writes the single winning row. `low` and `mixed` are
-marked as carrying precision loss and never update `min_wall_ms`. Ordinary calls
-only read that table; with no table they warn once, print the tune command for the
-key, and continue unchanged.
+`--tune` is the **only writer** of the configuration table. Its default mode is
+`k4o4` (bare `--tune` / `true` / `k4o4`), which inherits `pass` and walks
+`[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`. `k2o4` runs
+`[high,original] × [greedy,branch_1,branch_2,dp]` (inherits `pass`); `k4o4_k1o1`
+and `k2o2_k1o1` inherit `all` and add `topology × none` (skipped when unsupported or
+unmatched); `k7o7` points directly to `pass` and `k7o7_k1o1` directly to `all`; the
+legacy full `all` mode still walks 50 groups for B1/B2 and 49 for B3 with kernel order
+`low → mixed → high → original → dedicated → generic → topology → backend`. In
+`k4o4`/`k4o4_k1o1`, single-precision inputs (`complex64`/`float32`) skip `low`/`mixed`
+with explicit skip rows, while double-precision inputs measure them as reference-only
+data (recorded in `pyqcd.einsum.record.csv`, never written to
+`pyqcd.einsum.profile.csv`, excluded from `min_wall_ms`, and labelled
+`reference_only` with an explicit reason). Any slower group is pruned against the
+current `min_wall_ms` bound and only the non-reference winner is written. Ordinary
+calls only read that table; with no table they warn once, print the tune command for
+the key, and continue unchanged.
 
 With `tune=false` (tune/profile disabled) and no explicit `kernel_force`, the default
 route is `mixed + optimize=dp`. The first such call in each process warns once through
@@ -238,6 +245,18 @@ send it back to the generic path. For what actually ran, read the `route` /
 
 ## Version summary
 
+* **0.5.21** — adds the new `--tune` modes: `k4o4` (now the default for bare
+  `--tune`: `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`, inheriting
+  `pass`), `k2o4` (`[high,original] × [greedy,branch_1,branch_2,dp]`, inheriting
+  `pass`), `k4o4_k1o1` (inheriting `all`, adding `topology × none`),
+  `k2o2_k1o1` (inheriting `all`, `[high,original] × [greedy,branch_1,branch_2,dp]`
+  plus `topology × none`), and the direct aliases `k7o7` → `pass` /
+  `k7o7_k1o1` → `all`. In `k4o4` / `k4o4_k1o1`, single-precision inputs
+  (`complex64` / `float32`) skip `low` / `mixed`, while double-precision inputs
+  measure them as reference-only rows (`status=reference_only`, explicit reason):
+  recorded in `pyqcd.einsum.record.csv`, never written to
+  `pyqcd.einsum.profile.csv`, and excluded from `min_wall_ms` / `tune best`.
+  Documentation, CLI help, contracts, skills and release metadata are updated.
 * **0.5.20** — adds the forced kernels `mixed` (piecewise mixed precision: the
   contraction body runs in the lower precision while operands containing only
   contracted dimensions and the final combination stay double precision), `low`

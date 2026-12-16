@@ -30,7 +30,11 @@ __all__ = [
     "TUNE_BRANCH_NONE", "TUNE_BRANCH_LABELS", "TUNE_KERNEL_FORCE",
     "TUNE_AS_EQUIVALENCE", "TUNE_OPTIMIZERS", "TUNE_PREFIX", "TUNE_TAIL",
     "TUNE_BRANCH_EXTRA", "TUNE_PLAN_SIZES", "TUNE_LOSSY_KERNELS",
-    "is_lossy_kernel", "tune_plan", "tune_plan_size",
+    "TUNE_MODE_ALL", "TUNE_MODE_PASS", "TUNE_MODE_K4O4", "TUNE_MODE_K2O4",
+    "TUNE_MODE_K4O4_K1O1", "TUNE_MODE_K2O2_K1O1", "TUNE_MODE_K7O7",
+    "TUNE_MODE_K7O7_K1O1", "TUNE_MODES", "TUNE_MODE_DEFAULT",
+    "TUNE_KERNEL4", "TUNE_KERNEL2", "TUNE_OPTIMIZERS4",
+    "is_lossy_kernel", "tune_plan", "tune_plan_size", "tune_plan_for_mode",
     "plan_without", "trimmed_plan_size", "TERMINATION_MESSAGE", "MIN_WALL_FACTOR",
     "prune_reason", "MinWall",
 ]
@@ -110,6 +114,83 @@ def tune_plan(branch: str) -> list[tuple[str, str, str]]:
         raise ValueError(
             f"unknown tune branch {branch!r} (have {', '.join(TUNE_BRANCHES)})")
     return list(TUNE_PREFIX) + list(TUNE_BRANCH_EXTRA[key]) + list(TUNE_TAIL)
+
+
+
+# ---------------------------------------------------------------------------
+# 调的“模式”与它们的组合清单（2026-12-16 新增）
+# ---------------------------------------------------------------------------
+#: ``--tune`` 的模式名（与 ``test.parse_tune_mode`` 的稳定名一致）。
+TUNE_MODE_ALL = "all"
+TUNE_MODE_PASS = "pass"
+TUNE_MODE_K4O4 = "k4o4"
+TUNE_MODE_K2O4 = "k2o4"
+TUNE_MODE_K4O4_K1O1 = "k4o4_k1o1"
+TUNE_MODE_K2O2_K1O1 = "k2o2_k1o1"
+TUNE_MODE_K7O7 = "k7o7"
+TUNE_MODE_K7O7_K1O1 = "k7o7_k1o1"
+#: 用户可写的模式（解析入口还会把 ``k7o7`` / ``k7o7_k1o1`` 直接别名到
+#: ``pass`` / ``all``；这里列出两者以便文档与错误提示完整）。
+TUNE_MODES = (TUNE_MODE_K4O4, TUNE_MODE_K2O4, TUNE_MODE_K4O4_K1O1,
+              TUNE_MODE_K2O2_K1O1, TUNE_MODE_K7O7, TUNE_MODE_K7O7_K1O1,
+              TUNE_MODE_ALL, TUNE_MODE_PASS)
+#: 未指定模式时的默认值（用户 2026-12-16 指定：``k4o4``）。
+TUNE_MODE_DEFAULT = TUNE_MODE_K4O4
+#: 四个主要内核与四个优化器（新速测模式的固定轴）。
+TUNE_KERNEL4 = ("low", "mixed", "high", "original")
+TUNE_KERNEL2 = ("high", "original")
+TUNE_OPTIMIZERS4 = ("greedy", "branch_1", "branch_2", "dp")
+
+
+def _mode_plan(mode: str, branch: str) -> list[tuple[str, str, str]]:
+    """新调参模式的原始组合清单（不含 dtype 跳过/准入裁剪）。
+
+    - ``k4o4``：``[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]``
+      （继承 ``pass``：``as_equivalence=false``，无 topology，无参照）；
+    - ``k2o4``：``[high,original] × [greedy,branch_1,branch_2,dp]``（继承 ``pass``）；
+    - ``k4o4_k1o1``：``k4o4`` 的 16 组 + ``topology × none`` 一组（继承 ``all``）；
+      ``topology`` 在 B2 用 ``as_equivalence=true``，B1/B3 用 ``false``，B3 或原生不
+      支持时由准入阶段跳过；
+    - ``k2o2_k1o1``：按用户给出的清单
+      ``[high,original] × [greedy,branch_1,branch_2,dp]`` + ``topology × none``
+      （继承 ``all``；名字保留用户命名，组列表以显式公式为准）；
+    - ``k7o7`` / ``pass`` 与 ``k7o7_k1o1`` / ``all`` 直接复用旧清单。
+
+    返回**原始**清单；``k4o4`` / ``k4o4_k1o1`` 在单精度输入上对 ``low`` / ``mixed``
+    的跳过以及双精度下的“仅参考”语义由 ``test.run_tune`` 按 dtype 处理（本模块只做
+    纯数据清单）。
+    """
+    key = str(mode).strip().lower()
+    if key == TUNE_MODE_K7O7_K1O1:
+        key = TUNE_MODE_ALL
+    elif key == TUNE_MODE_K7O7:
+        key = TUNE_MODE_PASS
+    if key == TUNE_MODE_ALL:
+        return tune_plan(branch)
+    if key == TUNE_MODE_PASS:
+        return tune_plan(TUNE_BRANCH_NONE)
+    if key == TUNE_MODE_K4O4:
+        return [(kernel, "false", opt) for kernel in TUNE_KERNEL4
+                for opt in TUNE_OPTIMIZERS4]
+    if key == TUNE_MODE_K2O4:
+        return [(kernel, "false", opt) for kernel in TUNE_KERNEL2
+                for opt in TUNE_OPTIMIZERS4]
+    if key in (TUNE_MODE_K4O4_K1O1, TUNE_MODE_K2O2_K1O1):
+        kernels = (TUNE_KERNEL4 if key == TUNE_MODE_K4O4_K1O1
+                   else TUNE_KERNEL2)
+        combos = [(kernel, "false", opt) for kernel in kernels
+                  for opt in TUNE_OPTIMIZERS4]
+        equiv = "true" if branch == TUNE_BRANCH_EQUIVALENT else "false"
+        combos.append(("topology", equiv, "none"))
+        return combos
+    raise ValueError(
+        f"unknown tune mode {mode!r} (have {', '.join(TUNE_MODES)})")
+
+
+def tune_plan_for_mode(mode: str, branch: str = TUNE_BRANCH_NONE
+                       ) -> list[tuple[str, str, str]]:
+    """按模式返回原始有序清单（供 CLI/测试直接查询；跳过规则由调用方按 dtype 处理）。"""
+    return _mode_plan(mode, str(branch).strip())
 
 
 def tune_plan_size(branch: str) -> int:
