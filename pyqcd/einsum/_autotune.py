@@ -195,7 +195,7 @@ def _run_locked(*, key: Mapping[str, Any], subscripts: str,
         runner(equation=subscripts, shapes=shapes, device=device_text,
                dtype=dtype_text, backend=backend_text,
                language=language)
-    except Exception as exc:                     # noqa: BLE001 - 优化失败不该让调用失败
+    except (Exception, SystemExit) as exc:       # noqa: BLE001 - 优化失败不该让调用失败
         print(f"[pyqcd.einsum] 自动 tune 未完成（{type(exc).__name__}: {exc}），"
               f"本次按未命中执行。", file=sys.stderr, flush=True)
         return False

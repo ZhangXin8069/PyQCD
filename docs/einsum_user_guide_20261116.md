@@ -6,7 +6,7 @@
 | 项 | 值 |
 |---|---|
 | 适用范围 | `python -m pyqcd.einsum.test`、`python -m pyqcd.einsum.verify_specialized`、`pyqcd.einsum.contract` |
-| 版本基线 | pyqcd 0.5.21（选项与行为按当前实现核对） |
+| 版本基线 | pyqcd 0.5.22（选项与行为按当前实现核对） |
 | 性能口径 | **本文不给出任何性能数字**；一切以你在目标机器上的实测为准 |
 | 已删除的历史名 | `profile.csv`（旧表名）、独立等价表、`--compare` 的 numpy 档、`dim=4` 等长探针与 `--optimize-topology-v2`；本文其余部分不再提 |
 

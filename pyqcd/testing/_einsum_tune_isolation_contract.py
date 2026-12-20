@@ -224,6 +224,43 @@ def test_in_group_pruning_still_runs_inside_the_child() -> None:
     assert float(observation["pruned_min_wall_ms"]) == 0.0, observation
 
 
+def test_subprocess_warmup_is_not_pruned_by_min_wall() -> None:
+    """契约 6/6：warmup 调用不参与 ``min_wall_ms`` 剪枝。
+
+    子进程路线每组都是全新解释器，首次调用要付设备/运行时懒初始化开销（DCU
+    torch 实测约 2.2–2.5 s）。若 warmup 也按当前最快组的 ``min_wall_ms`` 剪枝，
+    首组之后的所有候选都会在冷启动那一调被误杀，根本进不到 rounds 取最小值。
+    这里把第一次调用人为拖慢到超过 ``min_wall_ms``，后续调用很快：状态必须是
+    ``ok`` 且样本最小值来自 rounds，而不是在 warmup 就 ``pruned``。
+    """
+    import numpy as np
+
+    import pyqcd.einsum as pe
+
+    scratch = _Scratch()
+    calls = {"count": 0}
+    original = pe.contract
+
+    def fake_contract(equation, *operands, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            time.sleep(0.2)
+        return np.matmul(operands[0], operands[1])
+
+    try:
+        job = _job(scratch.operands(), warmup=1, rounds=2, min_wall_ms=30.0)
+        with patch.object(pe, "contract", fake_contract):
+            observation = _tune_worker.run_job(job, mark_ready=lambda: None)
+    finally:
+        scratch.close()
+
+    assert observation["status"] == "ok", observation
+    assert calls["count"] == 3, ("warmup 1 + rounds 2 都应真的执行", calls)
+    assert float(observation["minimum_s"]) * 1000.0 < 30.0, observation
+    assert observation is not None
+    del original
+
+
 def test_isolation_default_is_subprocess_and_env_can_opt_out() -> None:
     """契约 0/5：**缺省**走子进程；只有显式 ``PYQCD_EINSUM_TUNE_INPROCESS=1`` 才退回。"""
     saved = os.environ.pop(_tune_runner.INPROCESS_ENV, None)
@@ -313,6 +350,7 @@ TESTS = (
     test_startup_cost_is_reported_separately_from_wall_time,
     test_child_crash_is_an_error_not_a_timeout,
     test_in_group_pruning_still_runs_inside_the_child,
+    test_subprocess_warmup_is_not_pruned_by_min_wall,
     test_subprocess_groups_never_read_the_profile_table,
 )
 

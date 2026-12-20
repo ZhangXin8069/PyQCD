@@ -728,6 +728,28 @@ use_blas；callable 与显式路径不缓存，返回值按**只读**复用）�
    （显式 skip 行，`planned` 仍计原组数）；在双精度输入（complex128/float64）照测但标
    `reference_only`（状态 `reference_only(精度损失,仅供参考)` + 原因说明）：计入
    `record.csv`、**不**写入 `profile.csv`、不参与 `min_wall_ms` 与 `tune_best`。
+   **torch 后端自动 tune（2026-12-21 修复）**：`_xp_for_device(device, lang,
+   backend=)` 对 `backend="torch"` 返回 torch 模块并校验 CUDA/HIP 可用；`_make_operands(
+   ..., device=)` 生成目标设备 torch 张量（保留 numpy host 供 staging/参照），
+   `_effective_warmup` 按真实 operands 判定加速设备，`_memory_snapshot` 支持 torch 显存；
+   `_autotune._run_locked` 捕获 `(Exception, SystemExit)` 避免 `UsageError` 杀进程。
+   此前 `torch + device=gpu` 会自动 tune 走 `import cupy` 失败（DCU 无 cupy 时退出码2）；
+   修复后 DCU 默认 auto-tune 正常以 torch HIP 子进程执行 `k4o4`。注意默认子进程隔离在
+   DCU 上每组启动/载入约 16–26s（`tune init` 中可见），这是真实 tune 开销。
+   **warmup 剪枝缺陷（2026-12-21 修复）**：子进程隔离每组都是全新解释器，首次调用
+   要付设备运行时/内核懒初始化（DCU torch 实测约 2.2–2.5 s）。旧实现把 `min_wall_ms`
+   剪枝也施加在 `warmup` 调用上：首个进入上界的 `high:greedy` 在初始 cutoff 15 s 下
+   吸收冷启动后测到 53.3 ms 并把上界压低，其后所有组在 warmup 第一次调用就因 ~2.5 s
+   超过 53.3 ms 被 `Pruned`，从未进入 rounds 取最小值（日志把冷启动耗时记成
+   `original`/`high` 的 2.1–4.5 s，profile 永远停在首组 `high:greedy`）。现
+   `_tune_worker.measured(prune=False)` 在 warmup 不剪枝、只在 warmup 后的 rounds 应用
+   `min_wall_ms`；进程内 `test._timed(..., warmup_call=...)` 同口径。回归契约：
+   `_einsum_tune_isolation_contract`（新增 `test_subprocess_warmup_is_not_pruned_by_min_wall`）。
+   实测验证（DCU complex128 PJN-A，作业 132143382）：修复后 `high:branch_1/2/dp`
+   60.09/59.93/60.11 ms、`original:greedy/branch_1/branch_2/dp`
+   132.59/137.59/96.21/39.73 ms，profile winner 从 `high:greedy`(53.3 ms) 变为
+   `original:dp`(39.73 ms)，稳态 min 从 54.09 ms 降到 41.32 ms；旧记录里的
+   2526–4509 ms 确为冷启动 warmup 而非稳态。
 3. 单次调用 `timeout` 缺省 **30 s**（`--tune-timeout`）；**异常 / 超时 / MISMATCH 只打印、
    不退出**，继续遍历下一组。缺省路线（每组一个全新解释器）下它是**硬上限**（父进程
    `killpg`）；只有 `PYQCD_EINSUM_TUNE_INPROCESS=1` 才退回**尽力而为上限（best-effort）**

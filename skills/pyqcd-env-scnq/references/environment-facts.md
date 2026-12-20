@@ -205,3 +205,38 @@ $HOME/quda-build/venv-torch/bin/python -c \
   `PYQCD_EINSUM_AUTOTUNE=0` 时另起一轮 tune，测试脚本应设该环境变量避免几十秒 tune）。
 - 发布门（`python -m pyqcd.testing.release_check --offline`）16/16：
   sdist/twine/native wheel KUPL 导出、双语文档示例与 Sphinx -W、docs 版本号 0.5.20 全通过。
+
+
+## 8. DCU 生产默认 tune 实测（2026-12-21，§13.39）
+
+- `refer/sush/runs/benchmark-production.py` 在 kshdtest01 上用 `--backend torch`
+  跑 10 个真实生产场景（sush PJN 3pt/block/2pt/bubble + 用户 16 算子 + donghx flowed），
+  生产默认 `PYQCD_EINSUM_PROFILE`/`PYQCD_EINSUM_AUTOTUNE` 开启；首次调用自动
+  `k4o4` tune 并写 profile，首调含 tune（DCU complex128 317–534s/场景，主体为每组
+  子进程启动/载入约 16–26s；budget=1000s 会截断超长场景）。原 `_xp_for_device("gpu")`
+  在 torch 后端误走 cupy 导致 `UsageError`（exit 2），已修复为按 backend=torch 生成
+  torch CUDA/HIP 张量并让 `_autotune` 兜住 SystemExit。实测原始 JSON/日志/summary 在
+  `refer/sush/runs/`；DCU 默认 tuned 结果与 CPU 一样如实记录，含部分 <1×场景（k4o4
+  将双精度 low/mixed 仅作参考不入 profile，且 opt_einsum 基线是预编译表达式）。
+- **2026-12-21 修正（重要）**：上述旧 DCU tuned 结果受 tune 剪枝缺陷污染，不可作为
+  真实 tune 矩阵。根因：子进程路线每组全新解释器首调有约 2.2–2.5 s 设备初始化开销，
+  而旧 `_tune_worker` 在 warmup 期间也检查 `min_wall_ms`；首组 `high:greedy` 在初始
+  15 s cutoff 下吸收冷启动后测到 53.3 ms 并把上界压低，后续所有组在 warmup 第一次
+  调用就被 `Pruned`，从未测到稳态（旧日志 original 的 2526–4509 ms 是冷启动值）。
+  修复：warmup 调用 `pruned=False`，只在 rounds 应用 `min_wall_ms`（进程内路线同）。
+  验证作业 `132143382`（`e08r3n07`，DCU complex128 `sush_pjn3pt_u3_a`，输出
+  `production-benchmark-dcu-complex128-verify-warmupfix-20261221.{json,log}`）：
+  `high:branch_1/2/dp`=60.09/59.93/60.11 ms、`original:greedy/branch_1/branch_2/dp`=
+  132.59/137.59/96.21/39.73 ms，profile winner=`original:dp`(39.73 ms)，稳态
+  `pyqcd:default` min=41.32 ms（旧 54.09 ms），opt_einsum expression dp=29.69 ms
+  （仍 0.72×，但差距已还原为 real per-call direct contract/规划开销而非冷启动）。
+  旧 DCU 全量矩阵须在修复后重跑；新增回归契约
+  `_einsum_tune_isolation_contract::test_subprocess_warmup_is_not_pruned_by_min_wall`。
+- **完整修复后复测（2026-12-21 03:30）**：作业 132144768（CPU c128）、132144770
+  （CPU c64）、132144774（DCU c128）、132144778（DCU c64），各 10/10 场景完成；
+  输出 `production-benchmark-*-20261221-rerun.{json,log}`、对应 `-rerun-profiles/`、
+  `production-benchmark-summary-20261221-rerun.md`。DCU c128 winner 由旧 `high:greedy`
+  变为 `original:*`（A `original:dp` 39.654 ms，steady 40.422 ms vs opt 29.964 ms 0.74×；
+  B-D 57.1–59.5 ms vs 50.5–51.0 ms 0.85–0.88×）；DCU c64 B-D 也变为 `original`
+  （26.6–28.0 ms，0.83–0.87×），A 仍 `high:greedy` 24.106 ms（0.47×）；CPU c128
+  bubble winner `high:dp` 7.259 ms（6.13×），CPU c64 mu `original:dp`。

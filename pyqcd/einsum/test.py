@@ -1445,6 +1445,14 @@ MESSAGES: dict[str, dict[str, str]] = {
         "zh": ("--device gpu 但本进程看不到任何 CUDA 设备"
                "（检查 CUDA_VISIBLE_DEVICES / 驱动）"),
     },
+    "error.torch_import": {
+        "en": "--backend torch is unavailable: {exc_type}: {exc}",
+        "zh": "--backend torch 不可用：{exc_type}: {exc}",
+    },
+    "error.torch_no_device": {
+        "en": "--backend torch with --device gpu sees no CUDA/HIP device",
+        "zh": "--backend torch + --device gpu 但本进程看不到 CUDA/HIP 设备",
+    },
     "error.dtype": {
         "en": "--dtype must be one of {values}, got {value!r}",
         "zh": "--dtype 必须是 {values} 之一，得到 {value!r}",
@@ -1864,8 +1872,33 @@ def _validate_against_equation(equation: str, shapes: Sequence[tuple[int, ...]],
 
 
 # ── 设备与张量 ──────────────────────────────────────────────────────────────
-def _xp_for_device(device: str, language: str = "zh"):
-    """返回该设备对应的数组模块（numpy 或 cupy）。"""
+def _xp_for_device(device: str, language: str = "zh", *,
+                   backend: str | None = None):
+    """返回该设备/后端对应的数组模块（numpy、cupy 或 torch）。
+
+    ``backend="torch"`` 必须显式识别：torch 张量在 DCU/CUDA 上走 ``torch.cuda``
+    （DCU 经 HIP 兼容层），不能退回 cupy；否则自动 tune 在只有 torch 的 DCU 环境
+    会因 ``import cupy`` 失败而抛 ``UsageError``（2026-12-21 实测）。
+    """
+    backend_text = str(backend or "").strip().lower()
+    if backend_text == "torch":
+        try:
+            import torch
+        except Exception as exc:                # noqa: BLE001
+            raise UsageError(translate(
+                "error.torch_import", language,
+                exc_type=type(exc).__name__, exc=exc)) from exc
+        if str(device or "").strip().lower() != "cpu":
+            try:
+                available = bool(torch.cuda.is_available())
+                count = int(torch.cuda.device_count()) if available else 0
+            except Exception as exc:            # noqa: BLE001
+                raise UsageError(translate(
+                    "error.torch_import", language,
+                    exc_type=type(exc).__name__, exc=exc)) from exc
+            if not available or count == 0:
+                raise UsageError(translate("error.torch_no_device", language))
+        return torch
     if device == "cpu":
         return np
     try:
@@ -1884,7 +1917,8 @@ def _xp_for_device(device: str, language: str = "zh"):
     return cupy
 
 
-def _make_operands(xp, shapes, dtype: np.dtype, seed: int):
+def _make_operands(xp, shapes, dtype: np.dtype, seed: int, *,
+                   device: str | None = None):
     """按固定 seed 生成操作数（同一 seed 下各路径看到同一批数据）。
 
     **按 dtype 直接在目标精度上生成**：``complex64`` 那条路曾经先造两个 ``float64``
@@ -1916,6 +1950,10 @@ def _make_operands(xp, shapes, dtype: np.dtype, seed: int):
             host.append(values if values.dtype == dtype else values.astype(dtype))
     if xp is np:
         return host, host
+    if getattr(xp, "__name__", "") == "torch":
+        import torch
+        target = "cpu" if str(device or "cpu").strip().lower() == "cpu" else "cuda"
+        return [torch.as_tensor(item, device=target) for item in host], host
     return [xp.asarray(item) for item in host], host
 
 
@@ -2118,11 +2156,14 @@ def run(*, equation: str, shapes: Sequence[tuple[int, ...]], out_shape: tuple[in
                                    expected_shape=tuple(expected_shape)))
 
     _validate_against_equation(equation, shapes, lang)
-    xp = _xp_for_device(device, lang)
+    if str(backend or "").strip().lower() == "torch":
+        xp = _xp_for_device(device, lang, backend=backend)
+    else:
+        xp = _xp_for_device(device, lang)
     np_dtype = np.dtype(dtype)
     # 构造前先拍一次快照，用来算"本次运行新增了多少内存/显存"。
     memory_before = _memory_snapshot(xp)
-    operands, host = _make_operands(xp, shapes, np_dtype, seed)
+    operands, host = _make_operands(xp, shapes, np_dtype, seed, device=device)
     memory_loaded = _memory_snapshot(xp)
 
     report: dict[str, Any] = {
@@ -3589,7 +3630,20 @@ def _memory_snapshot(xp) -> dict[str, Any]:
                     break
     except OSError:
         pass
-    if xp is not np:
+    if getattr(xp, "__name__", "") == "torch":
+        try:
+            import torch
+            if torch.cuda.is_available():
+                info["gpu_used_mib"] = round(
+                    torch.cuda.memory_allocated() / 2 ** 20, 1)
+                info["gpu_reserved_mib"] = round(
+                    torch.cuda.memory_reserved() / 2 ** 20, 1)
+                free, total = torch.cuda.mem_get_info()
+                info["gpu_total_mib"] = round(total / 2 ** 20, 1)
+                info["gpu_free_mib"] = round(free / 2 ** 20, 1)
+        except Exception as exc:                # noqa: BLE001
+            info["gpu_error"] = f"{type(exc).__name__}: {exc}"
+    elif xp is not np:
         try:
             import cupy
             pool = cupy.get_default_memory_pool()
@@ -5467,7 +5521,10 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
          "combos": int(count),
          "reason": f"skip: {kernel} 不可用（{unavailable.get(kernel) or '未知原因'}）"}
         for kernel, count in dropped.items()]
-    xp = _xp_for_device(device, lang)
+    if str(backend or "").strip().lower() == "torch":
+        xp = _xp_for_device(device, lang, backend=backend)
+    else:
+        xp = _xp_for_device(device, lang)
     # 峰值测量**不主动 import torch / 不建 CUDA 上下文**（见 ``_memory``）：
     # 它用 ``_cupy_if_ready`` / ``_torch_if_ready``，只在模块已加载时才取句柄。
     # 因此这里**不调** ``memory_probe_available()``——那是唯一会 ``import torch``
@@ -5475,7 +5532,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
     # 每一轮付一次 1.4 s 的入场费（2026-11-20 用户实测后追问"为什么会调 torch"）。
     # 代价只是 ``peak_memory_notes`` 里少一条"这台机器缺什么"的说明，数值不受影响。
     # 操作数只构造一次：每组看到的必须是同一批数据，否则"哪组更快"混进了数据差异。
-    operands, host = _make_operands(xp, shapes, np_dtype, seed)
+    operands, host = _make_operands(xp, shapes, np_dtype, seed, device=device)
     # 实际下发的三列（§13.2）：整轮不变，但每组那行都要带着印出来。
     # ``pass`` 模式跳过这把键的额外探测（``_tune_key`` 要跑 ``_api.parse_backend`` /
     # ``_profile_devices``）：直接报命令行上的不变量，不为了三列诊断多花时间。
@@ -5503,7 +5560,7 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
     # 加速设备上抬 warmup（同 :func:`_effective_warmup`）：GPU 首调要建上下文/句柄/
     # workspace，正数 warmup 会抬到 2，避免冷启动压低最小值。
     # 组级上限按**实际会用**的 warmup 算，否则预算与实际做的调用次数对不上。
-    effective_warmup, warmup_raised = _effective_warmup(warmup, host)
+    effective_warmup, warmup_raised = _effective_warmup(warmup, operands)
     # 组级上限仍是 ``limit × (1+warmup+rounds)``：它与 ``min_wall_ms`` 同口径（都看整组），
     # 换成子进程之后这条不变量不变，只是"到点"由父进程 kill 而不是等 SIGALRM 派发。
     group_limit = (None if limit is None
@@ -5715,10 +5772,23 @@ def run_tune(*, equation: str, shapes: Sequence[tuple[int, ...]],
                     else:
                         # **进程内**路线（``PYQCD_EINSUM_TUNE_INPROCESS=1``）：老行为，
                         # SIGALRM 打不断原生 C/CUDA 代码，只作对照实验。
+                        # 前 ``effective_warmup`` 次调用是 warmup，不参与
+                        # ``min_wall_ms`` 剪枝（见 ``_tune_worker.measured`` 同口径）；
+                        # 用闭包计数而不改 ``_timed`` 签名，保持测试替身兼容。
+                        warmup_left = [int(effective_warmup)]
+
+                        def _inprocess_call() -> None:
+                            is_warmup = warmup_left[0] > 0
+                            if is_warmup:
+                                warmup_left[0] -= 1
+                            _guarded_call(
+                                lambda: _measure(
+                                    call, None, deadline,
+                                    None if is_warmup else min_wall),
+                                group_limit, deadline)
+
                         seconds = _timed(
-                            lambda: _guarded_call(
-                                lambda: _measure(call, None, deadline, min_wall),
-                                group_limit, deadline),
+                            _inprocess_call,
                             effective_warmup, rounds, _sync_for(operands))
                 except _TunePruned as exc:
                     # 用户规则 §4：超过当前 ``min_wall_ms`` 的这一组**终止**、继续下一组，

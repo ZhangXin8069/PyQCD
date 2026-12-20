@@ -221,6 +221,14 @@ python -m pyqcd.einsum.verify_specialized "cadb,menf,ac,em,bd,fn->"
 
 ## 版本变更摘要
 
+* **0.5.22** — 修复加速后端上的自动 tune。`min_wall_ms` 剪枝不再施加到
+  warmup：DCU/torch 上子进程隔离的 tune 组此前在 warmup 阶段要付一次性的
+  设备/运行时冷启动开销，导致首个可计价组之后的候选在进入正式计时轮次前
+  就被误剪枝；现在只对正式计时轮次应用 `min_wall_ms`。torch 后端自动 tune
+  （`backend="torch"`、CUDA/HIP 设备）现在直接在目标设备上创建 torch 操作数，
+  不再尝试 import cupy；`_autotune` 捕获 `SystemExit`，tune 失败不会杀死进程。
+  新增 warmup 剪枝回归契约，并在 `refer/sush/runs/` 记录修复后生产基准矩阵、
+  复现脚本与汇总。公共 API 与数值结果不变。
 * **0.5.21** — 新增 `--tune` 模式：`k4o4`（现为裸 `--tune` 的默认模式：
   `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`，继承 `pass`）、
   `k2o4`（`[high,original] × [greedy,branch_1,branch_2,dp]`，继承 `pass`）、

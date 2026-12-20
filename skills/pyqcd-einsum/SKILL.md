@@ -2062,6 +2062,9 @@ applyInitQcd/applyEndQcd` + `qcd_kupl_{topology,dedicated,family}_apply`）；
 
 B1/B2 = **50** 组、B3 = **49** 组（八个强制内核各占 7 组，顺序 `low` → `mixed` → `high` → `original` → `dedicated` → `generic` → `topology` → `backend`；`low`/`mixed` 标 `精度损失=是` 且不更新 `min_wall_ms`）；`TUNE_MAX_COMBOS = 60`；
 剪枝截止 = `1 × min_wall_ms`（`_tune_axes.MIN_WALL_FACTOR`，2026-11-21 改回），`原因=` 里同时给
-`min_wall_ms` 与 `cutoff_ms`。同步点：`pyqcd/einsum/test.py` 的模块 docstring 与
+`min_wall_ms` 与 `cutoff_ms`。剪枝只作用于 warmup 之后的正式计时轮次：warmup 调用不参与
+`min_wall_ms` 比较（DCU/torch 子进程组在 warmup 阶段有约 2.2–2.5 s 的一次性设备/运行时冷启动，
+若在 warmup 剪枝会误杀首组之后的全部候选；2026-12-21 修复，契约
+`_einsum_tune_isolation_contract::test_subprocess_warmup_is_not_pruned_by_min_wall`）。同步点：`pyqcd/einsum/test.py` 的模块 docstring 与
 `--help` 文案、`docs/{en,zh}/performance.md`、`pyqcd/testing/_einsum_tune_plan_contract.py`
 的 `SPEC_SIZES`。改一处漏一处会让契约红在"文案过期"而不是真的行为变了。

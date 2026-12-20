@@ -1,6 +1,23 @@
 # 任务书 — pyqcd.einsum 内核 "mixed" / "low" / "high"（v20261215）
 
-> **本版（2026-12-16，发布 0.5.21）**：由 `logs/v20261214.txt` 接续并整合全部最新工作：
+> **本版（2026-12-21，发布 0.5.22）**：在 0.5.21 基础上修复加速后端自动 tune 缺陷并补齐
+> 生产实测与复现证据：
+> - **tune warmup 剪枝修复（§13.39）**：`min_wall_ms` 剪枝不再施加到 warmup 调用；
+>   仅对 warmup 之后的计时 rounds 比较。旧实现下 DCU/torch 子进程组在 warmup 首调付
+>   ~2.2–2.5 s 设备/运行时冷启动，首组之后的候选在进入 rounds 前就被误杀；修复后
+>   DCU complex128 10 场景 winner 恢复为 `original:*`（如 PJN-A `original:dp` 39.65 ms，
+>   旧 `high:greedy` 53.31 ms），完整 10 场景×4 平台/精度矩阵见
+>   `refer/sush/runs/production-benchmark-summary-20261221-rerun.md`；同时修复 torch
+>   后端自动 tune（`_xp_for_device`/`_make_operands`/`_memory_snapshot`）与 `_autotune`
+>   捕获 `SystemExit`；新增回归契约 `test_subprocess_warmup_is_not_pruned_by_min_wall`；
+> - **stab59–stab60 性能矩阵复现**：`refer/sush/runs/benchmark-stab59-stab60.py` 复现
+>   旧直接内核基准（tune/profile 关闭），DCU production 2.46×、distill6 2.29×、QCD
+>   suite 与旧记录一致，显存 0.4976×/0.4397×；汇总
+>   `stab59-stab60-benchmark-summary-20261221.md`；
+> - **实测总表**：`refer/sush/runs/pyqcd-einsum-measurements-20261221.xlsx` 汇总当前
+>   全部真实最新实测（10 工作表，含 equation/shape/kernel/optimize/时间/rel/显存/作业元数据）。
+>
+> **历史版本（2026-12-16，发布 0.5.21）**：由 `logs/v20261214.txt` 接续并整合全部最新工作：
 > - **`--tune` 新调参模式（§13.37，用户 2026-12-16 微调）**：默认模式改为 **`k4o4`**
 >   （裸 `--tune`/`true`，继承 `pass`：`[low,mixed,high,original] ×
 >   [greedy,branch_1,branch_2,dp]`），新增 `k2o4`、`k4o4_k1o1`、`k2o2_k1o1` 与直接
@@ -2345,3 +2362,147 @@ _einsum_tune_stage_contract` 与 CLI 契约另行定向复跑 8/8 与 51+5 全�
   `parse_tune_mode(None)=="k4o4"`、`k7o7`→`pass`、`k7o7_k1o1`→`all` 均通过；
 - Git：release commit `release: publish PyQCD 0.5.21`，annotated tag `stab60`
   （`follow stab59, ...; [claude].`），推送 GitLab 与 Gitee 并核实 `main` 与 tag。
+
+
+### 13.39 `refer/sush/runs` 生产场景扩展与生产默认 tune 实测（2026-12-21）
+
+用户于 2026-12-20 提交了 `refer/sush/runs/benchmark-{cpu,gpu}*.py`（16 算子
+`ekfl,oupv,iwjx,ambn,cgdh,qsrt,ce,Gmo,Ggi,kq,su,Kbdf,Nnp,Nhj,Mlr,Mtvx->awGKNM`
+的 CPU/GPU、complex64/complex128 实战脚本）。本轮在 `refer/sush/runs/` 新增：
+
+- `benchmark-production.py`：10 个生产场景统一实测脚本（真实 Slurm 作业，可复现），
+  场景均取自仓库真实 QCD 代码的方程与生产形状：
+  - 4 个 sush PJN 3pt 方程（`contraction.PJN.3pt.numpy.py:151/159/167/175`，L32x64
+    production：Nev_src=100, Nev_link=400, 3 momenta/block, link_max=0）；
+  - sush block 3pt compensation（`contraction.block...copy.py:231`，Nev_curr=400,
+    Nev block M=50）；
+  - sush 2pt scalar/mu 与 bubble（`:169/:183/:191`，Nev_src=100/Nev_curr=400）；
+  - 用户新增 16 算子实例 `sush_runs_u16`（同其 `benchmark-cpu*`/`-gpu*` 方程与形状）；
+  - donghx gradient-flow sequential perambulator `tSLnp,tambn->SLpamb`
+    （`compare_windows.py:86`, NE=200, NV=400, L=21, 6 time slices，
+    `(6,2,21,400,400),(6,4,4,200,400)`）；
+- **生产默认 tune/profile 开启（2026-12-21 更正）**：首次实现误在基准脚本/启动脚本中
+  设置 `PYQCD_EINSUM_PROFILE=0`、`PYQCD_EINSUM_AUTOTUNE=0` 且传 `profile=False`，测的是
+  未 tune 的 `mixed+dp` 默认回落；已按用户要求改为真实生产默认：
+  `PYQCD_EINSUM_PROFILE` / `PYQCD_EINSUM_AUTOTUNE` 均不设置（默认开启），每次运行使用
+  全新 `PYQCD_EINSUM_PROFILE_DIR`；每个场景首次 `pyqcd:default` 调用真实触发自动 tune
+  （默认 `k4o4`、子进程隔离、默认 warmup/rounds/timeout）写 `pyqcd.einsum.profile.csv`
+  并按其胜出行执行；首调耗时（含 tune）单列为 `first_call_seconds`，稳态样本为命中
+  profile 后交错 round-robin 计时；
+- **修复 DCU/torch 后端自动 tune 失败**（`pyqcd/einsum/test.py` + `_autotune.py`）：
+  原 `_xp_for_device(device)` 只认 numpy/cupy，`backend=torch + device=gpu` 的自动 tune
+  在无 cupy 的 DCU 环境抛 `UsageError`（SystemExit 退出码2，未被 `except Exception`
+  捕获，直接杀死生产进程）。现 `_xp_for_device(..., backend=)` 对 `torch` 返回 torch
+  模块并校验 CUDA/HIP 可用性；`_make_operands(..., device=)` 生成 `torch.as_tensor(...,
+  device='cuda')`，同时保留 numpy `host` 用于 staging/参照；`_effective_warmup` 按真实
+  `operands` 判定加速设备；`_memory_snapshot` 支持 torch 显存；`_autotune` 捕获
+  `(Exception, SystemExit)` 失败时回落不杀进程；非 torch 调用保持旧 `_xp_for_device`
+  签名兼容（测试替身 lambda 兼容）。契约：`_einsum_tune_modes_contract` 8/8、
+  `_einsum_tune_plan_contract` 4/4、`_einsum_tune_report_contract` 4/4、
+  `_einsum_tune_stage_contract` 8/8、`_einsum_tune_timeout_doc_contract` 4/4、
+  `_einsum_timing_compare_contract` 7 passed+3 skipped。
+- **实测结果**（原始逐样本 JSON + stdout/stderr log + `*-profiles/` profile/record
+  CSV + 汇总 markdown，全部保存在 `refer/sush/runs/`）：
+  - CPU complex128：作业 `132131077`（`a02r3n02`）；CPU complex64：作业 `132131809`
+    （`a13r3n02`）；
+  - DCU torch HIP complex128：主作业 `132131083`（`e08r3n18`，9 场景，53:46 手工停止
+    后保留已完成结果），flowed 单独作业 `132139319`（`j09r1n02`，1 场景）并合并进
+    `production-benchmark-dcu-complex128-20261221.json`；DCU torch HIP complex64：
+    作业 `132138496`（`e10r3n12`）；
+  - 文件：`production-benchmark-{cpu,dcu}-{complex128,complex64}-20261221.{json,log}`、
+    `production-benchmark-dcu-complex128-flowed-20261221.{json,log}`、
+    `production-benchmark-summary-20261221.md`；profile 目录
+    `production-benchmark-*-profiles/`。
+- **2026-12-21 02:xx 修正（tune warmup 剪枝缺陷，已验证）**：上述 DCU tuned 结果
+  不能算真实 tune 矩阵。旧 `_tune_worker.py` 在 warmup 阶段也应用 `min_wall_ms` 剪枝；
+  子进程隔离每组是全新解释器，首次调用有约 2.2–2.5 s 设备运行时/内核懒初始化开销。
+  首组 `high:greedy` 在初始 cutoff（timeout 15 s）下吸收冷启动并测到 53.3 ms，把
+  `min_wall_ms` 压低；其后所有候选在 warmup 第一次调用就因 ~2.5 s > 53.3 ms 被
+  `Pruned`，从未进入 rounds 取最小值（旧日志里 `original` 的 2526–4509 ms 与
+  `high:branch_1/2/dp` 的 2575–3346 ms 都是冷启动 warmup 值，不是稳态；例如
+  `block3pt` 的 `high:greedy` 11.5 ms 而 `high:branch_1` 2351 ms）。修复：
+  `_tune_worker.measured(prune=False)` 在 warmup 不剪枝、只在 rounds 应用
+  `min_wall_ms`；进程内 `test._timed(..., warmup_call=...)` 同口径；新增契约
+  `test_subprocess_warmup_is_not_pruned_by_min_wall`（`_einsum_tune_isolation_contract`
+  8/8 通过）。验证作业 `132143382`（`e08r3n07`，DCU torch HIP complex128，
+  `--cases sush_pjn3pt_u3_a`，输出
+  `production-benchmark-dcu-complex128-verify-warmupfix-20261221.{json,log}`）：
+  `high:branch_1/2/dp`=60.09/59.93/60.11 ms；`original:greedy/branch_1/branch_2/dp`
+  =132.59/137.59/96.21/39.73 ms；profile winner 由 `high:greedy`(53.3 ms) 变为
+  `original:dp`(39.73 ms)，稳态 `pyqcd:default` min=41.32 ms（旧 54.09 ms），
+  `opt_einsum:expression:dp`=29.69 ms（仍 0.72×；剩余差距是 direct `oe.contract`
+  每调用规划/封装开销，不再是冷启动）。**旧 DCU 全量矩阵作废，需修复后重跑**；
+  CPU 旧结果也应在修复后复测确认（小场景冷启动影响需重跑排除）。
+- **完整修复后复测（2026-12-21 03:30）**：四个 Slurm 作业全部完成，
+  CPU c128 作业 `132144768`（`a08r1n16`，163.6–748.0 s 首调）、CPU c64 作业
+  `132144770`（`a13r3n02`）、DCU c128 作业 `132144774`（`e08r3n03`）、DCU c64 作业
+  `132144778`（`e08r3n18`），均 10/10 场景、生产默认 tune 开启、全新 profile 目录；
+  文件 `production-benchmark-{cpu,dcu}-{complex128,complex64}-20261221-rerun.{json,log}`
+  与 `production-benchmark-summary-20261221-rerun.md`。DCU c128 全部场景 winner 从
+  `high:greedy` 变为 `original:*`（A/B/C/D/block/scalar/mu/bubble/u16/flowed），例如
+  A `original:dp` 39.654 ms、pyqcd steady 40.422 ms vs opt dp 29.964 ms（0.74×，旧
+  54.087 ms/0.55×）；B-D `original` 57.1–59.5 ms vs opt 50.5–51.0 ms（0.85–0.88×）；
+  DCU c64 A 仍 `high:greedy` 24.106 ms（0.47×），B-D 变 `original` 26.6–28.0 ms
+  （0.83–0.87×）；CPU c128 bubble winner `high:dp` 7.259 ms(6.13×)，CPU c64 mu
+  `original:dp`；完整表格见 rerun summary。
+- 产物中的真实 tuned profile winner 示例：CPU complex128 PJN-A `original:branch_2`
+  (2413.6 ms)、PJN-B/C/D `high:greedy` (~2.77-2.81s)、u16 `high:greedy` (7.64s)、
+  DCU PJN-A `high:greedy` (53.3ms)、flowed DCU `original:greedy` (625ms)；
+  CPU complex128 flowed 全部非有损候选超过默认 15s timeout 而无 profile row，按生产
+  默认回落 `mixed+dp` 并如实记 `tuned profile=none`。稳态相对 opt_einsum 最佳预编译
+  表达式仍有部分 <1×（例如 DCU PJN-A tuned `high:greedy` 54ms vs opt dp 29.7ms），
+  这是用户规定 `k4o4` 中有损 `low/mixed` 仅参考不写 profile、加上 tuner 只测
+  pyqcd 自身候选（含每调用规划/封装开销）与 opt_einsum 预编译表达式口径差异的真实
+  结果，未修饰；其余多数场景为 1.0–5.7×（CPU u16 2.21×/4.52×、PJN-B 2.11×/3.94×、
+  DCU complex128 等详见 summary）。
+
+
+### 13.40 发布 PyQCD 0.5.22：tune warmup 修复、复现矩阵与十轮复检（2026-12-21）
+
+**版本与变更**：`0.5.21` → `0.5.22`（`pyproject.toml`、`pyqcd/__init__.py`、
+`pyqcd/einsum/_version.py`；`__native_version__=0.1.0` 不变），README 中英新增
+0.5.22 摘要，docs/en|zh install/overview/appendix 与用户指南版本基线同步 0.5.22，
+docs/en|zh performance 补充 warmup 不参与 `min_wall_ms` 剪枝说明。
+本版代码修复：
+- `pyqcd/einsum/_tune_worker.py`：`measured(prune=False)` 用于 warmup，只在 warmup
+  之后的 rounds 应用 `min_wall_ms`（修复 DCU/torch 子进程冷启动导致首组之后候选
+  全部被误剪枝的缺陷）；
+- `pyqcd/einsum/test.py`：`_xp_for_device(..., backend="torch")`、`_make_operands(...,
+  device=)`、`_memory_snapshot` 支持 torch CUDA/HIP，`_effective_warmup` 用真实
+  operands；进程内路线用闭包计数豁免 warmup 剪枝（保持 `_timed` 4 参数签名以兼容
+  测试替身，不破坏既有契约）；`_autotune._run_locked` 捕获 `(Exception, SystemExit)`；
+- 新增回归契约 `_einsum_tune_isolation_contract::
+  test_subprocess_warmup_is_not_pruned_by_min_wall`；
+- `refer/sush/runs/` 新增生产基准 `benchmark-production.py`、stab59–stab60 复现脚本
+  `benchmark-stab59-stab60.py`、修复后生产复测/复现/总表汇总
+  （`production-benchmark-summary-20261221-rerun.md`、
+  `stab59-stab60-benchmark-summary-20261221.md`、
+  `pyqcd-einsum-measurements-20261221.xlsx` 等；xlsx 10 工作表汇总 equation/shape/
+  kernel/optimize/时间/rel/显存/作业元数据）。
+
+**十轮复检记录**（日志 `data/tmp/release_0.5.22_ten_rounds.log`，全部 10 轮通过）：
+1. tune 契约：isolation 8/8、modes 8/8、plan 4/4、report 4/4、gate 4/4、stage 8/8、
+   timeout_doc 4/4、equivalence 6/6、timing_compare 7 passed+3 skipped；
+2. 变更代码/元数据契约：kernel_force 9/9、low_high 6/6、mixed 19/19、cli_defaults、
+   semantics 12 passed+1 skipped、release_metadata 全部通过；
+3. 全量回归（run 1）：156 passed / 4 skipped / 7 failed（8 条 FAIL 行集合与
+   `full_regression_20261216r.log` 基线逐项一致，7 项既有环境/基线失败）；
+4. `release_check --offline`：16/16（sdist 178 files clean、twine PASSED、native wheel
+   平台标签与 KUPL/CUDA 导出、docs examples 中英、en/zh code identical、sphinx -W
+   双站、docs version pinned 0.5.22）；
+5. docs/RTD 显式门：docs_examples en/zh、双语代码签名/英文注释、toctree 一致、
+   `.readthedocs.yaml` 两份已跟踪且未被忽略、sphinx -W en/zh 全部 rc=0；
+6. 版本/sdist 独立检查：三处版本 0.5.22 一致、native 0.1.0、docs 仅 0.5.22、README
+   0.5.22 摘要、fresh sdist 206 文件/16 包无 testing/.so/AGENTS/data-tmp/pycache；
+7. 卫生检查：compileall、`git diff --check`、form-audit（registered exceptions=18
+   unexpected=0）、`import pyqcd` 输出 `0.5.22`/backend 正常；
+8. 实测产物一致性：12 个 required artifacts 存在、生产 rerun 4×10 场景全部 ok、
+   stab 复现 2×11 case 全部 ok、xlsx 10 工作表 XML 合法且 LibreOffice 可打开、
+   docs 版本仅 0.5.22、README 摘要正确；
+9. 全量回归（run 2）：再次 156 passed / 4 skipped / 7 failed，失败集合与基线一致；
+10. 最终门：`release_check --offline` 再次 16/16 + staged large-file/form-audit 通过
+   （记录于提交前）。
+
+**发布**：commit/tag（`stab61`，前驱由 `git describe --tags --abbrev=0 stab61^` 取）、
+双远端推送、PyPI sdist 上传、clean venv 自检与 ReadTheDocs en/zh 页面复验见提交日志
+与发布记录。

@@ -40,9 +40,11 @@ precision-loss/reference rule. `k2o4` / `k2o2_k1o1` contain only `high` / `origi
 
 `all` / `pass` (and aliases `k7o7_k1o1` / `k7o7`) walk a branch-dependent **ordered** list
 (50 groups for each specialisable branch, 49 for the plain branch): `low`, `mixed`,
-`high`, `original`, `dedicated`, `generic`, `topology`, `backend`. A group is cut short as
-soon as it exceeds **that best time itself** (`min_wall_ms`, 1x); the `pruned` reason
-reports both `wall_ms` and `min_wall_ms`. **Every group prints a `tune comb :` line the
+`high`, `original`, `dedicated`, `generic`, `topology`, `backend`. Warmup calls are
+never compared against `min_wall_ms` (accelerated subprocess groups pay a one-time
+device/runtime cold-start there); pruning applies to the timed rounds. A timed round
+is cut short as soon as it exceeds **that best time itself** (`min_wall_ms`, 1x); the
+`pruned` reason reports both `wall_ms` and `min_wall_ms`. **Every group prints a `tune comb :` line the
 moment it finishes** (index/total, the three axes, wall_ms, peak, status, reason verbatim),
 so progress is visible before the sweep ends. The reported
 `wall_ms` is the wall clock of the **whole** `contract()` call, so the number you read is

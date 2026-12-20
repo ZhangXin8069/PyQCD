@@ -245,6 +245,17 @@ send it back to the generic path. For what actually ran, read the `route` /
 
 ## Version summary
 
+* **0.5.22** — fixes automatic tuning on accelerated backends. `min_wall_ms`
+  pruning is no longer applied during warmup: subprocess-isolated tune groups on
+  DCU/torch previously paid a one-time device/runtime cold-start in warmup, so
+  every candidate after the first eligible group could be pruned before its
+  timed rounds; now only timed rounds are compared against `min_wall_ms`.
+  Torch-backend auto-tune (`backend="torch"`, CUDA/HIP devices) now builds torch
+  operands on the target device instead of trying to import cupy, and
+  `_autotune` catches `SystemExit` so a failed tune cannot terminate the
+  process. Adds a warmup-pruning regression contract and records the post-fix
+  production benchmark matrices, reproduction scripts and summaries under
+  `refer/sush/runs/`. Public APIs and numerical results are unchanged.
 * **0.5.21** — adds the new `--tune` modes: `k4o4` (now the default for bare
   `--tune`: `[low,mixed,high,original] × [greedy,branch_1,branch_2,dp]`, inheriting
   `pass`), `k2o4` (`[high,original] × [greedy,branch_1,branch_2,dp]`, inheriting

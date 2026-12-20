@@ -37,7 +37,8 @@ python -m pyqcd.einsum.test --equation "ab,bc,cd->ad" \
 顺序为 `low` → `mixed` → `high` → `original` → `dedicated` → `generic` →
 `topology` → `backend`。任何一组一旦超过
 **当前最快耗时本身**（`min_wall_ms`，1×）就被当场终止，被终止那组的 `原因=` 里给出
-`wall_ms` 与 `min_wall_ms` 两个数。**每一组跑完就实时打一行 `tune comb :`**（序号/总数
+`wall_ms` 与 `min_wall_ms` 两个数。warmup 调用不参与 `min_wall_ms` 比较（加速设备的
+子进程组在 warmup 阶段要付一次性的设备/运行时冷启动开销）；剪枝只作用于正式计时轮次。**每一组跑完就实时打一行 `tune comb :`**（序号/总数
 + 三轴配置 + wall_ms + 峰值 + 状态 + 原因原文），不用等整轮结束就知道跑到哪了。
 表里的 `wall_ms` 是**整个** `contract()` 调用的墙钟，因此读到的数就是你程序要付的数。
 每组另报**峰值内存/显存**（MB），逐组测量、进下一组前先释放，避免把上一组的占用算到

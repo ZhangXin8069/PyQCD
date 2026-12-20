@@ -241,19 +241,24 @@ def run_job(job: dict[str, Any], mark_ready) -> dict[str, Any]:
         # 模拟"进入原生代码后不返回"：就在计时区里睡，父进程只能靠 kill 打断。
         time.sleep(float(sleep))
 
-    def measured() -> float:
+    def measured(*, prune: bool = True) -> float:
         """一次受测调用 → 秒（**含设备同步**）；超过 ``min_wall_ms`` 抛 :class:`Pruned`。
 
         同步是硬要求：``cupy`` / ``torch(cuda)`` 异步下发，不同步就只量到入队时间
         （2026-11-19 用户实测：同一组 GPU 收缩脚本里约 900 ms、这里 0.32 ms，还被
         当成 ``best`` 写进了配置表）。CPU 上 ``_sync.synchronize`` 是空操作。
+
+        ``prune=False`` 只用于 warmup：子进程路线每组都是**全新解释器**，首次调用
+        要付设备运行时/内核懒初始化开销（DCU torch 实测约 2.2–2.5 s）。它不是被测
+        配置的稳态耗时；若在 warmup 就按 ``min_wall_ms`` 剪枝，首组之后的所有组都会
+        在冷启动那一调被误杀。剪枝只作用于 warmup 之后的计时样本。
         """
         _sync.synchronize(*operands)
         started = time.perf_counter()
         got = pe.contract(equation, *operands, **kwargs)
         _sync.synchronize(*operands)
         wall_s = time.perf_counter() - started
-        if min_wall_ms is not None and wall_s * 1000.0 > min_wall_ms:
+        if prune and min_wall_ms is not None and wall_s * 1000.0 > min_wall_ms:
             # ``min_wall_ms`` 在这里收到的是**截止**（父进程已按
             # ``_tune_axes.MIN_WALL_FACTOR`` 乘过），本进程不再乘第二遍。
             raise Pruned(wall_s * 1000.0, min_wall_ms)
@@ -261,7 +266,7 @@ def run_job(job: dict[str, Any], mark_ready) -> dict[str, Any]:
         return wall_s
 
     for _ in range(warmup):
-        measured()
+        measured(prune=False)
     samples: list[float] = []
     for _ in range(rounds):
         samples.append(measured())

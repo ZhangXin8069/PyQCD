@@ -50,7 +50,7 @@ __all__ = [
     "vertex",
 ]
 
-__version__ = "0.5.21"
+__version__ = "0.5.22"
 
 import importlib as _importlib
 
