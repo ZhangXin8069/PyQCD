@@ -1,6 +1,6 @@
 #!/public/home/huangcl/.venv/bin/python
 """
-功能: 读取指定组态各动量的 E jackknife 样本, 按 init() 指定的色散模型逐样本拟合,
+功能: 读取指定组态各动量的 E bootstrap 样本, 按 init() 指定的色散模型逐样本拟合,
       全程使用格点单位制, use_p0 控制 p=0 的点是否参与拟合, 画图时始终画出.
       model=0: E^2 = k0 + k1 p^2;
       model=1: E^2 = k0 + k1 p^2 + k2 p^4.
@@ -76,7 +76,7 @@ def init() -> FitConfig:
 
 def load_e_samples(data_dir: Path, momenta: list) -> np.ndarray:
     """
-    读取各动量的 E jackknife 样本.
+    读取各动量的 E bootstrap 样本.
 
     参数:
     -----
@@ -130,14 +130,14 @@ if __name__ == "__main__":
         f"dispersion fit, conf_short={Config.conf_short}, "
         f"model={Config.model}, use_p0={Config.use_p0}, "
         f"chi2/dof={ymean['chi2dof']:.3g}",
-        f"c= {format_mean_err(c.mean(), sem(c, jackknife=True))}",
-        f"mass= {format_mean_err(mass.mean(), sem(mass, jackknife=True))} GeV",
+        f"c= {format_mean_err(c.mean(), sem(c))}",
+        f"mass= {format_mean_err(mass.mean(), sem(mass))} GeV",
         "parameters mean(error):",
     ]
     for name in samples:
         lines.append(
             f"{name}: "
-            f"{format_mean_err(samples[name].mean(), sem(samples[name], jackknife=True))}")
+            f"{format_mean_err(samples[name].mean(), sem(samples[name]))}")
     lines.append(f"date={time.strftime('%Y-%m-%d %H:%M:%S')}")
     save_txt(Config.report_file, "\n".join(lines) + "\n")
 

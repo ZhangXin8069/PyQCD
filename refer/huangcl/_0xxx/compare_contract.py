@@ -107,7 +107,8 @@ def check_path(contract_path):
     pyqcd_times = []
     for _ in range(n_run):
         started = time.perf_counter()
-        pyqcd_result = pyqcd_contract(contract_path, *operands)
+        pyqcd_result = pyqcd_contract(
+            contract_path, *operands)
         pyqcd_time = time.perf_counter() - started
         pyqcd_times.append(pyqcd_time)
 

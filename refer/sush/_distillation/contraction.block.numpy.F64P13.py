@@ -1,14 +1,10 @@
 import os
 import sys
 
-test_dir = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, '/public/home/sush/distillation/')
+# test_dir = os.path.dirname(os.path.abspath(__file__))
+# sys.path.insert(0, '/public/home/sush/distillation/')
 
-from lqcddb.base import *
-from lqcddb.constant import gamma
-from lqcddb.eigvectors import vertex_creator
-from lqcddb.contraction import seq_peram
-from lqcddb.io import check_dir_path
+from lqcddb import *
 
 import time
 from typing import Literal
@@ -32,12 +28,12 @@ conf_id = sys.argv[1]
 
 import numpy as np
 # 初始化numpy or cupy
-set_backend('numpy')
+set_backend('cupy')
 backend = get_backend()
 
 # 格子数据和 mpi 
 lattice_size = [64, 64, 64, 128]
-grid_size = [1, 1, 1, 32]
+grid_size = [1, 1, 1, 1]
 mpinit(grid_size = grid_size, latt_size = lattice_size, backend = backend.__name__)
 
 conf_id = sys.argv[1]
@@ -55,20 +51,20 @@ fun_eigen = vertex_creator(Nx = Nx)
 Mom_sink = creat_mom_list(Mom = [0, 0, 0], fix_Q2 = True) + [[1, 0, 0]] + [[2, 0, 0]] + [[3, 0, 0]]# P = [0, 0, 0]
 # Mom_sink = [[1, 0, 0]]# P = [0, 0, 0]
 
-phase_exp_2pt = backend.empty((len(Mom_sink), Nx, Nx, Nx, 3), dtype = complex) # e^{-ipx}
+phase_exp_VdV = backend.empty((len(Mom_sink), Nx, Nx, Nx, 3), dtype = complex) # e^{-ipx}
 
 for i in range(len(Mom_sink)):
-    phase_exp_2pt[i] = backend.asarray(fun_eigen.phase_exp_2pt(Mom = Mom_sink[i]))
+    phase_exp_VdV[i] = backend.asarray(fun_eigen.phase_exp_VdV(Mom = Mom_sink[i]))
 
 t_rank, _, _ = get_mpi_tlist(Nt = Nt, t = range(Nt), gtype = 'TScatter')
 
-sink_VdV = np.zeros((Nt//size, len(Mom_sink), Nev_src, Nev_src), dtype = complex)
+sink_VdV = backend.zeros((Nt//size, len(Mom_sink), Nev_src, Nev_src), dtype = complex)
 
 st_eigen = time.perf_counter()
 for t_src_indx, t_src in enumerate(t_rank):
     eigvecs = backend.load(f'/nexdata/project/lqcd/sush/eigensystem/beta6.41_mu-0.2334_ms-0.2030_L64x128/{conf_id}/{conf_id}_t{t_src:03d}_e300_stout_smear_10_0.12.npy')
     for i in range(len(Mom_sink)):
-        sink_VdV[t_src_indx, i] = fun_eigen.Mom_VdV_sink_t(phase_exp = phase_exp_2pt[i], eigvecs = eigvecs[:Nev_src])
+        sink_VdV[t_src_indx, i] = fun_eigen.Mom_VdV_sink_t(phase_exp = phase_exp_VdV[i], eigvecs = eigvecs[:Nev_src])
 
 del eigvecs
 
@@ -78,7 +74,7 @@ if rank == 0:
 
 
 ###二者等价
-# gauge_link = gauge_link[np.ix_([x for x in range(4)], [x for x in range(Nt)], Z_list, Y_list, X_list, [x for x in range(3)], [x for x in range(3)])]
+# gauge_link = gauge_link[backend.ix_([x for x in range(4)], [x for x in range(Nt)], Z_list, Y_list, X_list, [x for x in range(3)], [x for x in range(3)])]
 # gauge_link = ArraySlicer(gauge_link).slice(dims = [2, 3, 4], indices = [Z_list, Y_list, X_list])
 
 projection = (gamma(0) + gamma(4))/2

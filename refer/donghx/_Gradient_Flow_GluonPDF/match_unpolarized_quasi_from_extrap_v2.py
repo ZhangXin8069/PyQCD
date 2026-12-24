@@ -53,16 +53,27 @@ def quadrature(limit, order, extra=()):
     return ((r-l)*q/2+(r+l)/2).ravel(), ((r-l)*w/2).ravel()
 
 
-def build_kernel(ygrid, xgrid, pz_gev, mu, zs, limit=50., order=48, gap=.02):
+def build_kernel(ygrid, xgrid, pz_gev, mu, zs, limit=50., order=48, gap=.02,
+                 *, split_y_knots=False):
     """Kf=int dxi [R(xi,|x/xi|P)f(x/xi)/|xi|-R(xi,|x|P)f(x)].
 
     Plus subtraction at xi=1: counterterm parameters evaluated at y=x.
     First term zero outside declared QUASI support, not physical [-1,1].
+    Splitting at mapped y-grid knots resolves the piecewise-linear input.
     """
     B = np.zeros((len(xgrid), len(ygrid))); mask = np.abs(xgrid) >= gap-1e-12
     for ix, x in enumerate(xgrid):
         if not mask[ix]: continue
-        xi, w = quadrature(limit, order, (x/ygrid[0], x/ygrid[-1]))
+        knots = (x/ygrid[0], x/ygrid[-1])
+        if split_y_knots:
+            nonzero = np.abs(ygrid) >= abs(x)/limit
+            mapped = x/ygrid[nonzero]
+            knots = mapped[np.abs(mapped-1.) > 1e-12]
+        xi, w = quadrature(limit, order, knots)
+        if split_y_knots:
+            # A mapped grid knot can nearly coincide with a fixed quadrature breakpoint.
+            keep = (xi != 0.) & (xi != 1.)
+            xi, w = xi[keep], w[keep]
         y = x/xi
         idx, wl, wr, ok = interp_row(ygrid, y)
         coeff = w[ok]*kernel(xi[ok], np.abs(y[ok])*abs(pz_gev), mu, zs)/np.abs(xi[ok])

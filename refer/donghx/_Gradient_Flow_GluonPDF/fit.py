@@ -1,222 +1,140 @@
-"""Fit the symmetric expanded two-state model to ordinary projected C3/C2."""
+"""Refit archived F32P30 ratios with a bidirectional helicity start."""
 
-from hashlib import sha256
-import csv
-import json
+import importlib.util
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import chi2
-
 
 ROOT = Path(__file__).resolve().parent
-BARE = ROOT.parent / 'quark_gf_adjacent_ref75_boot500_T0p8_1p1_20261122'
-PREVIOUS = ROOT.parent / 'quark_gf_cut2_F32_targets_all_stages_20261125'
-ENSEMBLES = {'L24x72': 'C24P29', 'L32x64': 'E32P29', 'L32x96': 'F32P30'}
-NBOOT = 500
-HBARC = 0.1973269804
-GAPS = np.geomspace(.2, 2., 121)
-RCOND = 1e-10
+SOURCE = ROOT.parent / 'gluon_gf_adjacent_anchor060_Tonly_20261203'
+spec = importlib.util.spec_from_file_location('source_fit', SOURCE/'run.py')
+original = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(original)
+ANCHOR, CHANNELS, MOMENTA, ESTIMATOR = (original.ANCHOR, original.CHANNELS,
+                                      original.MOMENTA, original.ESTIMATOR)
+engine, windows, table = original.engine, original.windows, original.table
+padded_modes = original.padded_modes
 
 
-def digest(path):
-    with path.open('rb') as stream:
-        result = sha256()
-        for block in iter(lambda: stream.read(2**20), b''):
-            result.update(block)
-    return result.hexdigest()
+def reconstruction_order(channel, n_z, root, anchor):
+    if not channel:
+        return [(0, -1)] + [(j, min(j-1, anchor)) for j in range(1, n_z)]
+    assert 1 <= root <= anchor < n_z
+    return ([(root, -1)]
+            + [(j, j+1) for j in range(root-1, 0, -1)]
+            + [(j, min(j-1, anchor)) for j in range(root+1, n_z)])
 
 
-def write_csv(path, rows):
-    with path.open('w', newline='') as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+def fit_ratios(ratio, times, valid, plan, flow_index, out, helicity_root):
+    label = plan['ensemble']
+    coords = np.asarray(plan['z_a'])
+    z = coords*plan['a_fm']
+    anchor = int(coords[z<ANCHOR][-1])
+    gls = engine()
+    registry, masks, common = windows(times,valid)
+    table(out/'candidate_registry.csv',registry)
+    leading = ratio.shape[:4]
+    matrices = np.full(leading,np.nan)
+    factors = matrices.copy()
+    quality = np.zeros(leading,bool)
+    weak_path = quality.copy()
+    fallback = np.full(leading,-1,int)
+    all_weights = np.zeros((*leading,len(masks)),np.float32)
+    diagnostics = []
+    factors_parent = np.full((len(CHANNELS), len(coords)), -2, int)
+    for c in range(len(CHANNELS)):
+        first = helicity_root if c else 0
+        order = reconstruction_order(c, len(coords), first, anchor)
+        for n,parent in order:
+            factors_parent[c,n] = parent
+        if c:
+            matrices[:,c,:,0]=0.
+        for p, momentum in enumerate(MOMENTA):
+            signal = ratio[:,c,p]
+            raw_products = {first: np.ones((len(signal),int(common.sum())))}
+            for n,parent in order:
+                denominator = signal[:,parent] if parent>=0 else None
+                factor = signal[:,n].copy()
+                weak = np.zeros(len(masks),bool)
+                if parent>=0:
+                    factor[:] = np.nan
+                    take = (denominator!=0) & np.isfinite(denominator)
+                    np.divide(signal[:,n],denominator,out=factor,where=take)
+                    raw = raw_products[parent]*factor[:,common]
+                    with np.errstate(divide='ignore',invalid='ignore'):
+                        expected = signal[:,n][:,common]/signal[:,first][:,common]
+                    safe = np.isfinite(raw) & np.isfinite(expected)
+                    np.testing.assert_allclose(raw[safe],expected[safe],rtol=2e-11,atol=2e-12)
+                    raw_products[n] = raw
+                fits = []
+                for i, mask in enumerate(masks):
+                    size = int(mask.sum())
+                    if size<2:
+                        fit = gls.unavailable(plan['nboot'],1,size,registry[i]['status'])
+                    else:
+                        fit = gls.fit_constant(factor[0,mask],factor[1:,mask],1,plan['nconf'])
+                    if denominator is not None and size:
+                        sample = denominator[1:,mask]
+                        med = np.median(np.abs(sample),axis=0)
+                        spread = sample.std(axis=0,ddof=1)
+                        weak[i] = bool(np.any(~np.isfinite(sample)) or
+                                       np.any(abs(sample.mean(axis=0))<3*spread) or
+                                       np.any(np.quantile(abs(sample),.01,axis=0)<.05*med))
+                    penalty = 2*(1+int(common.sum())-size)
+                    fit.update(AIC=fit['chi2']+penalty,AIC_boot=fit['chi2_boot']+penalty)
+                    fits.append(fit)
+                result = gls.select(fits)
+                val = np.r_[result['M_selected'],result['M_boot_selected'][:,0]]
+                ok = np.r_[result['quality_accepted'],result['replica_quality']]
+                ids = np.r_[result['fallback_candidate_index'],result['replica_fallback_candidate_index']]
+                weights = np.vstack((result['candidate_weight'],result['candidate_weight_boot']))
+                np.testing.assert_allclose(weights.sum(axis=1),np.isfinite(val),atol=1e-12)
+                active = np.isfinite(val)
+                risk = weak[weights.argmax(axis=1)] & active
+                factors[:,c,p,n] = val
+                matrices[:,c,p,n] = val*(matrices[:,c,p,parent] if parent>=0 else 1.)
+                quality[:,c,p,n] = ok & (quality[:,c,p,parent] if parent>=0 else True)
+                weak_path[:,c,p,n] = risk | (weak_path[:,c,p,parent] if parent>=0 else False)
+                fallback[:,c,p,n] = ids
+                all_weights[:,c,p,n] = weights
+                for i, fit in enumerate(fits):
+                    diagnostics.append(dict(channel=CHANNELS[c],momentum=momentum,z_a=n,parent=parent,
+                         candidate=i,Q=fit['Q'],chi2=fit['chi2'],dof=fit['dof'],
+                         rank=fit['effective_rank'],sample_rank=fit['sample_rank'],model_rank=fit['model_rank'],
+                         shrinkage=fit.get('shrinkage',np.nan),accepted=fit['quality_accepted'],
+                         mean_bootstrap_weight=float(weights[1:,i].mean()),central_weight=float(weights[0,i]),
+                         stat_error=float(result['candidate_statistical_error'][i,0]),weak_denominator=weak[i],
+                         unavailable_reason=fit.get('unavailable_reason','')))
+                np.savez_compressed(out/f'fit_{c}_{momentum}_{n:02d}.npz',
+                    values=result['candidate_M_boot'][:,:,0],chi2=np.stack([fit['chi2_boot'] for fit in fits]),
+                    Q=np.stack([fit['Q_boot'] for fit in fits]),quality=result['candidate_replica_quality'],
+                    eligible_central=result['candidate_quality'],score=result['candidate_AIC_boot'],
+                    masks=masks,weights=weights,
+                    raw_eigenvalues=padded_modes(fits, 'raw_eigenvalues', int(common.sum())),
+                    regularized_eigenvalues=padded_modes(fits, 'regularized_eigenvalues', int(common.sum())),
+                    retained_eigenmode_mask=padded_modes(fits, 'retained_eigenmode_mask', int(common.sum())),
+                    N_omit=int(common.sum())-masks.sum(axis=(1,2)))
+    table(out/'candidate_fits.csv',diagnostics)
+    available = np.isfinite(matrices)
+    boot_mean = matrices[1:].mean(axis=0)
+    error = matrices[1:].std(axis=0,ddof=1)
+    fallback_fraction = ((~quality[1:]) & available[1:]).mean(axis=0)
+    fallback_fraction[1,:,0] = 0.
+    np.savez_compressed(out/'matrix.npz', M_selected=matrices[0], M_boot_selected=matrices[1:],
+         M_quality=np.where(quality[0],matrices[0],np.nan),
+         M_boot_quality=np.where(quality[1:],matrices[1:],np.nan),
+         quality_accepted=quality[0],quality_boot=quality[1:],
+         selected_available=available[0]&available[1:].all(axis=0),fallback_used=(~quality[0])&available[0]&
+             ~((np.arange(len(CHANNELS))[:,None,None]==1)&(coords==0)),
+         fallback_fraction=fallback_fraction,fallback_candidate_index=fallback,
+         fallback_status=np.where((np.arange(len(CHANNELS))[:,None,None]==1)&(coords==0),
+             'exact_odd_symmetry_zero',np.where(quality[0],'quality_accepted',np.where(available[0],
+              'finite_factor_or_upstream_fallback','no_finite_candidate'))),
+         weak_denominator=weak_path, factors=factors,weights=all_weights,M_bootstrap_mean=boot_mean,
+         M_bootstrap_sd=error,anchor_a=anchor,root_a=(0,helicity_root),factor_parent_a=factors_parent,
+         tseps=times,z_fm=z,z_a=coords,momenta=MOMENTA,
+         channels=CHANNELS,axes=('boot','channel','momentum','z'),
+         rf_fm=plan['points'][flow_index]['rf_fm'],estimator=ESTIMATOR)
+    print('FIT',label,flow_index,'central accepted',int(quality[0].sum()),flush=True)
 
 
-def design(gaps, ts, ti, components):
-    gap = np.asarray(gaps)[..., None]
-    src = np.exp(-gap * ti)
-    snk = np.exp(-gap * (ts-ti))
-    diagonal = np.exp(-gap * ts)
-    columns = np.stack((np.ones_like(diagonal), src+snk, diagonal), axis=-1)
-    derivative = np.stack((np.zeros_like(diagonal), -ti*src-(ts-ti)*snk, -ts*diagonal), axis=-1)
-    return np.kron(np.eye(components), columns), np.kron(np.eye(components), derivative)
-
-
-def two_state(data, ts, ti, spacing, components):
-    samples = data[1:]
-    cov = np.cov(samples, rowvar=False, ddof=1)
-    scale = np.sqrt(cov.diagonal())
-    assert np.all(scale > 0)
-    corr = cov/scale[:, None]/scale[None, :]
-    eigen, vec = np.linalg.eigh(corr)
-    assert eigen[0] > -1e-12
-    keep = eigen > eigen[-1]*1e-12
-    whitener = (vec[:, keep]/np.sqrt(eigen[keep])).T/scale
-    obs = (whitener@data.T).T
-    dof = int(keep.sum())-3*components-1
-    assert dof > 0
-    lattice_gaps = GAPS*spacing/HBARC
-    matrix, _ = design(lattice_gaps, ts, ti, components)
-    qi, ri = np.linalg.qr(whitener@matrix, mode='complete')
-    assert np.all(np.abs(ri.diagonal(axis1=-2, axis2=-1)) > 1e-12)
-    residual_projection = qi[:, :, 3*components:].transpose(0, 2, 1)@obs.T
-    score = np.sum(residual_projection**2, axis=1)
-    index = np.argmin(score, axis=0)
-    gap = lattice_gaps[index]
-
-    def conditional(candidate):
-        matrix, derivative = design(candidate, ts, ti, components)
-        weighted = whitener@matrix
-        orth, triangular = np.linalg.qr(weighted)
-        amplitudes = np.linalg.solve(triangular, orth.transpose(0,2,1)@obs[..., None])[..., 0]
-        residuals = obs - (weighted@amplitudes[..., None])[..., 0]
-        return np.sum(residuals**2, axis=1), amplitudes, weighted, whitener@derivative
-
-    log_step = np.diff(np.log(lattice_gaps))[0]
-    offsets = np.linspace(-1, 1, 5)
-    for _ in range(3):
-        candidates = np.clip(gap[None,:]*np.exp(log_step*offsets[:,None]), lattice_gaps[0], lattice_gaps[-1])
-        trial = np.stack([conditional(candidate)[0] for candidate in candidates])
-        gap = candidates[np.argmin(trial, axis=0), np.arange(len(data))]
-        log_step *= .5
-    best, amplitudes, weighted, derivative = conditional(gap)
-    assert np.all(best <= score[index,np.arange(len(data))]+1e-6)
-    jac = np.concatenate((weighted, derivative@amplitudes[..., None]), axis=2)
-    norms = np.linalg.norm(jac, axis=1)
-    singular = np.linalg.svd(jac/np.where(norms > 0, norms, 1)[:,None,:], compute_uv=False)
-    jac_rank = np.sum(singular > RCOND*singular[:,:1], axis=1)
-    at_bound = np.isclose(gap, lattice_gaps[0], rtol=1e-5, atol=0) | np.isclose(gap, lattice_gaps[-1], rtol=1e-5, atol=0)
-    confidence_profile = (score <= best[None,:]+1)
-    closed = ~confidence_profile[0] & ~confidence_profile[-1]
-    identified = closed & ~at_bound & (jac_rank==3*components+1)
-    q = chi2.sf(best, dof)
-    residual_ok = (q >= .05) & (best/dof <= 3)
-    pars = np.zeros((len(data), 7))
-    pars[:,:3*components] = amplitudes
-    pars[:,6] = gap*HBARC/spacing
-    return dict(pars=pars, chisq=best, q=q, dof=dof, covariance_rank=int(keep.sum()),
-                jac_rank=jac_rank, bound=at_bound, closed=closed, identified=identified,
-                residual_ok=residual_ok, profile=score[:,0], jac_cond=singular[0,0]/max(singular[0,-1],1e-300))
-
-
-def self_test():
-    ts = np.repeat([8, 9, 10], 3).astype(float)
-    ti = np.tile([2,3,4], 3).astype(float)
-    spacing, gap = .105, .8
-    matrix, _ = design(gap*spacing/HBARC, ts, ti, 2)
-    true = np.array([.7, -.2, .25, -.2, .18, -.4])
-    y = matrix@true
-    rng = np.random.default_rng(67241)
-    fit = two_state(np.vstack((y, y+rng.normal(0, 1e-5, (NBOOT,len(y))))), ts, ti, spacing, 2)
-    np.testing.assert_allclose(fit['pars'][0], [*true,gap], rtol=.003, atol=1e-4)
-    assert fit['identified'][0] and fit['residual_ok'][0]
-    flat = matrix@np.array([.7, 0, 0, -.2, 0, 0])
-    weak = two_state(np.vstack((flat, flat+rng.normal(0, 1e-5, (NBOOT,len(y))))), ts, ti, spacing, 2)
-    assert not weak['identified'][0]
-
-
-def run():
-    out = ROOT/'01_bare_two_state'
-    out.mkdir(exist_ok=True)
-    previous = json.loads((PREVIOUS/'run_receipt.json').read_text())
-    plan_digest = digest(BARE/'input_plan.json')
-    hashes, rows, paths = {}, [], []
-    for ensemble, name in ENSEMBLES.items():
-        previous_name = f'01_bare_local_ratio/{name}.npz'
-        previous_path = PREVIOUS/previous_name
-        assert digest(previous_path)==previous['outputs_sha256'][previous_name]
-        with np.load(previous_path, allow_pickle=False) as old:
-            meta = {field:old[field] for field in ('z_fm','pz_GeV','rf_fm','tau_over_a2','confs','boot_indices','seed')}
-        blocks = []
-        for flow_index, tau in enumerate(meta['tau_over_a2']):
-            tag = f'tau{tau:.8f}'.replace('.', 'p')
-            marker = BARE/ensemble/tag/'status/bootstrap.json'
-            receipt = json.loads(marker.read_text())
-            assert receipt['status']=='PASS' and receipt['ensemble']==ensemble and receipt['nboot']==NBOOT
-            path = Path(receipt['signals'])
-            assert path == marker.parents[1]/'00_inputs/signals.npz'
-            hashes[str(path)] = digest(path)
-            assert hashes[str(path)]==receipt['signals_sha256']
-            with np.load(path, allow_pickle=False) as signals:
-                for field in ('confs','boot_indices','seed'):
-                    np.testing.assert_array_equal(signals[field],meta[field])
-                assert str(signals['configuration_manifest_sha256']) == plan_digest
-                assert str(signals['ordinary_estimator_id']) == 'four_current_mean_shared_configuration_bootstrap_directional_complex_ratio_then_zpair_v1'
-                spacing = float(signals['a_fm'])
-                radius = float(signals['rf_fm'])
-                assert np.isclose(radius,meta['rf_fm'][flow_index],atol=1e-12,rtol=0)
-                momenta = signals['pz_values']
-                z = signals['delta_z_values']
-                np.testing.assert_allclose(z*spacing, meta['z_fm'], atol=1e-14)
-                np.testing.assert_allclose(2*np.pi*HBARC*momenta/(spacing*signals['lattice_size_xyzt'][2]),meta['pz_GeV'],atol=1e-14)
-                valid = signals['valid_time_mask']
-                tseps, insertion = np.nonzero(valid)
-                t = signals['tseps'][tseps]
-                np.testing.assert_array_equal(np.unique(t),signals['available_T'])
-                assert np.all((t*spacing>.8)&(t*spacing<1.1)&(insertion>=2)&(insertion<=t-2))
-                original = signals['ordinary_original']; bootstrap = signals['ordinary_boot']
-                assert np.all(np.isnan(original[..., ~valid])) and np.all(np.isnan(bootstrap[..., ~valid]))
-                original, bootstrap = original[..., valid], bootstrap[..., valid]
-                assert np.all(np.isfinite(original)) and np.all(np.isfinite(bootstrap))
-                denominator = signals['ordinary_denominator_stable'][...,valid]
-            shape = (len(momenta),len(z))
-            pars = np.zeros(shape+(NBOOT+1,7))
-            stat = dict.fromkeys(('q','chisq','bound','closed','jac_rank','identified','residual_ok'))
-            stat = {key:np.zeros(shape+(NBOOT+1,)) for key in stat}
-            profiles = np.zeros(shape+(len(GAPS),))
-            accepted = np.zeros(shape,dtype=bool)
-            bootstrap_good = np.zeros(shape+(NBOOT,),dtype=bool)
-            for p_idx, momentum in enumerate(momenta):
-                for z_idx, length in enumerate(z):
-                    key = p_idx,z_idx
-                    values = np.concatenate((original[key][None,:],bootstrap[:,p_idx,z_idx]),axis=0)
-                    components = 1 if momentum==0 or length==0 else 2
-                    obs = values.real if components==1 else np.column_stack((values.real,values.imag))
-                    fit = two_state(obs,t,insertion,spacing,components)
-                    pars[key] = fit['pars']
-                    for column in stat:
-                        stat[column][key] = fit[column]
-                    profiles[key] = fit['profile']
-                    fraction = fit['identified'][1:].mean()
-                    denominator_ok = denominator[p_idx].all()
-                    accepted[key] = denominator_ok and fit['identified'][0] and fit['residual_ok'][0] and fraction>=.9
-                    bootstrap_good[key] = denominator_ok & fit['identified'][1:] & fit['residual_ok'][1:]
-                    center = fit['pars'][0]; error = fit['pars'][1:].std(axis=0,ddof=1)
-                    rows.append(dict(ensemble=name, rf_fm=radius, n=int(momentum), z_fm=length*spacing,
-                                     z_over_a=int(length), T=';'.join(map(str,np.unique(t))), Re=center[0], Im=center[3],
-                                     Re_sd=error[0], Im_sd=error[3], gap_GeV=center[6], gap_sd=error[6],
-                                     chi2=fit['chisq'][0], dof=fit['dof'], Q=fit['q'][0], covariance_rank=fit['covariance_rank'],
-                                     jac_rank=fit['jac_rank'][0], column_scaled_jac_cond=fit['jac_cond'],
-                                     denominator_safe_count=int(denominator[p_idx].sum()), denominator_total=len(t),
-                                     denominator_ok=denominator_ok, gap_closed=fit['closed'][0], gap_bound=fit['bound'][0],
-                                     gap_identified_fraction=fraction, residual_ok=fit['residual_ok'][0], quality_accepted=accepted[key]))
-            output = out/f'{name}_{tag}.npz'
-            np.savez_compressed(output, parameters=pars, parameter_order='c0Re,c1Re,c2Re,c0Im,c1Im,c2Im,gap_GeV',
-                                parameter_axes='p,z,original_plus_paired_bootstrap,parameter', gap_scan_GeV=GAPS,
-                                center_profile_chi2=profiles, good=accepted, good_boot=bootstrap_good,
-                                T=t, tinsertion=insertion, a_fm=spacing, rf_fm=radius, tau_a2=tau,
-                                pz_values=momenta, confs=meta['confs'], boot_indices=meta['boot_indices'],
-                                origin_plus_boot_ratio=np.concatenate((original[None,...],bootstrap),axis=0),
-                                input_sha256=hashes[str(path)], **stat)
-            paths.append(output)
-            blocks.append(int(accepted.sum()))
-            print(name, tag, 'accepted', blocks[-1], '/', accepted.size, flush=True)
-        print(name, 'total accepted', sum(blocks), flush=True)
-    table = out/'fit_quality.csv'
-    write_csv(table,rows)
-    paths.append(table)
-    record = dict(status='COMPLETE_TWO_STATE_DIAGNOSTIC', model='symmetric_expanded_two_state_c3c2',
-                  channel='unpolarized connected u-d', cut=2, open_Ta_fm=[.8,1.1], window='fixed all available T',
-                  joint_c2=False, share_gap_across_z=False, share_gap_real_imag=True, nboot=NBOOT,
-                  gap_bounds_GeV=[float(GAPS[0]),float(GAPS[-1])], covariance='full bootstrap, correlation eigenmodes >1e-12 of largest',
-                  quality='ordinary C2 denominator, Q>=.05, chi2/dof<=3, identified center and >=90% gap-identified replicas',
-                  configuration_manifest_sha256=plan_digest, inputs_sha256=hashes,
-                  outputs_sha256={str(path.relative_to(ROOT)):digest(path) for path in [*paths,Path(__file__)]})
-    (ROOT/'fit_receipt.json').write_text(json.dumps(record,indent=2)+'\n')
-
-
-if __name__ == '__main__':
-    self_test()
-    run()

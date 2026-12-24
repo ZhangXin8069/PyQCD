@@ -1,0 +1,4 @@
+interface:
+  display_name: "Quark PDF · Hybrid RGR + LRR"
+  short_description: "Hybrid 重整化、RGR/LRR 与 lightcone PDF 分析"
+  default_prompt: "用 $quark-pdf-hybrid-rgr-lrr 从已保存的 HYP 裸矩阵元计算并检查 RGR+LRR lightcone PDF。"

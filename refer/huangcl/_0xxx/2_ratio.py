@@ -50,18 +50,18 @@ def init() -> RatioConfig:
     -----
     Calc: ratio 与画图参数.
     """
-    CONF_SHORT = "c24p29"
-    MOM = 5
-    RATIO_TYPE = 2
-    Z_LIST = [0, 1, 5, 10, 15]
+    CONF_SHORT = "c32p29"
+    MOM = 0
+    RATIO_TYPE = 0
+    Z_LIST = [0, 1, 5, 10, 13, 15]
     XLIM = [-7, 7]
     PARAMS = {
         0: {"dt_list": list(range(6, 10)), "ylim": [0, 1.2]},
         1: {"dt_list": list(range(6, 10)), "ylim": [0, 1.2]},
         2: {"dt_list": list(range(6, 10)), "ylim": [0, 1.2]},
         3: {"dt_list": list(range(6, 14)), "ylim": [0, 0.6]},
-        4: {"dt_list": list(range(7, 12)), "ylim": [0, 1.2]},
-        5: {"dt_list": list(range(5, 9)), "ylim": [-0.1, 1.2]},
+        4: {"dt_list": list(range(1, 4)), "ylim": [0, 1.2]},
+        5: {"dt_list": list(range(1, 4)), "ylim": [-0.1, 1.2]},
     }
 
     plot_params = PARAMS[MOM]

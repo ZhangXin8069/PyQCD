@@ -1,5 +1,9 @@
 # Code and data contract
 
+The concrete shapes and paths below describe the early L32x96 workflow.
+For later Blending B time/weight conventions and ref70 post-processing,
+start with [local-products](local-products.md) and read the batch metadata.
+
 ## Authoritative local paths
 
 Production and multi-flow code:
@@ -47,7 +51,8 @@ Do not merge Wick topologies without an explicit tensor proof.
 - C2 source/sink remain unflowed;
 - fermion flow uses anti-periodic temporal boundary conditions;
 - C2/C3 wrap signs follow the reference connected-diagram script;
-- ordinary flowed endpoints are used; ringed `Z_chi` is currently missing;
+- raw C3 uses ordinary flowed endpoints; do not infer a validated `Z_chi`
+  from the raw archive or borrow one from a different ensemble/prescription;
 - current C3 files retain open current-spin indices and can project
   unpolarized, helicity, and two transversity diagnostics without repeating
   the Wick contraction.

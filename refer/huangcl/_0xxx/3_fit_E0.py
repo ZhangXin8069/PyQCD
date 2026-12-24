@@ -1,7 +1,7 @@
 #!/public/home/huangcl/.venv/bin/python
 """
 功能: 读取 cg5/cg5gt 的 NP 2pt 数据, 逐方向投影得到氘核关联函数,
-      对方向做等权平均后再做 jackknife 重采样和有效质量双态拟合.
+      对方向做等权平均后再做 bootstrap 重采样和有效质量双态拟合.
 输入: init() 中的组态, 动量, 方向列表, 拟合窗口和画图参数.
 输出: 02_data/<conf_short>/fit_p<mom>.npz, 方向平均后的双态模型参数结果;
       03_fig_rep/<conf_short>/effmass_p<mom>_<conf_short>.png.
@@ -77,7 +77,7 @@ def init() -> Tuple[ReadConfig, FitConfig, PlotConfig]:
           figure_file.
     """
     CONF_SHORT = "c24p29"
-    MOMENTUM = 0
+    MOMENTUM = 8
     # 读取的总动量方向, 含正负两个方向, 平均时全部使用.
     MOM_DIRS = ["x"]
 
@@ -86,7 +86,7 @@ def init() -> Tuple[ReadConfig, FitConfig, PlotConfig]:
 
     # 各组态的读取参数, 键为 conf_short.
     CONF_DICT = {
-        "c24p29": {"conf_num": 299, "exclude_ids": [12300]},
+        "c24p29": {"conf_num": 879, "exclude_ids": [12300]},
         "c32p29": {"conf_num": 149, "exclude_ids": [18350]},
     }
 
@@ -160,7 +160,7 @@ if __name__ == "__main__":
     deuteron_2pt = deuteron_2pt_dir.mean(axis=0)
 
     # para: sample, dt
-    corr_samples = resample(deuteron_2pt, jackknife=True)
+    corr_samples = resample(deuteron_2pt)
 
     # 双态模型参数逐样本拟合值, 格点单位; chi2dof 为均值数据的 chi2/dof.
     para_samples, chi2dof = fit_correlator(

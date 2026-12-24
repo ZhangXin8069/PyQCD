@@ -1,161 +1,182 @@
-#!/usr/bin/env python3
-"""Align kinetic measurements to the bare bootstrap; validated export requires evidence."""
-from __future__ import annotations
-
-import argparse
-import json
+"""Validate and summarize all finite-flow bare fits."""
+from collections import Counter
 from pathlib import Path
 
+import matplotlib
+matplotlib.use('Agg')
+from matplotlib import pyplot as plt
+from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.lines import Line2D
 import numpy as np
 
-from .core import ENSEMBLE, atomic_npz, canonical_hash, digest, metadata_array, validate_plan
-from quark_sixflow_ringed_sfte_v1 import load_bare, ringed_from_kinetic
+from inputs import ROOT, MOMENTA, CHANNELS, NBOOT, raw
 
-CHECKS = ("gpu_free_field", "step_halving", "restart_equivalence", "noise_convergence",
-          "action_and_normalization", "massless_prescription", "flow_boundary_improvement")
-
-
-def read_raw(path):
-    with np.load(path, allow_pickle=False) as d:
-        m = json.loads(str(d["metadata_json"]))
-        identity = m["run_identity"]
-        p = identity["plan"]
-        validate_plan(p)
-        if m.get("schema") != "quark_ringed_configuration_raw_v1":
-            raise ValueError(f"Wrong raw schema: {path}")
-        if canonical_hash(identity) != m["run_identity_sha256"]:
-            raise ValueError("Raw run identity hash mismatch")
-        conf = int(d["configuration"])
-        if conf != identity["conf"] or p["ensemble"] != ENSEMBLE or p["lattice_xyzt"] != [32, 32, 32, 96]:
-            raise ValueError("Not the requested L32x96 quark product")
-        if p.get("free_field", False):
-            raise ValueError("Not a physical-gauge trace")
-        required = {
-            "status": "measured_unvalidated", "axes_kinetic": ["flow", "noise"],
-            "trace_space": "full_spin_color_spacetime", "temporal_truncation": "none",
-            "noise": "full_volume_Z4_E_eta_eta_dagger_equals_I",
-            "fermion_normalization": "D_mass_inverse_no_extra_2kappa",
-            "derivative_discretization": "4D_symmetric_covariant_nearest_neighbor_aD",
-            "flavor_count": 1,
-        }
-        for key, expected in required.items():
-            if m.get(key) != expected:
-                raise ValueError(f"Raw metadata {key} mismatch: {path}")
-        if not np.array_equal(d["flow_times"], p["flow_times"]):
-            raise ValueError("Inconsistent raw flow axis")
-        data = np.array(d["kinetic_a4_noise"], complex)
-        shape = (len(p["flow_times"]), identity["noise_count"])
-        if data.shape != shape or shape[1] < 2 or not np.isfinite(data).all():
-            raise ValueError("Invalid flow/noise array")
-        if not np.array_equal(data.mean(axis=1), d["kinetic_a4_config"]):
-            raise ValueError("Stored configuration mean differs from noise samples")
-        residual = np.array(d["true_residual"])
-        if residual.shape != (shape[1],) or not np.isfinite(residual).all() or np.any(residual < 0) or np.any(residual > p["residual_max"]):
-            raise ValueError("Bad true residuals")
-        return conf, p, data, m
+LABELS = tuple(label for label,_ in raw.ENSEMBLES.values())
+CHANNEL_NAMES = ('$T_U$', '$T_H$')
+COLORS = plt.colormaps['viridis'](np.linspace(.08,.9,9))
 
 
-def validate_review(path, input_hashes, plan):
-    with open(path) as f:
-        report = json.load(f)
-    if report.get("schema") != "quark_ringed_validation_review_v1" or report.get("status") != "validated":
-        raise ValueError("Acceptance template is not a validated physics review")
-    if report.get("input_sha256_by_conf") != input_hashes:
-        raise ValueError("Acceptance review must bind exactly these raw configuration artifacts")
-    prescription = report["mass_prescription"]
-    if prescription.get("kind") != "direct_critical_mass" or prescription.get("bare_mass") != plan["mass"]:
-        raise ValueError("This exporter requires an independently tuned critical valence mass")
-    if "finite_mass_pilot" in plan["mass_treatment"]:
-        raise ValueError("Finite-mass pilot cannot be promoted to the massless ringed scheme")
-    for name in CHECKS:
-        entry = report["checks"][name]
-        evidence = Path(entry["evidence_path"])
-        if entry["status"] != "passed" or not str(entry.get("summary", "")).strip():
-            raise ValueError(f"Unconfirmed validation gate: {name}")
-        if not evidence.is_file() or digest(evidence) != entry["evidence_sha256"]:
-            raise ValueError(f"Missing or changed evidence for {name}")
-    return report
+def load(label):
+    root = ROOT/label
+    hashes = raw.json_read(root/'inputs_complete.json')
+    plan = raw.json_read(root/'input_manifest.json')
+    assert plan['nboot']==NBOOT
+    for name in ('input_manifest.json','bootstrap.npz'):
+        assert raw.sha((root/name).read_bytes())==hashes[name]
+    with np.load(root/'bootstrap.npz',allow_pickle=False) as bootstrap:
+        assert bootstrap['boot_indices'].shape==(NBOOT,plan['nconf'])
+        assert np.all((0<=bootstrap['boot_indices'])&(bootstrap['boot_indices']<plan['nconf']))
+        np.testing.assert_array_equal(bootstrap['confs'],[r['conf'] for r in plan['rows']])
+    records = []
+    for i,point in enumerate(plan['points']):
+        directory = root/f'flow{i:02d}'
+        complete = raw.json_read(directory/'complete.json')
+        assert complete['inputs']==hashes
+        for name,digest in complete['artifacts'].items():
+            assert raw.sha((directory/name).read_bytes())==digest
+        with np.load(directory/'matrix.npz',allow_pickle=False) as data:
+            assert data['M_boot_selected'].shape==(NBOOT,2,5,len(plan['z_a']))
+            assert data['rf_fm']==point['rf_fm']
+            np.testing.assert_array_equal(data['channels'],CHANNELS)
+            np.testing.assert_array_equal(data['momenta'],MOMENTA)
+            np.testing.assert_allclose(data['M_boot_selected'].std(axis=0,ddof=1),
+                                       data['M_bootstrap_sd'],equal_nan=True)
+            assert np.all(data['M_boot_selected'][:,1,:,0]==0)
+            records.append({key:data[key] for key in ('M_bootstrap_mean','M_bootstrap_sd','M_selected',
+                       'z_fm','anchor_a','root_a','rf_fm','weak_denominator',
+                       'selected_available','fallback_status','fallback_fraction')})
+    return plan,records
 
 
-def collect(inputs, bare_path, output, review_path=None, imaginary_sigma_limit=5.0):
-    if not np.isfinite(imaginary_sigma_limit) or imaginary_sigma_limit <= 0:
-        raise ValueError("Invalid imaginary significance threshold")
-    bare = load_bare(bare_path)
-    records, hashes, paths, common_plan = {}, {}, {}, None
-    for path in inputs:
-        conf, plan, data, meta = read_raw(path)
-        if conf in records:
-            raise ValueError(f"Duplicate configuration {conf}")
-        if common_plan is None:
-            common_plan = plan
-        elif common_plan != plan:
-            raise ValueError("Mixed action/mass/flow plans cannot be pooled")
-        if not np.array_equal(plan["flow_times"], bare["flow_times"]) or plan["a_fm"] != float(bare["a_fm"]):
-            raise ValueError("Flow/spacing mismatch with bare product")
-        if not np.isclose(plan["epsilon"], .01, atol=1e-12, rtol=0):
-            raise ValueError("Production export must match bare epsilon=0.01")
-        records[conf] = (data, meta)
-        hashes[str(conf)] = digest(path)
-        paths[str(conf)] = str(Path(path).resolve())
-    confs = bare["confs"].astype(int)
-    if set(records) != set(confs):
-        raise ValueError("Need exactly the bare product configuration list, without omissions/extras")
-    values = np.stack([records[c][0].mean(axis=1) for c in confs], axis=1)
-    nnoise = np.array([records[c][0].shape[1] for c in confs])
-    noise_sem = np.stack([records[c][0].real.std(axis=1, ddof=1)/np.sqrt(nnoise[i])
-                         for i, c in enumerate(confs)], axis=1)
-    # Same raw gauge draws as h, with no second independent gauge bootstrap.
-    indices = bare["bootstrap_indices"]
-    iboot = values.imag[:, indices].mean(axis=2)
-    imean = values.imag.mean(axis=1)
-    ierr = iboot.std(axis=1, ddof=1)
-    imag_pass = np.abs(imean) <= imaginary_sigma_limit*ierr + 1e-14
-    zchi, zboot, mean, eboot = ringed_from_kinetic(values.real, bare["flow_times"], indices)
-    normalized = review_path is not None
-    if normalized:
-        validate_review(review_path, hashes, common_plan)
-        if not np.all(imag_pass):
-            raise ValueError("Kinetic imaginary expectation is not consistent with zero")
-    status = "validated" if normalized else "diagnostic_NOT_massless_ringed"
-    meta = {"schema": "quark_ringed_kinetic_config_v1", "status": status,
-            "ensemble": ENSEMBLE, "gauge_scheme": "thin", "flow_dimension": 4,
-            "flavor_count": 1, "units": "a^4_times_dimension4_kinetic_expectation",
-            "spacetime_reduction": "volume_average", "trace_space": "full_spin_color_spacetime",
-            "massless_prescription_validated": normalized, "fermion_normalization_matches_bare": normalized,
-            "fermion_temporal_boundary": "antiperiodic", "flow_epsilon": common_plan["epsilon"],
-            "a_fm": common_plan["a_fm"], "flow_integrator": "QUDA_coupled_RK3_4D_Wilson_and_Laplace",
-            "derivative_discretization": "4D_symmetric_covariant_nearest_neighbor_aD",
-            "mass_treatment": common_plan["mass_treatment"], "solver_action": common_plan,
-            "fermion_normalization": "D_mass_inverse_no_extra_2kappa",
-            "measurement_provenance": paths,
-            "input_sha256_by_conf": hashes, "bare_sha256": digest(bare_path),
-            "validation_report": str(Path(review_path).resolve()) if normalized else "NOT_VALIDATED",
-            "validation_report_sha256": digest(review_path) if normalized else None,
-            "stochastic_error_treatment": "iid_configuration_bootstrap_of_noise_means; noise convergence requires external review; no double-counting nested bootstrap",
-            "imaginary_sigma_limit": imaginary_sigma_limit,
-            "imaginary_check_pass_by_flow": imag_pass.tolist()}
-    atomic_npz(output, metadata_json=metadata_array(meta), flow_times=bare["flow_times"], confs=confs,
-               kinetic_a4_config=values.real, kinetic_a4_config_complex=values,
-               bootstrap_indices=indices, kinetic_a4_bootstrap=eboot, kinetic_a4_central=mean,
-               noise_count_by_conf=nnoise, noise_sem_real=noise_sem,
-               imaginary_mean=imean, imaginary_bootstrap_error=ierr,
-               Zchi=zchi if normalized else np.full_like(zchi, np.nan),
-               Zchi_bootstrap=zboot if normalized else np.full_like(zboot, np.nan),
-               Zchi_diagnostic_NOT_massless=zchi, Zchi_diagnostic_bootstrap=zboot)
-    return meta
+def mean_plot(plan,records,c):
+    label = plan['ensemble']
+    fig,axes = plt.subplots(2,3,figsize=(12.8,7.0),layout='constrained')
+    markers = [
+        ('o','Accepted'),('s','Weak denominator'),('^','Fallback'),('+','Exact odd zero'),
+    ]
+    for p,(momentum,axis) in enumerate(zip(MOMENTA,axes.flat)):
+        for i,(rec,color) in enumerate(zip(records,COLORS)):
+            z = rec['z_fm']+(i-(len(records)-1)/2)*.035*plan['a_fm']
+            mean,sd = rec['M_bootstrap_mean'][c,p],rec['M_bootstrap_sd'][c,p]
+            status = rec['fallback_status'][c,p]
+            available = rec['selected_available'][c,p]
+            weak = rec['weak_denominator'][0,c,p]
+            accept = (status=='quality_accepted')&available
+            masks = [accept&~weak,accept&weak,
+                     (status=='finite_factor_or_upstream_fallback')&available]
+            for (marker,_),keep in zip(markers,masks):
+                axis.errorbar(z[keep],mean[keep],yerr=sd[keep],fmt=marker,color=color,
+                              mfc=color if marker=='o' else 'none',ms=3.3,capsize=1.4,lw=.75)
+        if c:
+            axis.plot(0,0,'+',color='.2',ms=5)
+            axis.axvline(rec['z_fm'][rec['root_a'][c]],color='.35',ls='--',lw=.7)
+        axis.axvline(rec['z_fm'][rec['anchor_a']],color='.35',ls=':',lw=.75)
+        axis.axhline(0,color='.5',lw=.7)
+        axis.set(xlabel='$|z|$ [fm]',ylabel='Bare matrix element',title=f'$n={momentum}$')
+        axis.grid(alpha=.2)
+    legend = axes.flat[-1]
+    legend.axis('off')
+    legend.legend(handles=[Line2D([],[],marker='o',color=color,ls='',label=f'{rec["rf_fm"]:.5f}')
+                           for rec,color in zip(records,COLORS)],ncols=3,loc='upper center',
+                  frameon=False,title='$r_f$ [fm]',fontsize=9)
+    legend.add_artist(legend.get_legend())
+    legend.legend(handles=[Line2D([],[],marker=m,ls='',color='.35',
+                               mfc='.35' if m=='o' else 'none',label=name) for m,name in markers],
+                  ncols=2,loc='lower center',frameon=False,fontsize=9)
+    fig.suptitle(f'{label} · {CHANNEL_NAMES[c]} · {plan["nconf"]} configurations · {NBOOT} replicas')
+    fig.savefig(ROOT/'plots'/f'{label}_T{"UH"[c]}_all_rf.pdf')
+    plt.close(fig)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inputs", nargs="+", type=Path, required=True)
-    parser.add_argument("--bare", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--review", type=Path)
-    parser.add_argument("--imaginary-sigma-limit", type=float, default=5.0)
-    args = parser.parse_args()
-    meta = collect(args.inputs, args.bare, args.output, args.review, args.imaginary_sigma_limit)
-    print(json.dumps({"output": str(args.output), "status": meta["status"]}, indent=2))
+def starting_signals(plans):
+    with PdfPages(ROOT/'plots/direct_start_signals_rf0p21227.pdf') as pdf:
+        for plan in plans:
+            label = plan['ensemble']
+            directory = ROOT/label/'flow01'
+            with np.load(directory/'ratio.npz',allow_pickle=False) as data:
+                ratio,times,valid = (data[k] for k in ('ratio','tseps','valid_nd_mask'))
+                assert abs(float(data['rf_fm'])-.21227)<2e-6
+            _,masks,_ = raw.windows(times,valid)
+            with np.load(directory/'matrix.npz',allow_pickle=False) as data:
+                roots,z,weights,factors = (data[k] for k in ('root_a','z_fm','weights','factors'))
+            colors = plt.colormaps['tab10'](np.arange(len(times)))
+            fig,axes = plt.subplots(2,5,figsize=(15.0,5.6),layout='constrained')
+            for c,start in enumerate(roots):
+                for p,(momentum,axis) in enumerate(zip(MOMENTA,axes[c])):
+                    aic = weights[0,c,p,start]
+                    chosen = masks[aic.argmax()] & bool(aic.max()>0)
+                    values = factors[1:,c,p,start]
+                    if np.isfinite(values).all():
+                        mean,sd = values.mean(),values.std(ddof=1)
+                        axis.axhspan(mean-sd,mean+sd,color='.3',alpha=.18)
+                        axis.axhline(mean,color='.15',lw=.8)
+                    axis.axhline(0,color='.6',ls=':',lw=.7)
+                    for t,(time,color) in enumerate(zip(times,colors)):
+                        ins = np.flatnonzero(valid[t])
+                        x = ins-time/2+(t-(len(times)-1)/2)*.15
+                        sample = ratio[1:,c,p,start,t,ins]
+                        mean,sd = sample.mean(axis=0),sample.std(axis=0,ddof=1)
+                        keep = chosen[t,ins]
+                        for sel,fill in ((keep,color),(~keep,'none')):
+                            axis.errorbar(x[sel],mean[sel],yerr=sd[sel],color=color,fmt='o',
+                                          mfc=fill,ms=3,capsize=1.3,lw=.7)
+                    axis.set(title=f'{CHANNEL_NAMES[c]} · $n={momentum}$',xlabel='$t_{ins}/a-T/(2a)$')
+                    axis.grid(alpha=.18)
+                axes[c,0].set_ylabel(rf'$C_3/C_2$ at $z={z[start]:.4f}$ fm')
+            fig.legend(handles=[Line2D([],[],marker='o',ls='',color=color,label=f'$T/a={T}$')
+                                for T,color in zip(times,colors)],loc='outside lower center',
+                       ncols=len(times),frameon=False)
+            fig.suptitle(f'{label} · $r_f=0.21227$ fm · direct starting ratios')
+            pdf.savefig(fig)
+            plt.close(fig)
 
 
-if __name__ == "__main__":
-    main()
+def main(labels):
+    rows,cover,plans,starts=[],[],[],[]
+    counts = Counter()
+    for label in labels:
+        plan,records = load(label)
+        plans.append(plan)
+        for c,channel in enumerate(CHANNELS):
+            mean_plot(plan,records,c)
+        for p,n in enumerate(MOMENTA):
+            slot = plan['slots'][str(n)]
+            dirs = [plan['directions'][int(k.split(':')[1])] for k in slot['keys']]
+            cover.append(dict(ensemble=label,n=n,axes=' '.join(dirs),
+                              nconf=plan['nconf'],nconf_within_momentum=len(slot['rows']),
+                              nboot=NBOOT,tseps=' '.join(map(str,plan['tseps'])),
+                              helicity_root_fm=records[0]['z_fm'][records[0]['root_a'][1]],
+                              anchor_fm=records[0]['z_fm'][records[0]['anchor_a']]))
+            for rec in records:
+                for c,channel in enumerate(CHANNELS):
+                    start = int(rec['root_a'][c])
+                    m = rec['M_bootstrap_mean'][c,p,start]
+                    error = rec['M_bootstrap_sd'][c,p,start]
+                    starts.append(dict(ensemble=label,channel=channel,n=n,rf_fm=float(rec['rf_fm']),
+                        z_a=start,z_fm=rec['z_fm'][start],mean=m,sd=error,
+                        snr=abs(m)/error if error>0 else np.nan,
+                        status=str(rec['fallback_status'][c,p,start]),
+                        replica_fallback=rec['fallback_fraction'][c,p,start]))
+                    for j,z in enumerate(rec['z_fm']):
+                        status = str(rec['fallback_status'][c,p,j])
+                        counts[(label,channel,status)] += 1
+                        rows.append(dict(ensemble=label,channel=channel,n=n,rf_fm=float(rec['rf_fm']),
+                                         z_a=j,z_fm=z,M_bootstrap_mean=rec['M_bootstrap_mean'][c,p,j],
+                                         sd=rec['M_bootstrap_sd'][c,p,j],M_central=rec['M_selected'][c,p,j],
+                                         weak=bool(rec['weak_denominator'][0,c,p,j]),status=status,
+                                         replica_fallback=rec['fallback_fraction'][c,p,j]))
+    starting_signals(plans)
+    raw.table(ROOT/'matrix_elements.csv',rows)
+    raw.table(ROOT/'matrix_elements_rf0p21227.csv',[r for r in rows if abs(r['rf_fm']-.21227)<2e-6])
+    raw.table(ROOT/'coverage.csv',cover)
+    raw.table(ROOT/'direct_start_fits.csv',starts)
+    raw.store_json(ROOT/'complete.json',dict(
+        labels=labels,rows=len(rows),counts={' / '.join(key):count for key,count in counts.items()},
+        sha256={str(p.relative_to(ROOT)):raw.sha(p.read_bytes()) for p in
+                [*ROOT.glob('*.csv'),*ROOT.glob('plots/*.pdf')]}))
+    print('VERIFIED',len(rows),'points',dict(counts),flush=True)
+
+
+if __name__=='__main__':
+    import sys
+    main(sys.argv[1:] or LABELS)

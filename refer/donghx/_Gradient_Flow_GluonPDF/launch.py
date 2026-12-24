@@ -1,110 +1,129 @@
-"""Per-job scratch and GPU process binding. Keep basis, never cache vertex/VVV."""
+"""Run one conf-flow task on four GPUs using the original progress ledger."""
 import argparse
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
-import tempfile
-import time
-from common import HERE,load_manifest,load_request,require_allocation,sha256,atomic_json
+from time import sleep
+
+import settings as s
 
 
-def run_basis(task,env,smoke,scratch):
-    visible=env.get('CUDA_VISIBLE_DEVICES','0,1,2,3').split(',')
-    if len(visible)!=4:
-        raise RuntimeError(('expected exactly four allocated CUDA devices',visible))
-    children=[]
-    streams=[]
-    try:
-        for worker in range(4):
-            local=env.copy()
-            local.update(CUDA_VISIBLE_DEVICES=visible[worker],GRID_SIZE='1,1,1,1',
-                         QUDA_RESOURCE_PATH=str(scratch/f'quda_{worker}'))
-            (scratch/f'quda_{worker}').mkdir(parents=True,exist_ok=True)
-            output=(HERE/'logs'/f'basis_task{task}_worker{worker}_{os.environ["SLURM_JOB_ID"]}.out').open('a')
-            streams.append(output)
-            command=[sys.executable,'-B','-u',str(HERE/'generate_basis.py'),
-                     '--task',str(task),'--worker',str(worker)]
-            if smoke:
-                command.append('--smoke')
-            children.append(subprocess.Popen(command,env=local,stdout=output,stderr=subprocess.STDOUT))
-        while True:
-            codes=[p.poll() for p in children]
-            if any(c not in (None,0) for c in codes):
-                raise RuntimeError(('basis worker failed; all sibling workers terminated',task,codes))
-            if all(c==0 for c in codes):
-                break
-            time.sleep(1)
-    finally:
-        for p in children:
-            if p.poll() is None:
-                p.terminate()
-        for p in children:
-            try:
-                p.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait(timeout=15)
-        for stream in streams:
-            stream.close()
+def launch(kind, ensemble, task, logdir):
+    devices = os.environ["CUDA_VISIBLE_DEVICES"].split(",")
+    assert len(devices) == len(set(devices)) == 4
+    with ExitStack() as stack:
+        children = []
+        try:
+            for worker, gpu in enumerate(devices):
+                tune = Path(os.environ["QGF_JOB_SCRATCH"]) / f"quda{worker}"
+                tune.mkdir(exist_ok=True, parents=True)
+                env = dict(os.environ, CUDA_VISIBLE_DEVICES=gpu, QUDA_RESOURCE_PATH=str(tune))
+                stdout = stack.enter_context((logdir / f"{kind}{worker}.log").open("a"))
+                children.append(subprocess.Popen(
+                    [sys.executable,"-B","-u",__file__,ensemble,str(task),"--worker",kind,str(worker)],
+                    env=env, stdout=stdout, stderr=subprocess.STDOUT))
+            while any(p.poll() is None for p in children):
+                if any(p.returncode not in (0,None) for p in children):
+                    raise RuntimeError((ensemble,task,kind,[p.returncode for p in children]))
+                sleep(1)
+            if any(p.wait() for p in children):
+                raise RuntimeError((ensemble,task,kind,[p.returncode for p in children]))
+        finally:
+            for p in children:
+                if p.poll() is None:
+                    p.terminate()
+            for p in children:
+                try:
+                    p.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+
+
+def audit(common,row):
+    currents = []
+    for t in common.CURRENTS:
+        results = {(sep,dt): common.read_case(row,t,sep,dt)
+                   for sep,dt,*_ in s.cases(common,t)}
+        info = dict(t_current=t,verified_cases=len(results))
+        if s.LABEL != "E32P29":
+            checks = results[7,3][-1]["real_H_and_Wick_regressions"]
+            assert len(checks) == 1+6*len(common.MOMENTA)
+            info["regressions"] = checks
+        currents.append(info)
+    assert sum(x["verified_cases"] for x in currents) == 252
+    return currents
+
+
+def production(common,row,manifest):
+    ensemble, task, job = s.LABEL,row["task"],os.environ["SLURM_JOB_ID"]
+    logdir = s.ROOT/"runs"/job/f"{ensemble}_task{task}"
+    logdir.mkdir(parents=True,exist_ok=True)
+    marker = s.SOURCE/"status"/f"task{task}.json"
+    lock = s.SOURCE/"locks"/f"task{task}.lock"
+    with lock.open("a") as handle:
+        fcntl.flock(handle,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        common.check_inputs(row)
+        if not marker.exists():
+            from correlators import stage
+            launch("basis",ensemble,task,logdir)
+            stage(common,row)
+            launch("correlators",ensemble,task,logdir)
+            currents = audit(common,row)
+            common.check_inputs(row)
+            common.atomic_json(marker,dict(status="PASS",task=task,conf=row["conf"],
+                              flow_time_a2=row["flow_time_a2"],case_count=252,currents=currents,
+                              manifest_sha256=common.manifest_hash(),job=job,smoke=False,
+                              momenta=list(common.MOMENTA),contraction_backend="cuda_reuse"))
+        else:
+            old = json.loads(marker.read_bytes())
+            assert old["status"]=="PASS" and old["task"]==task and old["conf"]==row["conf"]
+            assert old["flow_time_a2"]==row["flow_time_a2"] and old["case_count"]==252
+            assert old["manifest_sha256"]==common.manifest_hash()
+        common.atomic_json(s.ROOT/"done"/f"{ensemble}_task{task}.json",json.loads(marker.read_bytes()))
+        print("TASK_PASS",ensemble,task,flush=True)
 
 
 def main():
-    require_allocation()
-    parser=argparse.ArgumentParser()
-    parser.add_argument('--task',type=int)
-    parser.add_argument('--smoke',action='store_true')
-    args=parser.parse_args()
-    manifest=load_manifest()
-    gate=json.loads((HERE/'status/cpu_gate.json').read_text())
-    assert gate['status']=='PASS' and gate['manifest_sha256']==sha256(HERE/'manifest.json')
-    epsilon_gate=json.loads((HERE/'status/epsilon_gate.json').read_text())
-    assert epsilon_gate['status']=='PASS'
-    assert epsilon_gate['manifest_sha256']==sha256(HERE/'manifest.json')
-    assert epsilon_gate['tasks']==[0,6]
-    tasks=(0,6) if args.smoke else (args.task,)
-    if any(t is None or t<0 or t>=len(manifest['tasks']) for t in tasks):
-        raise ValueError(tasks)
-    if not args.smoke:
-        smoke_gate=json.loads((HERE/'status/smoke_gate.json').read_text())
-        assert smoke_gate['status']=='PASS' and smoke_gate['manifest_sha256']==sha256(HERE/'manifest.json')
-    scratch=Path(tempfile.mkdtemp(prefix='q24_B_radius_',dir='/tmp'))
-    env=os.environ.copy()
-    env.update(CUPY_CACHE_DIR=str(scratch/'cupy'),QUDA_RESOURCE_PATH=str(scratch/'quda'),
-               MPLCONFIGDIR=str(scratch/'mpl'),GRID_SIZE='1,1,1,1',FLOW_MODE_BATCH='16')
-    (scratch/'quda').mkdir()
-    try:
-        for task in tasks:
-            marker=HERE/'status'/f'task{task}.json'
-            if marker.exists() and not args.smoke:
-                # Do not call an already-complete task missing without verifying it.
-                subprocess.run([sys.executable,'-B','-u',str(HERE/'audit_cpu.py'),
-                                '--task',str(task)],env=env,check=True)
-                continue
-            run_basis(task,env,args.smoke,scratch)
-            command=['mpirun','--bind-to','none','-n','4',sys.executable,'-B','-u',
-                     str(HERE/'gpu_worker.py'),'--task',str(task)]
-            if args.smoke:
-                command.append('--smoke')
-            subprocess.run(command,env=env,check=True)
-        if args.smoke:
-            for task in tasks:
-                result=json.loads((HERE/'status'/f'smoke_task{task}.json').read_text())
-                assert result['status']=='PASS' and result['manifest_sha256']==sha256(HERE/'manifest.json')
-            atomic_json(HERE/'status/smoke_gate.json',dict(status='PASS',tasks=list(tasks),
-                manifest_sha256=sha256(HERE/'manifest.json'),job=os.environ['SLURM_JOB_ID'],
-                scope='first/last flow real basis, C2 full-spin and H/six-Wick ordering/projection gates; finite window remains an approximation'))
-    finally:
-        # Only this task's explicitly validated mkdtemp cache directory.
-        # Shared basis/gauge/C3 and existing user files are never removed here.
-        if scratch.parent==Path('/tmp') and scratch.name.startswith('q24_B_radius_') and not scratch.is_symlink():
-            try:
-                shutil.rmtree(scratch)
-            except OSError as error:
-                print('SCRATCH_CLEANUP_WARNING',error,file=sys.stderr)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("ensemble",choices=s.SOURCES)
+    parser.add_argument("task",type=int)
+    parser.add_argument("--worker",nargs=2)
+    parser.add_argument("--smoke", choices=("basis","correlators"))
+    args = parser.parse_args()
+    if "SLURM_JOB_ID" not in os.environ:
+        raise RuntimeError("Slurm allocation required")
+    common = s.configure(args.ensemble)
+    manifest = common.load_manifest()
+    assert 0 <= args.task < len(manifest["tasks"])
+    row = manifest["tasks"][args.task]
+    assert row["task"] == args.task
+    if args.smoke:
+        common.check_inputs(row)
+        if args.smoke == "basis":
+            import basis
+            basis.run(common,row,manifest,0,smoke=True)
+        else:
+            import correlators
+            correlators.run(common,row,manifest,0,smoke=True)
+            common.atomic_json(s.ROOT/"done"/f"{args.ensemble}_gpu_regression.json",
+                               dict(status="PASS",job=os.environ["SLURM_JOB_ID"],ensemble=args.ensemble,
+                                    task=args.task,manifest_sha256=common.manifest_hash()))
+    elif args.worker:
+        kind, worker = args.worker
+        if kind == "basis":
+            import basis
+            basis.run(common,row,manifest,int(worker))
+        else:
+            import correlators
+            correlators.run(common,row,manifest,int(worker))
+    else:
+        production(common,row,manifest)
 
 
-if __name__=='__main__':
+if __name__ == "__main__":
     main()

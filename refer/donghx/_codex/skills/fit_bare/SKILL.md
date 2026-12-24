@@ -1,6 +1,6 @@
 ---
 name: fit-bare
-description: Fit and audit unrenormalized bare matrix elements from a declared ratio product. Supports connected-quark ratio_v4 products, joint C2 and C3/C2 two-state fits with energy-gap constraints and diagnostics, and separately routed flowed-gluon disconnected C3/C2 products. It does not produce renormalized or matched PDFs.
+description: Fit and audit unrenormalized bare matrix elements from a declared ratio product. Supports connected-quark ratio_v4 products, adjacent self ratio with a physical anchor and AIC, joint C2 and C3/C2 two-state fits with energy-gap constraints and diagnostics, and separately routed flowed-gluon disconnected C3/C2 products. It does not produce renormalized or matched PDFs.
 ---
 
 # Fit bare matrix elements
@@ -58,6 +58,11 @@ for the common-domain omission count and cross-cut rules.
 Choose one model globally for the requested production:
 
 - direct ratio: `R(T,tau)=M`;
+- adjacent self ratio with a physical anchor and correlated constant fits,
+  documented in [references/adjacent-anchor-aic.md](references/adjacent-anchor-aic.md).
+  Pool the declared cuts and time windows with per-replica AIC when requested,
+  then reconstruct the absolute bare amplitude using the same replica across
+  all factors;
 - forward summed-ratio difference:
   `S_c(T)=sum_{tau=c}^{T-c} R(T,tau)` and
   `D_c(T)=S_c(T+1)-S_c(T)=M`;

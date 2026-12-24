@@ -1,7 +1,7 @@
 interface:
-  display_name: "Gradient_flow_quark_PDF"
-  short_description: "四维梯度流夸克 quasi-PDF 生产、SFTE 与 matching"
-  default_prompt: "Use $gradient-flow-quark-pdf to audit this gradient-flowed quark quasi-PDF calculation and identify the next validated step."
+  display_name: "Gradient Flow Quark PDF"
+  short_description: "四维梯度流夸克 PDF：Wilson 线减除、零流外推及 LaMET 匹配"
+  default_prompt: "用 $gradient-flow-quark-pdf 核对本批夸克矩阵元从线质量减除到零流外推的输入、处方和质量门。"
 
 policy:
   allow_implicit_invocation: true

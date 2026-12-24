@@ -1,11 +1,17 @@
 # Production and validation contract
 
-## Current L32x96 record
+## Historical L32x96 record
 
 Read
 `/public/home/donghx/Gradient_Flow/Blending_L32x96/CURRENT_PRODUCTION_SETTINGS_20260902.md`
 for the dated snapshot. Treat job states in that file as historical; query
 Slurm and completion markers for current state.
+
+For a new production task, take partition, reservation and concurrency from
+the current request and scheduler, not old command examples. Count usable
+configurations per ensemble, momentum and physical flow radius from complete
+artifacts, not just Slurm state. Rerun only the missing combinations when
+asked to supplement a dataset.
 
 The original `t/a^2=0.5` products use thin links, `epsilon=0.01`, temporal
 window 4, 400 current basis vectors, 200 source/VVV vectors, `dz=0..20`,
@@ -42,8 +48,9 @@ the job trap unless a diagnostic flag explicitly retains them.
 - The existing single-positive-z ratio is a pilot diagnostic. Use the full
   six-direction VDV estimator for final bare physics.
 - Apply fit validity and tau masks; NaN padding is not data.
-- Determine `Z_chi` for every ensemble and flow time with documented
-  derivative and mass prescriptions.
+- For absolute ringed products, determine `Z_chi` at every ensemble and flow
+  time with documented derivative and mass prescriptions. For the
+  local-normalized shape, use the distinct [local analysis](coordinate-analysis.md).
 - At fixed physical flow time/radius, combine the three spacings and monitor
   `a^2/t`; then test residual `t/z^2`, `tPz^2`, and `t Lambda^2` effects.
 - Separate statistical, fit-window, flow-time, lattice-spacing, matching-scale,

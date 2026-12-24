@@ -1,22 +1,22 @@
 #!/bin/bash
 
 #SBATCH --job-name=F64P13
-#SBATCH --array=61-64%1
+#SBATCH --array=0
 #SBATCH --nodes=1
 
 #SBATCH --error=test_pion_3pt_error
 #SBATCH --output=test_pion_3pt_output
 
 ##SBATCH --partition=cpueicc,cpu6248R
-#SBATCH --partition=cpu-short
+##SBATCH --partition=cpu-short
 ##SBATCH --partition=na800-pcie
 ##SBATCH --partition=dgx2
-##SBATCH --partition=gpu-debug
+#SBATCH --partition=gpu-debug
 #SBATCH --nodes=1
-#SBATCH --ntasks=32
-#SBATCH --ntasks-per-node=32
+#SBATCH --ntasks=1
+#SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=1
-#SBATCH --gres=gpu:0
+#SBATCH --gres=gpu:1
 
 ##SBATCH --partition=na800-pcie
 ##SBATCH --nodes=1
@@ -36,9 +36,9 @@
 # 禁用不需要的传输方式
 export UCX_TLS=rc,shm  # 仅使用InfiniBand和共享内存
 
-source /public/home/sush/envs/sm80
+source /public/home/sush/envs/C12P12
 
-conf_stare=1000
+conf_stare=3000
 gap=20
 
 conf=$[${conf_stare}+${gap}*${SLURM_ARRAY_TASK_ID}]
@@ -62,7 +62,7 @@ echo "${conf} job starts at" `date` > ${output_file}
 mkdir ${dir_file}
 
 if [ -d ${dir_file} ]; then
-    mpirun -n 32 --bind-to core --map-by core python -u $exe ${conf} >> ${output_file} 2>&1 
+    mpirun -n 1 --bind-to core --map-by core python -u $exe ${conf} >> ${output_file} 2>&1 
 
     if [ $? -eq 0 ]; then
         echo "Python 程序执行成功" >> ${output_file} 2>&1

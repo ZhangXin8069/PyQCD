@@ -1,0 +1,6261 @@
+\documentclass[11pt,a4paper]{article}
+
+%\pdfoutput=1
+
+\usepackage[symbol]{footmisc}
+
+\usepackage{jheppub}
+
+\usepackage{slashed}
+\usepackage{diagbox}
+\usepackage{subfigure}
+\usepackage{amsmath}
+\usepackage{dutchcal}
+\usepackage{mathrsfs}
+\usepackage{amssymb}
+\usepackage{bbm}
+
+
+\usepackage{amsthm}
+\usepackage{amsfonts}
+\usepackage{dsfont}
+\usepackage{amssymb, bm}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{overpic}
+
+%\usepackage{marvosym}
+%\usepackage[active]{srcltx}
+
+%\usepackage{wick}
+
+% USAGE: ------------------------------------------------------------
+%  |  \wick[u]{heights}{body}                                        |
+%  |    {heights}={h1 h2 ...} : heights of Wick-contraction symbols  |
+%  |    {body}={..... <*X .... >*Y .....}                  +----+    |
+%  |          : X and Y are contracted                     |    |    |
+%  |    o Contraction marker <*   >*                       X    Y    |
+%  |       The begin and end symbols are always < and >, resp'ly.    |
+%  |       but the label * associated with them                      |
+%  |         can be any symbols 1,2,+,-,=,a,x, ... ,  and            |
+%  |         should be common between contracted pair partners.      |
+%  |    o Put the optional argument [u] only if you want    X    Y   |
+%  |       Wick-contraction symbols below the text, like    |    |   |
+%  |                                                        +----+   |
+%  |    o Also defined are                                           |
+%  |       \overwick{heights}{body}  (=\wick{heights}{body})         |
+%  |       \underwick{heights}{body} (=\wick[u]{heights}{body})      |
+%  |                                                                 |
+%  |    o For writing both overwick and underwick simultaneously     |
+%  |       \Wwick{heightsO}{bodyO}{heightsU}{bodyU}                  |
+%  |       See below for usage                                       |
+%   -----------
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%Put your definitions here
+
+\def\Slash#1{{#1\!\!\!\slash}}
+\DeclareMathOperator{\Tr}{Tr}
+\def\II{\hbox{{1}\kern-.25em\hbox{l}}}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator{\Li}{Li}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\newcommand \vev [1] {\langle{#1}\rangle}
+\newcommand \VEV [1] {\left\langle{#1}\right\rangle}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\newcommand{\ep}{\epsilon}
+\newcommand{\bx}{\beta}
+\newcommand{\beq}{\begin{equation}}
+\newcommand{\eeq}{\end{equation}}
+\newcommand{\bal}{\begin{align}}
+\newcommand{\eal}{\end{align}}
+\newcommand{\x}{{\bm x}}
+\newcommand{\y}{{\bm y}}
+\newcommand{\z}{{\bm z}}
+\newcommand{\n}{{\bm n}}
+\newcommand{\U}{\tilde{U}}
+\newcommand{\tr}{{\rm tr}  }
+\newcommand{\nn}{\nonumber}
+\newcommand{\back}{\!\!\!\!}
+\newcommand{\scr}{\mathscr}
+\newcommand{\bb}{\mathbb}
+
+\newcommand{\deriv}{\stackrel{\leftrightarrow}{D}}
+\newcommand{\derleft}{\stackrel{\leftarrow}{D}}
+\newcommand{\derright}{\stackrel{\rightarrow}{D}}
+\newcommand \widebar [1] {\overline{#1}}
+
+\newcommand{\notleftright}{\mathrel{\ooalign{$\leftrightarrow$\cr\hidewidth$/$\hidewidth}}}
+
+\newcommand{\parallelsum}{\mathbin{\!/\mkern-5mu/\!}}
+
+
+
+%\newcommand{\Blue}[1]{\textcolor{black}{#1}}
+\newcommand{\Red}[1]{\textcolor{red}{#1}}
+
+
+\def \e {\mbox{e}}
+\def \qqquad {\qquad\quad}
+\def \qqqquad {\qquad\qquad}
+
+\makeatletter
+\newcommand{\newparallel}{\mathrel{\mathpalette\new@parallel\relax}}
+\newcommand{\new@parallel}[2]{%
+  \begingroup
+  \sbox\z@{$#1T$}% get the height of an uppercase letter
+  \resizebox{!}{\ht\z@}{\raisebox{\depth}{$\m@th#1/\mkern-5mu/$}}%
+  \endgroup
+}
+\makeatother
+
+
+\newcommand{\eqdef}{\stackrel{!}{=}}
+
+\allowdisplaybreaks
+
+\newcounter{MBQ}
+\newcommand{\comment}[1]{{\bf\textcolor{red}{\stepcounter{MBQ}
+[$\bullet\,$ \textcolor{black}{Q\theMBQ}\hspace*{0.15cm} #1]}}}
+\newcommand{\commentgreen}[1]{\textcolor{green}{[$\bullet$ #1]}}
+
+\def\correspondingauthor{\footnote{Corresponding author.}}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\title{A Unified Operator Analysis for Gluon Distributions in LaMET with Renormalization-Group Improvement}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+\author[a]{Zhifu Deng,}
+
+\author[b]{Zhuoyi Pang,}
+
+\author[a]{Wen-Jie Song,}
+
+\author[c]{Jia-Lu Zhang,}
+
+\author[a]{and Jian-Hui Zhang}%\correspondingauthor{}}
+
+\subheader{
+\begin{flushright}
+%{\small
+%\\
+%}
+\end{flushright}
+}
+
+\affiliation[a]{School of Science and Engineering, The Chinese University of Hong Kong, Shenzhen 518172, China}
+\affiliation[b]{National Centre For Nuclear Research, NCBJ, 02-093 Warsaw, Poland}
+\affiliation[c]{Tsung-Dao Lee Institute and School of Physics and Astronomy,
+Shanghai Jiao Tong University, Shanghai 201210, China}
+%\affiliation[b]{
+%   Center of Advanced Quantum Studies, Department of Physics, Beijing Normal University, Beijing 100875, China}
+
+%\subheader{
+%\begin{flushright}
+%{\small
+%\\
+%}
+%\end{flushright}
+%}
+
+
+\emailAdd{dengzhifu@cuhk.edu.cn}
+
+\emailAdd{pangzhuoyi@cuhk.edu.cn} 
+
+\emailAdd{wenjiesong1@link.cuhk.edu.cn} 
+
+\emailAdd{elpsycongr00@sjtu.edu.cn} 
+
+\emailAdd{zhangjianhui@cuhk.edu.cn}
+
+
+
+\abstract{
+We perform a unified analysis of gluon distribution functions in the framework of large-momentum effective theory (LaMET), retaining the full open Lorentz-index structure of the gluon operators. We present the next-to-leading order matching kernels for all proposed gluon operator combinations in the literature for the unpolarized, helicity, and transversity distributions, which are obtained through appropriate tensor projections of the general open-index results. Our results are given in both coordinate and momentum space. We further improve the perturbative accuracy by performing renormalization-group resummation of large logarithms. Our results provide a unified and systematically improved framework for extracting gluon PDFs from lattice QCD.
+}
+
+
+\keywords{quasi-light-front correlations}
+
+%\arxivnumber{1234.5678}
+
+%%%% not showing subsubsections in the table of contents
+\setcounter{tocdepth}{2}
+%%%%
+
+
+\begin{document}
+
+\maketitle
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}
+\label{SEC:Introduction}
+
+Parton distribution functions (PDFs) describe the longitudinal parton structure of hadrons. In addition to the unpolarized and helicity gluon distributions, gluon transversity probes the symmetric-traceless transverse component of the gluon correlator. It can be nonzero in hadronic targets with spin one or higher \cite{KumanoSong2020,HoodbhoyJaffeManohar1989,Boer2016}.
+
+The light-cone correlations defining PDFs are not directly accessible in Euclidean lattice QCD. Large-momentum effective theory (LaMET) relates them to equal-time spatial correlations in a hadron carrying a large momentum \cite{Ji2013,Ji2014,LaMETReview}. The resulting quasi-distributions can be calculated on the lattice and matched perturbatively to light-cone PDFs, up to power corrections at finite hadron momentum. This factorization has also been studied using the operator product expansion \cite{Izubuchi2018,JiZhangZhao2017}.
+
+For gluon quasi-distributions, the bilocal operators consist of two field-strength tensors connected by an adjoint Wilson line. Their renormalization and matching depend on the Lorentz projection, with quark--gluon mixing entering the unpolarized and helicity channels. References~\cite{Wang2017,WangZhao2018,Zhang2018,Wang2019,LiMaQiu2019} study the renormalization and factorization of gluon quasi-distributions. References~\cite{ChenJiZhang2017,StewartZhao2018} discuss the renormalization of nonlocal Wilson-line operators and matching in a momentum-subtraction scheme. Lattice results for the unpolarized gluon distribution and the gluon momentum fraction are reported in Refs.~\cite{FanZhangLin2021,Khan2021,Fan2022}.
+
+Other factorization approaches use lattice cross sections \cite{MaQiu2018Factorization,MaQiu2018Lattice} or coordinate-space correlations expressed in terms of pseudo-distributions and Ioffe-time distributions \cite{Radyushkin2017,Orginos2017,Radyushkin2018ShortDistance, Radyushkin2018Evolution}. One-loop coordinate-space results for unpolarized and helicity gluon correlators were obtained in Refs.~\cite{Balitsky2020,Balitsky2022Unpolar,Balitsky2022Polar}.
+
+In this work, we calculate the one-loop ratio-scheme matching coefficients for gluon transversity quasi-distributions with the $tijt$ and $tijz$ projections. We evaluate the partonic matrix elements independently in coordinate and momentum space using external gluon and quark states. We also obtain the unpolarized and helicity matching coefficients. The gluon-in-quark contribution to transversity vanishes at one loop.
+
+Section~\ref{define} defines the operators and normalization conventions. Sections~\ref{sec:partonic} and~\ref{sec:matching} present the one-loop partonic matrix elements and matching coefficients, respectively. Appendix~\ref{projection} gives the Lorentz decomposition and polarization projections, and Appendix~\ref{app:diagram-results} collects the individual diagram contributions. Appendix~\ref{app:additional-matching} presents the double ratios and matching coefficients for additional projections and operator combinations.
+
+
+
+
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+
+
+\section{Operator Definitions}
+\label{define}
+
+We start from the bilocal gluon operator
+\begin{eqnarray}
+O_{g,\alpha\mu\nu\beta}(zn)
+&=&
+G^a_{\alpha\mu}(zn)W^{ab}(zn,0)G^b_{\nu\beta}(0),
+\end{eqnarray}
+where $\alpha,\mu,\nu,\beta$ are Lorentz indices. We use the lightlike basis vectors $n^\mu=(1,0,0,-1)/\sqrt{2}$ and $\bar n^\mu=(1,0,0,1)/\sqrt{2}$. The field-strength tensor and adjoint Wilson line are
+\begin{eqnarray}
+G^a_{\mu\nu}(zn)
+&=&
+\partial_{[\mu}A^a_{\nu]}(zn)
+-g_sf^{abc}A_\mu^b(zn)A_\nu^c(zn),
+\nonumber\\
+W^{ab}(xn,yn)
+&=&
+\left[
+\mathcal P\exp\left(
+-ig_s\int_y^x ds\,n_\nu A_c^\nu(sn)T^c_{\mathrm{adj}}
+\right)
+\right]^{ab}.
+\end{eqnarray}
+
+For the light-cone (LC) distributions, we define the projected operators
+\begin{eqnarray}
+O_g^X(zn)
+&\equiv&
+\left\{
+\begin{aligned}
+g^{ij}O_{g,+ij+}(zn),
+&\qquad X=\mathrm{unpolar},
+\\
+\epsilon^{ij}O_{g,+ij+}(zn),
+&\qquad X=\mathrm{helicity},
+\\
+s^{ij}O_{g,+ij+}(zn),
+&\qquad X=\mathrm{trans},
+\end{aligned}
+\right.
+\end{eqnarray}
+where $i,j$ are transverse indices, $\epsilon^{ij}$ is the antisymmetric transverse tensor, and $s^{ij}$ is a fixed symmetric-traceless transverse tensor. The Lorentz decomposition and projection analysis are given in Appendix~\ref{projection}. The corresponding hadronic matrix elements are defined by
+\begin{eqnarray}
+F^X_{g/p}(zn)
+&\equiv&
+\langle P|O_g^X(zn)|P\rangle.
+\end{eqnarray}
+The label $p$ denotes a generic hadronic target.
+
+The LC quark operators and matrix elements are defined by
+\begin{eqnarray}
+O_q^X(zn)
+&\equiv&
+\left\{
+\begin{aligned}
+&
+\bar\psi(zn)\gamma^+W(zn,0)\psi(0),
+&& X=\mathrm{unpolar},
+\\
+&
+\bar\psi(zn)\gamma^+\gamma_5W(zn,0)\psi(0),
+&& X=\mathrm{helicity},
+\end{aligned}
+\right.
+\nonumber\\
+W(zn,0)
+&=&
+\mathcal P\exp\left[
+-ig_s\int_0^z ds\,n_\nu A^\nu(sn)
+\right],
+\nonumber\\
+F^X_{q/p}(zn)
+&\equiv&
+\langle P|O_q^X(zn)|P\rangle_X.
+\end{eqnarray}
+The subscript $X$ specifies the external-spin projection.
+
+In LaMET, quasi-distributions are constructed using spatially separated operators, with $zn$ replaced by $zn_z$, where $n_z^\mu=(0,0,0,1)$. We use the projected gluon operators
+\begin{eqnarray}
+\widetilde O_g^X(zn_z)
+&\equiv&
+\left\{
+\begin{aligned}
+g^{ij}\widetilde O_{g,tijt}(zn_z),
+&\qquad X=\mathrm{unpolar},
+\\
+\epsilon^{ij}\widetilde O_{g,tijz}(zn_z),
+&\qquad X=\mathrm{helicity},
+\\
+s^{ij}\widetilde O_{g,tijt}(zn_z),
+&\qquad X=\mathrm{trans}_1,
+\\
+s^{ij}\widetilde O_{g,tijz}(zn_z),
+&\qquad X=\mathrm{trans}_2,
+\end{aligned}
+\right.
+\end{eqnarray}
+where $\mathrm{trans}_1$ and $\mathrm{trans}_2$ distinguish the two transversity projections. The corresponding quasi matrix elements are defined by
+\begin{eqnarray}
+\widetilde F^X_{g/p}(zn_z)
+&\equiv&
+\langle P|\widetilde O_g^X(zn_z)|P\rangle.
+\end{eqnarray}
+
+Similarly, the quasi quark operators and matrix elements are
+\begin{eqnarray}
+\widetilde O_q^X(zn_z)
+&\equiv&
+\left\{
+\begin{aligned}
+&
+\bar\psi(zn_z)\gamma^tW(zn_z,0)\psi(0),
+&& X=\mathrm{unpolar},
+\\
+&
+\bar\psi(zn_z)\gamma^z\gamma_5W(zn_z,0)\psi(0),
+&& X=\mathrm{helicity},
+\end{aligned}
+\right.
+\nonumber\\
+\widetilde F^X_{q/p}(zn_z)
+&\equiv&
+\langle P|\widetilde O_q^X(zn_z)|P\rangle_X,
+\end{eqnarray}
+where $W(zn_z,0)$ is the straight Wilson line along $n_z$.
+
+For both LC and quasi-matrix elements, we introduce
+\begin{eqnarray}
+h^X_{g/a}(z,P;n_w)
+&\equiv&
+\left\{
+\begin{aligned}
+F^X_{g/a}(zn_w),
+&\qquad X\ne\mathrm{helicity},
+\\
+F^{\mathrm{helicity}}_{g/a}(zn_w)/z,
+&\qquad X=\mathrm{helicity},
+\end{aligned}
+\right.
+\\
+h^X_{q/a}(z,P;n_w)
+&\equiv&
+F^X_{q/a}(zn_w),
+\qquad X=\mathrm{unpolar},\mathrm{helicity}.
+\end{eqnarray}
+Here $a=p,g,q$ denotes the external state, and $n_w=n$ or $n_z$ for LC or quasi correlations, respectively. The notation $F^X_{r/a}(zn_w)$ denotes $F^X_{r/a}(zn)$ for $n_w=n$ and $\widetilde F^X_{r/a}(zn_z)$ for $n_w=n_z$, with $r=g,q$. Below, we abbreviate $h^X_{r/a}(z,P;n)$ as $h^X_{r/a}(z,P)$ and $h^X_{r/a}(z,P;n_z)$ as $\widetilde h^X_{r/a}(z,P_z)$.
+
+For gluon helicity, the matrix element is odd in $z$, and the local normalization is extracted after dividing by $z$. For all channels, the local quantities are defined by
+\begin{eqnarray}
+h^X_{r/a}(0,P)
+&\equiv&
+\lim_{z'\to0}h^X_{r/a}(z',P),
+\\
+\widetilde h^X_{r/a}(0,P_z)
+&\equiv&
+\lim_{z'\to0}\widetilde h^X_{r/a}(z',P_z),
+\qquad r=g,q.
+\end{eqnarray}
+All local limits are taken at the operator level at fixed external momentum.
+
+For the unpolarized and transversity projections, the locally normalized LC distributions are defined by
+\begin{eqnarray}
+xf^X_{g/p}(x)
+&=&
+\int\frac{d(zP\cdot n)}{2\pi}\,
+e^{-ixzP\cdot n}
+\frac{h^X_{g/p}(z,P)}{h^X_{g/p}(0,P)},
+\qquad X=\mathrm{unpolar},\mathrm{trans}.
+\end{eqnarray}
+For helicity, the corresponding definition is
+\begin{eqnarray}
+xf^{\mathrm{helicity}}_{g/p}(x)
+&=&
+\int\frac{d(zP\cdot n)}{2\pi}\,
+e^{-ixzP\cdot n}\,
+izP\cdot n\,
+\frac{h^{\mathrm{helicity}}_{g/p}(z,P)}
+{h^{\mathrm{helicity}}_{g/p}(0,P)}.
+\end{eqnarray}
+The locally normalized quark distributions are
+\begin{eqnarray}
+f^X_{q/p}(x)
+&=&
+\int\frac{d(zP\cdot n)}{2\pi}\,
+e^{-ixzP\cdot n}
+\frac{h^X_{q/p}(z,P)}{h^X_{q/p}(0,P)},
+\qquad X=\mathrm{unpolar},\mathrm{helicity}.
+\end{eqnarray}
+
+For the unpolarized and transversity projections, the locally normalized quasi-distributions are defined by
+\begin{eqnarray}
+x\widetilde f^X_{g/p}(x,P_z)
+&=&
+\int\frac{d(zP\cdot n_z)}{2\pi}\,
+e^{-ixzP\cdot n_z}
+\frac{\widetilde h^X_{g/p}(z,P_z)}
+{\widetilde h^X_{g/p}(0,P_z)},
+\qquad
+X=\mathrm{unpolar},\mathrm{trans}_1,\mathrm{trans}_2.
+\end{eqnarray}
+For helicity, the same local-normalization convention gives
+\begin{eqnarray}
+x\widetilde f^{\mathrm{helicity}}_{g/p}(x,P_z)
+&=&
+\int\frac{d(zP\cdot n_z)}{2\pi}\,
+e^{-ixzP\cdot n_z}\,
+izP\cdot n_z\,
+\frac{\widetilde h^{\mathrm{helicity}}_{g/p}(z,P_z)}
+{\widetilde h^{\mathrm{helicity}}_{g/p}(0,P_z)}.
+\end{eqnarray}
+The locally normalized quark quasi-distributions are
+\begin{eqnarray}
+\widetilde f^X_{q/p}(x,P_z)
+&=&
+\int\frac{d(zP\cdot n_z)}{2\pi}\,
+e^{-ixzP\cdot n_z}
+\frac{\widetilde h^X_{q/p}(z,P_z)}
+{\widetilde h^X_{q/p}(0,P_z)},
+\qquad X=\mathrm{unpolar},\mathrm{helicity}.
+\end{eqnarray}
+
+We adopt the ratio scheme based on the locally normalized coordinate-space matrix elements. For gluons, the double ratio is defined by
+\begin{eqnarray}
+\widetilde R^X_{g/p}(z,P_z)
+&\equiv&
+\frac{
+\widetilde h^X_{g/p}(z,P_z)/
+\widetilde h^X_{g/p}(0,P_z)
+}{
+\displaystyle
+\lim_{P'_z\to0}
+\left[
+\widetilde h^X_{g/p}(z,P'_z)/
+\widetilde h^X_{g/p}(0,P'_z)
+\right]
+}.
+\label{eq:gluon-double-ratio}
+\end{eqnarray}
+The zero-momentum limit is taken after forming the locally normalized ratio, at the same spatial separation $z$.
+
+The ratio-renormalized quasi-distributions are then defined by
+\begin{eqnarray}
+x\widetilde f^{X,\mathrm{ratio}}_{g/p}(x,P_z)
+&=&
+\int\frac{d(zP\cdot n_z)}{2\pi}\,
+e^{-ixzP\cdot n_z}
+\left\{
+\begin{aligned}
+\widetilde R^X_{g/p}(z,P_z),
+&\quad X=\mathrm{unpolar},\mathrm{trans}_1,\mathrm{trans}_2,
+\\
+izP\cdot n_z\,
+\widetilde R^{\mathrm{helicity}}_{g/p}(z,P_z),
+&\quad X=\mathrm{helicity}.\nonumber\\
+\end{aligned}
+\right.
+\end{eqnarray}
+For quarks, $\widetilde R^X_{q/p}$ is defined by the same double ratio with $g/p$ replaced by $q/p$, giving
+\begin{eqnarray}
+\widetilde f^{X,\mathrm{ratio}}_{q/p}(x,P_z)
+&=&
+\int\frac{d(zP\cdot n_z)}{2\pi}\,
+e^{-ixzP\cdot n_z}
+\widetilde R^X_{q/p}(z,P_z),
+\qquad X=\mathrm{unpolar},\mathrm{helicity}.
+\end{eqnarray}
+To formulate the singlet matching relations, we introduce
+the symmetric and antisymmetric combinations of the quark
+quasi-PDFs,
+\begin{equation}
+ \widetilde f_{q/p,\pm}^{X,\mathrm{ratio}}(x)
+ \equiv
+ \frac12\left[\widetilde f_{q/p}^{X,\mathrm{ratio}}(x)
+ \pm
+ \widetilde f_{q/p}^{X,\mathrm{ratio}}(-x)
+ \right].
+\end{equation}
+
+
+
+
+
+
+\section{One-Loop Partonic Matrix Elements}
+\label{sec:partonic}
+
+
+
+
+
+
+
+
+
+
+
+
+\subsection{Gluon-in-Gluon Channel}
+
+To determine the perturbative matching coefficients, we replace the hadron state by an external gluon state $|g^{b,\lambda}(P)\rangle$ with color $b$, polarization $\lambda$, and momentum $P$. The partonic coordinate-space matrix elements are defined by
+\begin{eqnarray}
+F^{X,\lambda}_{g/g}(zn)
+&\equiv&
+\frac{1}{N_c^2-1}\sum_b
+\langle g^{b,\lambda}(P)|
+O_g^X(zn)
+|g^{b,\lambda}(P)\rangle,
+\\
+\widetilde F^{X,\lambda}_{g/g}(zn_z)
+&\equiv&
+\frac{1}{N_c^2-1}\sum_b
+\langle g^{b,\lambda}(P)|
+\widetilde O_g^X(zn_z)
+|g^{b,\lambda}(P)\rangle.
+\end{eqnarray}
+The local normalization follows Sec.~\ref{define}, with $g/p$ replaced by $g/g$. The partonic double ratio is obtained from Eq.~\eqref{eq:gluon-double-ratio} by the same replacement. The external polarization is chosen for the projection $X$, and its label $\lambda$ is suppressed below.
+
+We use the 't Hooft--Veltman (HV) prescription, in which $\gamma_5$, the Levi-Civita tensor, and the external-gluon polarizations are four-dimensional, while loop momenta and internal Lorentz indices remain in $d=4-2\epsilon$ dimensions. The external-polarization sums include the weights appropriate to each channel and satisfy
+\begin{eqnarray}
+\sum_\lambda^X
+\epsilon_i^\lambda\epsilon_j^{*\lambda}
+&=&
+\left\{
+\begin{aligned}
+-g_{ij}^{(4)},
+&\qquad X=\mathrm{unpolar},
+\\
+\mp i\epsilon_{ij},
+&\qquad X=\mathrm{helicity},
+\\
+s_{ij},
+&\qquad X=\mathrm{trans}_1,\mathrm{trans}_2,
+\end{aligned}
+\right.
+\\
+\sum_\lambda^X
+\epsilon^\lambda\cdot\epsilon^{*\lambda}
+&=&
+\left\{
+\begin{aligned}
+-2,
+&\qquad X=\mathrm{unpolar},
+\\
+0,
+&\qquad X=\mathrm{helicity},\mathrm{trans}_1,\mathrm{trans}_2.
+\end{aligned}
+\right.
+\end{eqnarray}
+Here $s_{ij}$ is a symmetric-traceless transverse tensor. Both transversity operator projections use the same external-polarization projector.
+
+For the two transverse tensor structures appearing in the calculation, these sums give
+\begin{eqnarray}
+&&
+\sum_\lambda^X
+\left[
+A_{\alpha\beta}
+(\epsilon^\lambda\cdot\epsilon^{*\lambda})g_{ij}
++
+B_{\alpha\beta}
+\epsilon_i^\lambda\epsilon_j^{*\lambda}
+\right] =
+\left\{
+\begin{aligned}
+-2A_{\alpha\beta}g_{ij}-B_{\alpha\beta}g^{(4)}_{ij},
+&\qquad X=\mathrm{unpolar},
+\\
+\mp iB_{\alpha\beta}\epsilon_{ij},
+&\qquad X=\mathrm{helicity},
+\\
+B_{\alpha\beta}s_{ij},
+&\qquad X=\mathrm{trans}_1,\mathrm{trans}_2.
+\end{aligned}
+\right.
+\end{eqnarray}
+Here $g^{(4)}_{ij}$ arises from the four-dimensional external-polarization sum. For the unpolarized channel, contraction with $g^{ij}$ gives $-2(d-2)A_{\alpha\beta}-2B_{\alpha\beta}$.
+
+At tree level, the ratio-renormalized quasi-distributions are
+\begin{eqnarray}
+x\widetilde f^{(0),X,\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\left\{
+\begin{aligned}
+\frac12\left[\delta(1-x)+\delta(1+x)\right],
+&\quad X=\mathrm{unpolar},\mathrm{trans}_1,\mathrm{trans}_2,
+\\
+\frac{1}{2}\left[\delta(1-x)-\delta(1+x)\right],
+&\quad X=\mathrm{helicity}.
+\end{aligned}
+\right.
+\end{eqnarray}
+The LC tree-level distributions have the same forms, with $\mathrm{trans}_{1,2}$ replaced by $\mathrm{trans}$.
+
+At one loop, the bare coordinate-space matrix elements take the form $\int_0^1d\xi\,[e^{i\xi\nu}\pm e^{-i\xi\nu}]K^X(\xi,z^2)$, up to overall color and kinematic factors, where $\nu=zP\cdot n_z$. The plus sign applies to the unpolarized and transversity channels, and the minus sign to helicity. Expanding the double ratio to one loop subtracts the zero-Ioffe-time correction multiplied by the tree-level coordinate-space dependence, yielding the plus prescription~\cite{Yao:2022vtp}.
+
+For coordinate-space kernels, the symbols $[\cdots]_+$ and $[\cdots]_{(1-\xi)+}$ denote subtraction at $\xi=1$ on $[0,1]$:
+\begin{eqnarray}
+\int_0^1d\xi\,
+[a(\xi)]_{(1-\xi)+}\varphi(\xi)
+&\equiv&
+\int_0^1d\xi\,
+a(\xi)[\varphi(\xi)-\varphi(1)].
+\label{eq:plus-coordinate}
+\end{eqnarray}
+For momentum-space kernels, the subtraction acts at $x=1$ over the full real axis:
+\begin{eqnarray}
+\int_{-\infty}^{\infty}dx\,
+[c(x)]_{(1-x)+}\varphi(x)
+&\equiv&
+\int_{-\infty}^{\infty}dx\,
+c(x)[\varphi(x)-\varphi(1)].
+\label{eq:plus-momentum}
+\end{eqnarray}
+Here $\varphi$ is a smooth test function.
+
+For helicity, division of the coordinate-space matrix element by $z$ weights the reference subtraction by $\xi$, since $\sin(\xi\nu)/\nu\to\xi$ as $\nu\to0$. The coordinate- and momentum-space results therefore use the weighted prescriptions
+\begin{eqnarray}
+\frac{1}{\xi}
+\left[\xi K^{\mathrm{helicity}}(\xi,z^2)\right]_{(1-\xi)+},
+\qquad
+\frac{1}{x}
+\left[xc^{\mathrm{helicity}}(x)\right]_{(1-x)+},
+\label{eq:plus-helicity}
+\end{eqnarray}
+respectively. In momentum space, the two reflected helicity contributions are evaluated with a common symmetric cutoff $|x|<\Lambda$ and combined before taking $\Lambda\to\infty$. Within this diagonal normalization, virtual terms proportional to the tree-level matrix element are included in the endpoint subtraction.
+
+The notation $(x\to -x)$ reflects the complete preceding term, including its support and branch conditions, with all other parameters, including $x_q$ when present, held fixed. For the gluon-in-gluon LC results, the unreflected term is supported on $0\leq x\leq1$.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\begin{figure*}[htb!]
+\centering
+\includegraphics[width=1.0\textwidth]{gluon_vertex_3x3.eps}
+\caption{One-loop diagrams for the gluon-in-gluon matrix elements. Diagram (a) corresponds to the vertex contribution, diagrams (b-d) to the sail contribution, diagrams (e-h) to the Wilson-line self-energy contribution, and diagram (i) to the four-gluon contribution. The double line denotes the Wilson line.}
+\label{fig:vertex_diag}
+\end{figure*}
+
+
+
+
+
+
+
+The individual one-loop contributions are collected in Appendix~\ref{app:diagram-results}. Summing them and applying Eq.~\eqref{eq:gluon-double-ratio} gives the ratio-renormalized results below. Throughout the following results and Appendices~\ref{app:diagram-results} and~\ref{app:additional-matching}, we use the abbreviations
+\begin{eqnarray}
+L_z^{\mathrm{IR}}
+&\equiv&
+\frac{1}{\epsilon_{\mathrm{IR}}}
++\ln\frac{z^2\mu^2e^{2\gamma_E}}{4},
+\\
+L_z^{\mathrm{UV}}
+&\equiv&
+\frac{1}{\epsilon_{\mathrm{UV}}}
++\ln\frac{z^2\mu^2e^{2\gamma_E}}{4},
+\\
+L_{x;x_q}^{\mathrm{IR}}
+&\equiv&
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\ln\frac{4P_z^2|x(x_q-x)|}{\mu^2}.
+\end{eqnarray}
+For the gluon external state, the momentum-space expressions
+use $L_{x;1}^{\mathrm{IR}}$.
+
+
+
+\paragraph{Unpolarized channel.}
+
+The locally normalized light-cone result is
+\begin{eqnarray}
+xf^{(1),\mathrm{unpolar}}_{g/g}(x)
+&=&
+\frac{\alpha_s C_A}{4\pi}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-
+\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\left[
+\frac{2(x^2-x+1)^2}{x-1}
+\right]_{(1-x)+}
+\nonumber\\
+&&
++\;(x\to -x)+O(\epsilon).
+\end{eqnarray}
+
+
+Applying the double-ratio prescription to the $tijt$ projection gives the coordinate-space result
+\begin{eqnarray}
+\widetilde R^{(1),\mathrm{unpolar}}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi\nu}+e^{+i\xi\nu}
+\right]
+\Bigg[
+-\frac{(\xi^2-\xi+1)^2}{1-\xi}L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{2[1+\ln(1-\xi)]}{1-\xi}
+-2\xi^3+3\xi^2-3\xi+4
+\Bigg]_{(1-\xi)+}
++O(\epsilon).
+\end{eqnarray}
+
+The Fourier transform of the ratio-renormalized coordinate-space matrix element gives
+\begin{eqnarray}
+x\widetilde f^{(1),\mathrm{unpolar},\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+\widetilde c^{\mathrm{unpolar}}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}
++\;(x\to -x)
++O(\epsilon),
+\end{eqnarray}
+where
+\begin{eqnarray}
+\widetilde c^{\mathrm{unpolar}}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{1}{12(x-1)}
+\Bigg[
+12(x^2-x+1)^2
+\ln\frac{x-1}{x}
+\\
+&\hspace{18mm}
++12x^3-18x^2+28x-11
+\Bigg],
+&& x>1,
+\\[3mm]
+&
+\frac{1}{12(1-x)}
+\Bigg[
+-12(x^2-x+1)^2L_{x;1}^{\mathrm{IR}}
+\\
+&\hspace{18mm}
++13-8x-30x^2+32x^3-20x^4
+\Bigg],
+&& 0<x<1,
+\\[3mm]
+&
+\frac{1}{12(1-x)}
+\Bigg[
+12(x^2-x+1)^2
+\ln\frac{x-1}{x}
+\\
+&\hspace{18mm}
++12x^3-18x^2+28x-11
+\Bigg],
+&& x<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+
+
+\paragraph{Helicity channel.}
+The locally normalized light-cone result is
+\begin{eqnarray}
+xf^{(1),\mathrm{helicity}}_{g/g}(x)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-
+\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\frac{1}{x}
+\left[
+\frac{x^2(2x^2-3x+2)}{x-1}
+\right]_{(1-x)+}
+\nonumber\\
+&&
+-\;(x\to -x)+O(\epsilon).
+\end{eqnarray}
+
+For the $tijz$ projection, applying the double ratio to the matrix element divided by $z$ gives
+\begin{eqnarray}
+\widetilde R^{(1),\mathrm{helicity}}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\frac{i(e^{-i\xi\nu}-e^{+i\xi\nu})}{\xi\nu}
+\Bigg[
+-\frac{\xi^2(2\xi^2-3\xi+2)}{1-\xi}
+L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{2\xi\ln(1-\xi)}{1-\xi}
+-\frac{\xi^3(5-2\xi)}{2(1-\xi)}
+\Bigg]_{(1-\xi)+}
++O(\epsilon).
+\end{eqnarray}
+
+The corresponding momentum-space quasi-distribution is
+\begin{eqnarray}
+x\widetilde f^{(1),\mathrm{helicity},\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\frac{\alpha_s C_A}{4\pi}
+\frac{1}{x}
+\left[
+x\widetilde c^{\mathrm{helicity}}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}
+\nonumber\\
+&&
+-\;(x\to -x)+O(\epsilon),
+\end{eqnarray}
+where
+\begin{eqnarray}
+\widetilde c^{\mathrm{helicity}}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{1}{3(x-1)}
+\Bigg[
+6x(2x^2-3x+2)\ln\frac{x-1}{x}
++12x^2-12x+10
+\Bigg],
+&& x>1,
+\\[2mm]
+&
+\frac{1}{3(1-x)}
+\Bigg\{
+-6x(2x^2-3x+2)L_{x;1}^{\mathrm{IR}}
+\\
+&\hspace{25mm}
+-30x^3+45x^2-24x+10
+\Bigg\},
+&& 0<x<1,
+\\[2mm]
+&
+\frac{1}{3(1-x)}
+\Bigg[
+6x(2x^2-3x+2)\ln\frac{1-x}{-x}
++12x^2-12x+10
+\Bigg],
+&& x<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+
+
+
+
+
+
+
+
+\paragraph{Transversity channel.}
+
+The locally normalized light-cone result is
+\begin{eqnarray}
+xf^{(1),\mathrm{trans}}_{g/g}(x)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-
+\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\left[
+\frac{x^2}{x-1}
+\right]_{(1-x)+}
+\nonumber\\
+&&
++\;(x\to -x)+O(\epsilon).
+\end{eqnarray}
+
+For the $tijt$ and $tijz$ quasi projections, denoted by
+$\mathrm{trans}_1$ and $\mathrm{trans}_2$, respectively,
+the one-loop double ratios are
+\begin{eqnarray}
+\widetilde R^{(1),\mathrm{trans}_1}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi\nu}+e^{+i\xi\nu}
+\right]
+\Bigg[
+-\frac{\xi^2}{1-\xi}L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{2[1+\ln(1-\xi)]}{1-\xi}
++\frac{7}{3}
+-\frac{\xi^3}{3}
+\Bigg]_{(1-\xi)+}
++O(\epsilon),
+\end{eqnarray}
+and
+\begin{eqnarray}
+\widetilde R^{(1),\mathrm{trans}_2}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi\nu}+e^{+i\xi\nu}
+\right]
+\Bigg[
+-\frac{\xi^2}{1-\xi}L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{\frac32+2\ln(1-\xi)}{1-\xi}
++\frac{5}{2}
+-\frac{\xi}{2}
+\Bigg]_{(1-\xi)+}
++O(\epsilon),
+\end{eqnarray}
+where $\nu=zP\cdot n_z$.
+
+Fourier transformation gives
+\begin{eqnarray}
+x\widetilde f^{(1),\mathrm{trans}_i,\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+\widetilde c^{\mathrm{trans}_i}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}
++\;(x\to -x)
++O(\epsilon),
+\qquad i=1,2,\nonumber\\
+\end{eqnarray}
+where
+\begin{eqnarray}
+\widetilde c^{\mathrm{trans}_1}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{x^2}{x-1}
+\ln\frac{x-1}{x}
++
+\frac{2x+1}{2(x-1)},
+&& x>1,
+\\[3mm]
+&
+-\frac{x^2}{1-x}L_{x;1}^{\mathrm{IR}}
++
+\frac{2x^4-2x^3-12x^2+4x+5}{6(1-x)},
+&& 0<x<1,
+\\[3mm]
+&
+\frac{x^2}{1-x}
+\ln\frac{1-x}{-x}
++
+\frac{2x+1}{2(1-x)},
+&& x<0,
+\end{aligned}
+\right.
+\end{eqnarray}
+and
+\begin{eqnarray}
+\widetilde c^{\mathrm{trans}_2}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+-\frac{x^2}{1-x}L_{x;1}^{\mathrm{IR}}
++\frac{3}{2}(1+x),
+&& 0<x<1,
+\\[3mm]
+&
+\widetilde c^{\mathrm{trans}_1}_{g/g}\left(x,\frac{\mu}{P_z}\right),
+&& x<0\ \text{or}\ x>1.
+\end{aligned}
+\right.
+\end{eqnarray}
+
+
+
+\subsection{Gluon-in-Quark Channel}
+For $X=\mathrm{unpolar},\mathrm{helicity}$, we define
+\begin{eqnarray}
+\widetilde F^X_{g/q}(z,P_z;x_q)
+&\equiv&
+\langle q(p_q)|\widetilde O_g^X(zn_z)|q(p_q)\rangle_X .
+\label{eq:gq-matrix-element}
+\end{eqnarray}
+We separate the quark PDF from the one-loop contribution and define the remaining kernel $\widetilde K^{(1),X}_{g/q}$ through
+\begin{eqnarray}
+\widetilde F^{(1),X}_{g/q}(z,P_z;x_q)
+&=&
+p_q^+
+\int_{-1}^{1}dy\,
+\widetilde K^{(1),X}_{g/q}(z,yP_z)\,
+f^{(0),X}_{q/q}(y;x_q),
+\label{eq:gq-convolution}
+\end{eqnarray}
+where the external quark momentum is $p_q^\mu=x_qP^\mu$, with $p_q^+=\sqrt{2}\,x_qP_z$. The kernel is
+\begin{eqnarray}
+\widetilde K^{(1),X}_{g/q}(z,p_z)
+&=&
+ig_s^2C_F
+\int\frac{d^dk}{(2\pi)^d}\,
+e^{i(k^z-p^z)z}
+\frac{
+\operatorname{Tr}[
+\gamma^\mu\slashed{k}\gamma^\nu\Gamma_q^X]
+}{
+[(p-k)^2+i\epsilon]^2[k^2+i\epsilon]
+}
+\nonumber\\
+&&\times
+\left.
+(p-k)_{[\alpha}g_{\mu\beta]}
+(p-k)_{[\gamma}g_{\nu\delta]}
+\right|_X
++\text{(crossed contribution)},
+\label{eq:gq-kernel}
+\end{eqnarray}
+where $p^\mu=yP^\mu$, $\Gamma_q^{\mathrm{unpolar}}=\gamma^-$, and $\Gamma_q^{\mathrm{helicity}}=\pm\gamma_5\gamma^-$, with the upper/lower sign corresponding to the upper/lower sign in the gluon helicity projector $\mp i\epsilon_{ij}$. The projection $\left.\cdots\right|_X$ selects $(\alpha,\beta,\gamma,\delta)=(t,i,j,t)$ contracted with $g^{ij}$ for the unpolarized channel, and $(t,i,j,z)$ contracted with $\epsilon^{ij}$ for helicity.
+
+Following the multiplicative scheme-conversion strategy of Ref.~\cite{Yao:2022vtp}, we use a common gluon-state reference for both LC and quasi distributions, since the gluon-in-quark matrix elements vanish at tree level:
+\begin{eqnarray}
+xf^X_{g/q}(x;x_q)
+&=&
+\int\frac{d(zP\cdot n)}{2\pi}\,e^{-ixzP\cdot n}
+\frac{1}{h^X_{g/g}(0,P)}
+\left\{
+\begin{aligned}
+h^X_{g/q}(z,P;x_q),
+&\quad X=\mathrm{unpolar},\mathrm{trans},
+\\
+izP\cdot n\,h^X_{g/q}(z,P;x_q),
+&\quad X=\mathrm{helicity},
+\end{aligned}
+\right.\nonumber
+\\[3mm]
+x\widetilde f^{X,\mathrm{ratio}}_{g/q}(x,P_z;x_q)
+&=&
+\int\frac{d(zP\cdot n_z)}{2\pi}\,e^{-ixzP\cdot n_z}
+\frac{1}{\widetilde h^X_{g/g}(0,P_z)}
+\left\{
+\lim_{P'_z\to0}
+\frac{\widetilde h^X_{g/g}(z,P'_z)}
+{\widetilde h^X_{g/g}(0,P'_z)}
+\right\}^{-1}
+\nonumber\\
+&&\times
+\left\{
+\begin{aligned}
+\widetilde h^X_{g/q}(z,P_z;x_q),
+&\quad X=\mathrm{unpolar},\mathrm{trans}_1,\mathrm{trans}_2,
+\\
+izP\cdot n_z\,\widetilde h^X_{g/q}(z,P_z;x_q),
+&\quad X=\mathrm{helicity}.
+\end{aligned}
+\right.
+\end{eqnarray}
+The zero-momentum limit is taken at fixed $z$ after forming the normalized reference ratio. At one loop, only the tree-level gluon references contribute, and the zero-momentum reference ratio reduces to unity. Corrections to the references multiply the $O(\alpha_s)$ gluon-in-quark matrix elements and first enter at $O(\alpha_s^2)$.
+
+
+
+
+
+
+
+
+
+
+
+\paragraph{Unpolarized channel.}
+
+The light-cone result is
+\begin{eqnarray}
+x f^{(1),\mathrm{unpolar}}_{g/q}(x;x_q)
+&=&
+\frac{i g_s^2 C_F x_q}{2\sqrt{2}}
+\left\{
+\begin{aligned}
+&
+0,
+&& x>0,\ x>x_q,
+\\[2mm]
+&
+\frac{i(x^2-2xx_q+2x_q^2)}
+{4\sqrt{2}\pi^2x_q^2}
+\left(
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-
+\frac{1}{\epsilon_{\mathrm{UV}}}
+\right),
+&& x>0,\ x<x_q,
+\\[2mm]
+&
+-\frac{i(x^2-2xx_q+2x_q^2)}
+{4\sqrt{2}\pi^2x_q^2}
+\left(
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-
+\frac{1}{\epsilon_{\mathrm{UV}}}
+\right),
+&& x<0,\ x>x_q,
+\\[2mm]
+&
+0,
+&& x<0,\ x<x_q,
+\end{aligned}
+\right.
+\nonumber\\
+&&+(x\to -x)+O(\epsilon).
+\end{eqnarray}
+The corresponding quasi-distribution in the ratio scheme is
+\begin{eqnarray}
+x\widetilde f^{(1),\mathrm{unpolar},\mathrm{ratio}}_{g/q}
+(x,P_z;x_q)
+&=&
+\frac{i g_s^2 C_F x_q}{2\sqrt{2}}
+\left\{
+\begin{aligned}
+&
+\frac{i(x^2-2xx_q+2x_q^2)}
+{4\sqrt{2}\pi^2x_q^2}
+\ln\frac{x-x_q}{x}
++
+\frac{i(2x-x_q)}
+{8\sqrt{2}\pi^2x_q},
+&& x>0,\ x>x_q,
+\\[2mm]
+&
+\frac{i(x^2-2xx_q+2x_q^2)}
+{4\sqrt{2}\pi^2x_q^2}
+L_{x;x_q}^{\mathrm{IR}}
++
+\frac{i(2xx_q-3x_q^2)}
+{8\sqrt{2}\pi^2x_q^2},
+&& x>0,\ x<x_q,
+\\[2mm]
+&
+-\frac{i(x^2-2xx_q+2x_q^2)}
+{4\sqrt{2}\pi^2x_q^2}
+L_{x;x_q}^{\mathrm{IR}}
+-
+\frac{i(2xx_q-3x_q^2)}
+{8\sqrt{2}\pi^2x_q^2},
+&& x<0,\ x>x_q,
+\\[2mm]
+&
+\frac{i(x^2-2xx_q+2x_q^2)}
+{4\sqrt{2}\pi^2x_q^2}
+\ln\frac{x}{x-x_q}
++
+\frac{i(x_q-2x)}
+{8\sqrt{2}\pi^2x_q},
+&& x<0,\ x<x_q,
+\end{aligned}
+\right.
+\nonumber\\
+&&+(x\to -x)+O(\epsilon).
+\end{eqnarray}
+
+
+\paragraph{Helicity channel.}
+
+
+For helicity, $\Gamma_q=\pm\gamma_5\gamma^-$ gives
+\begin{eqnarray}
+\operatorname{Tr}
+[\gamma^\mu\slashed{k}\gamma^\nu\Gamma_q]
+&=&
+\pm 4i\,\epsilon^{\mu\rho\nu\sigma}k_\rho\bar n_\sigma .
+\end{eqnarray}
+The sign cancels against that of the gluon-state reference in the normalized distributions. The light-cone result is
+\begin{eqnarray}
+x f^{(1),\mathrm{helicity}}_{g/q}(x;x_q)
+&=&
+\frac{g_s^2 C_F x_q}{2\sqrt{2}}
+\left\{
+\begin{aligned}
+&
+0,
+&& x>0,\ x>x_q,
+\\[2mm]
+&
+\frac{x(x-2x_q)}
+{4\sqrt{2}\pi^2x_q^2}
+\left(
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-
+\frac{1}{\epsilon_{\mathrm{UV}}}
+\right),
+&& x>0,\ x<x_q,
+\\[2mm]
+&
+-\frac{x(x-2x_q)}
+{4\sqrt{2}\pi^2x_q^2}
+\left(
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-
+\frac{1}{\epsilon_{\mathrm{UV}}}
+\right),
+&& x<0,\ x>x_q,
+\\[2mm]
+&
+0,
+&& x<0,\ x<x_q,
+\end{aligned}
+\right.
+\nonumber\\
+&&-(x\to -x)+O(\epsilon).
+\end{eqnarray}
+For the $tijz$ projection, the quasi-distribution in the ratio scheme is
+\begin{eqnarray}
+x\widetilde f^{(1),\mathrm{helicity},\mathrm{ratio}}_{g/q}
+(x,P_z;x_q)
+&=&
+\frac{g_s^2 C_F x_q}{2\sqrt{2}}
+\left\{
+\begin{aligned}
+&
+\frac{x(x-2x_q)}
+{4\sqrt{2}\pi^2x_q^2}
+\ln\frac{x-x_q}{x}
++
+\frac{2x-x_q}
+{8\sqrt{2}\pi^2x_q},
+&& x>0,\ x>x_q,
+\\[2mm]
+&
+\frac{x(x-2x_q)}
+{4\sqrt{2}\pi^2x_q^2}
+L_{x;x_q}^{\mathrm{IR}}
++
+\frac{6x^2-6xx_q+x_q^2}
+{8\sqrt{2}\pi^2x_q^2},
+&& x>0,\ x<x_q,
+\\[2mm]
+&
+-\frac{x(x-2x_q)}
+{4\sqrt{2}\pi^2x_q^2}
+L_{x;x_q}^{\mathrm{IR}}
+-
+\frac{6x^2-6xx_q+x_q^2}
+{8\sqrt{2}\pi^2x_q^2},
+&& x<0,\ x>x_q,
+\\[2mm]
+&
+\frac{x(x-2x_q)}
+{4\sqrt{2}\pi^2x_q^2}
+\ln\frac{x}{x-x_q}
++
+\frac{x_q-2x}
+{8\sqrt{2}\pi^2x_q},
+&& x<0,\ x<x_q,
+\end{aligned}
+\right.
+\nonumber\\
+&&-(x\to -x)+O(\epsilon).
+\end{eqnarray}
+
+
+
+\paragraph{Transversity channel.}
+
+For the symmetric-traceless transverse projections, the quark contribution vanishes at this order:
+\begin{eqnarray}
+x f^{(1),\mathrm{trans}}_{g/q}(x;x_q)
+&=&0,
+\\
+x\widetilde f^{(1),\mathrm{trans}_1,\mathrm{ratio}}_{g/q}
+(x,P_z;x_q)
+&=&
+x\widetilde f^{(1),\mathrm{trans}_2,\mathrm{ratio}}_{g/q}
+(x,P_z;x_q)
+=0.
+\end{eqnarray}
+The unpolarized and helicity quark projections yield, respectively, a transverse trace and an antisymmetric tensor, both of which vanish under the symmetric-traceless projection.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\section{Matching to light-cone distributions}
+\label{sec:matching}
+
+\subsection{LaMET matching}
+\label{sec:matching-lamet}
+
+In LaMET, the extraction of unpolarized and helicity gluon PDFs
+involves mixing with the corresponding quark singlet PDFs,
+whereas gluon transversity does not mix with quark PDFs. 
+We denote the unpolarized and helicity quark singlet PDFs
+by $\Sigma$ and $\Delta\Sigma$, respectively. For $x>0$,
+these are the usual flavor sums including antiquarks, with
+$\Sigma(-x)=-\Sigma(x)$ and
+$\Delta\Sigma(-x)=\Delta\Sigma(x)$.
+
+
+At short spatial separation, the leading-twist matching relations for the gluon double ratios in coordinate space read
+\begin{eqnarray}
+ 2a_2^g(\mu)\,
+ \widetilde R_{g/p}^{\mathrm{unpolar}}(z,P_z)
+&=&
+ \int_{-1}^{1}dy\int_0^1du\,e^{iuy\nu}
+ \left[
+ \mathcal C_{g/g}^{\mathrm{unpolar},\mathrm{ratio}}\,
+ yg(y,\mu)
+ +
+ \mathcal C_{g/q}^{\mathrm{unpolar},\mathrm{ratio}}\,
+ y\Sigma(y,\mu)
+ \right],
+ \label{eq:coord-matching-unpolar}
+ \\
+ 2\Delta a_3^g(\mu)\,i\nu\,
+ \widetilde R_{g/p}^{\mathrm{helicity}}(z,P_z)
+&=&
+ \int_{-1}^{1}dy\int_0^1du\,e^{iuy\nu}
+ \left[
+ \mathcal C_{g/g}^{\mathrm{helicity},\mathrm{ratio}}\,
+ y\Delta g(y,\mu)
+ +
+ \mathcal C_{g/q}^{\mathrm{helicity},\mathrm{ratio}}\,
+ y\Delta\Sigma(y,\mu)
+ \right],\nonumber\\
+ \label{eq:coord-matching-helicity}
+ \\
+ 2a_2^{g,T}(\mu)\,
+ \widetilde R_{g/p}^{\mathrm{trans}_i}(z,P_z)
+&=&
+ \int_{-1}^{1}dy\int_0^1du\,e^{iuy\nu}
+ \mathcal C_{g/g}^{\mathrm{trans}_i,\mathrm{ratio}}\,
+ yg_T(y,\mu),
+ \qquad i=1,2 .
+ \label{eq:coord-matching-transversity}
+\end{eqnarray}
+Here $\nu=zP\cdot n_z$, and the coordinate-space kernels $\mathcal C_{g/a}^{X,\mathrm{ratio}}$ are evaluated at $(u,\mu^2z^2)$. The factor $i\nu$ in the helicity channel follows from the definition in Sec.~\ref{define}. The diagonal kernels include the contribution from the hadronic ratio denominator discussed in Sec.~\ref{sec:matching-hadronic-gg}.
+
+
+In momentum space, at leading power in the large-momentum expansion, the matching relations for the unpolarized and helicity PDFs read
+\begin{equation}
+\begin{aligned}
+ &\begin{pmatrix}
+2a_2^g(\mu)\,x\widetilde f_{g/p}^{\mathrm{unpolar},\mathrm{ratio}}(x,P_z)\\
+  2a_1^{\rm val}\,x
+  \widetilde f_{q/p,-}^{\mathrm{unpolar},\mathrm{ratio}}(x,P_z)
+ \end{pmatrix}
+  =
+ \int_{-1}^{1}\frac{dy}{|y|}
+ \begin{pmatrix}
+ C_{g/g}^{\mathrm{unpolar},\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ &
+ C_{g/q}^{\mathrm{unpolar},\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ \\[4pt]
+ C_{q/g}^{\mathrm{unpolar},\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ &
+ C_{q/q}^{\mathrm{unpolar},\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ \end{pmatrix}
+ \begin{pmatrix}
+ yg(y,\mu)\\
+ y\Sigma(y,\mu)
+ \end{pmatrix},
+\end{aligned}
+\label{eq:matching-unpolar}
+\end{equation}
+and
+\begin{equation}
+\begin{aligned}
+ &\begin{pmatrix}
+  2\Delta a_3^g(\mu)\,x
+  \widetilde f_{g/p}^{\mathrm{helicity},\mathrm{ratio}}(x,P_z)\\
+  2\Delta a_1^\Sigma(\mu)\,x
+  \widetilde f_{q/p,+}^{\mathrm{helicity},\mathrm{ratio}}(x,P_z)
+ \end{pmatrix}
+ =
+\int_{-1}^{1}\frac{dy}{|y|}
+ \begin{pmatrix}
+C_{g/g}^{\mathrm{helicity},\mathrm{ratio}}
+\left(\xi,\frac{\mu}{|xP_z|}\right)
+ &
+ C_{g/q}^{\mathrm{helicity},\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ \\[4pt]
+ C_{q/g}^{\mathrm{helicity},\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ &
+ C_{q/q}^{\mathrm{helicity},\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ \end{pmatrix}
+ \begin{pmatrix}
+ y\Delta g(y,\mu)\\
+ y\Delta\Sigma(y,\mu)
+ \end{pmatrix}.
+\end{aligned}
+\label{eq:matching-helicity}
+\end{equation}
+For gluon transversity, the matching relation reads
+\begin{equation}
+ 2a_2^{g,T}(\mu)\,x
+ \widetilde f_{g/p}^{\mathrm{trans}_i,\mathrm{ratio}}(x,P_z)
+ =
+ \int_{-1}^{1}\frac{dy}{|y|}
+ C_{g/g}^{\mathrm{trans}_i,\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ yg_T(y,\mu),
+ \qquad i=1,2,
+ \label{eq:matching-transversity}
+\end{equation}
+Here, $\xi=x/y$ and $\mu$ is the $\overline{\mathrm{MS}}$
+factorization scale, and $g_T$ denotes the gluon transversity PDF.
+The moments multiplying the quasi-PDFs restore the local
+normalization divided out in Sec.~\ref{define}.
+The moments must be evaluated at the same
+factorization scale $\mu$ as the light-cone PDFs.
+
+We calculate the gluon-row coefficients $C_{g/g}$ and $C_{g/q}$ in the next subsection. For the unpolarized $\gamma^t$ quark operator, the quark-row coefficients $C_{q/g}$ and $C_{q/q}$ are given in Sec.~\ref{sec:matching-rgr}. For the helicity $\gamma^z\gamma_5$ operator, the corresponding coefficients are given in the supplemental helicity notebook, using the results of Ref.~\cite{Yao:2022vtp}.
+
+
+\subsection{One-loop matching coefficients}
+\begingroup
+\setlength{\arraycolsep}{1.5pt}
+\interdisplaylinepenalty=10000
+
+We extract the one-loop matching coefficients in coordinate and momentum space using external gluon and quark states with the same momentum $P^\mu$. For the quark external state, we set $p_q^\mu=P^\mu$, or equivalently $x_q=1$, in the partonic results of Sec.~\ref{sec:partonic}.
+
+In coordinate space, we match the spatial and light-cone partonic matrix elements at the same Ioffe time $\nu=zP\cdot n_z$. Using the Fourier definitions of Secs.~\ref{define} and~\ref{sec:partonic}, the one-loop matching relations read
+\begin{eqnarray}
+\int_{-\infty}^{\infty}dx\,e^{ix\nu}\,
+x\widetilde f_{g/g}^{(1),X,\mathrm{ratio}}(x,P_z)
+&=&
+\int_0^1du\,
+\mathcal C_{g/g}^{(1),X}(u,L_z)\,
+\frac{e^{iu\nu}\pm e^{-iu\nu}}{2}
+\nonumber\\
+&&+
+\int_0^1du\,\mathcal C_{g/g}^{(0),X}(u)
+\int_{-1}^{1}dy\,e^{iuy\nu}\,y f_{g/g}^{(1),X}(y),
+\\[2mm]
+\int_{-\infty}^{\infty}dx\,e^{ix\nu}\,
+x\widetilde f_{g/q}^{(1),X,\mathrm{ratio}}(x,P_z)
+&=&
+\int_0^1du\,
+\mathcal C_{g/q}^{(1),X}(u,L_z)\,
+\frac{e^{iu\nu}\pm e^{-iu\nu}}{2}
+\nonumber\\
+&&+
+\int_0^1du\,\mathcal C_{g/g}^{(0),X}(u)
+\int_{-1}^{1}dy\,e^{iuy\nu}\,y f_{g/q}^{(1),X}(y).
+\end{eqnarray}
+In the gluon-in-gluon relation, the upper sign applies to the unpolarized and transversity channels and the lower sign to helicity. In the gluon-in-quark relation, the two exponentials arise from the even and odd projections of the $y$-weighted singlet input for the unpolarized and helicity channels, respectively. The gluon-in-quark distributions use the common gluon-state reference defined in
+Sec.~\ref{sec:partonic}.
+
+The partonic coordinate-space kernels have the perturbative expansions
+\begin{eqnarray}
+\mathcal C_{g/g}^{X}(u,L_z)
+&=&
+\delta(1-u)
++\mathcal C_{g/g}^{(1),X}(u,L_z)
++O(\alpha_s^2),
+\nonumber\\
+\mathcal C_{g/q}^{X}(u,L_z)
+&=&
+\mathcal C_{g/q}^{(1),X}(u,L_z)
++O(\alpha_s^2).
+\end{eqnarray}
+
+In momentum space, the tree-level quark distribution is $f_{q/q}^{(0),X}(y)=\delta(1-y)$. The partonic matching relations read
+\begin{eqnarray}
+x\widetilde f_{g/g}^{(1),X,\mathrm{ratio}}
+&=&
+C_{g/g}^{(1),X}\otimes[yf_{g/g}^{(0),X}]
++
+C_{g/g}^{(0),X}\otimes[yf_{g/g}^{(1),X}],
+\\
+x\widetilde f_{g/q}^{(1),X,\mathrm{ratio}}
+&=&
+C_{g/q}^{(1),X}\otimes[yf_{q/q}^{(0),X}]
++
+C_{g/g}^{(0),X}\otimes[yf_{g/q}^{(1),X}],
+\end{eqnarray}
+where $X=\mathrm{unpolar},\mathrm{helicity},\mathrm{trans}_1,\mathrm{trans}_2$, and the convolution is defined by
+\begin{eqnarray}
+\bigl(C\otimes[yf]\bigr)(x)
+&\equiv&
+\int_{-1}^{1}\frac{dy}{|y|}
+C\left(\xi,\frac{\mu}{|xP_z|}\right)
+yf(y,\mu).
+\end{eqnarray}
+The light-cone contributions are ultraviolet-renormalized in $\overline{\mathrm{MS}}$.
+
+For the full-range convolution above, we write the matching kernels as
+\begin{eqnarray}
+C^X_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\frac12\left[\delta(1-\xi)\pm\delta(1+\xi)\right]
++C^{(1),X}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)+O(\alpha_s^2),
+\nonumber\\
+C^X_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+C^{(1),X}_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)+O(\alpha_s^2).
+\end{eqnarray}
+The upper sign applies to the unpolarized and transversity channels, and the lower sign to helicity. The factor $1/2$ accounts for the positive- and negative-$y$ contributions in the gluon convolution. The reflected contribution to each diagonal one-loop kernel is supplied by the negative-$y$ part of the convolution. Here $C^{(1),X}_{g/a}$ includes the coupling and color factors. For the diagonal gluon kernels below, the momentum-space plus subtraction is performed at fixed input momentum $yP_z$ and fixed $\mu$, with $x=\xi y$ inside the subtraction integral.
+
+The one-loop coefficients use the normalization conventions of Sec.~\ref{define} and the double ratio in Eq.~\eqref{eq:gluon-double-ratio}. Since the gluon-in-quark matrix elements vanish at tree level, the ratio conversion introduces no additional one-loop contribution in these channels. After subtracting the light-cone ultraviolet poles in $\overline{\mathrm{MS}}$, the common infrared poles cancel between the quasi and light-cone contributions.
+
+\subsubsection{Unpolarized Channel}
+
+\paragraph{Gluon-in-gluon channel.}
+
+For the $tijt$ projection, the one-loop partonic matching coefficient in coordinate space is
+\begin{eqnarray}
+\mathcal C_{g/g}^{(1),\mathrm{unpolar}}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\Bigg[
+-\frac{2(u^2-u+1)^2}{1-u}L_z
+-\frac{4[1+\ln(1-u)]}{1-u}
+\nonumber\\
+&&
+-4u^3+6u^2-6u+8
+\Bigg]_{(1-u)+}.
+\end{eqnarray}
+The plus prescription is defined in Eq.~\eqref{eq:plus-coordinate}.
+The corresponding one-loop matching coefficient in momentum space is
+\begin{eqnarray}
+C^{(1),\mathrm{unpolar}}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[c^{\mathrm{unpolar}}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)\right]_{(1-\xi)+},
+\end{eqnarray}
+where
+\begin{eqnarray}
+c^{\mathrm{unpolar}}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{2(\xi^2-\xi+1)^2}{\xi-1}\ln\frac{\xi-1}{\xi}
++\frac{12\xi^3-18\xi^2+28\xi-11}{6(\xi-1)},
+&& \xi>1,
+\\[3mm]
+&
+\frac{2(\xi^2-\xi+1)^2}{1-\xi}
+\left(\ln\frac{4x^2P_z^2}{\mu^2}+\ln\frac{1-\xi}{\xi}\right)
++\frac{13-8\xi-30\xi^2+32\xi^3-20\xi^4}{6(1-\xi)},
+&& 0<\xi<1,
+\\[3mm]
+&
+\frac{2(\xi^2-\xi+1)^2}{1-\xi}\ln\frac{1-\xi}{-\xi}
++\frac{12\xi^3-18\xi^2+28\xi-11}{6(1-\xi)},
+&& \xi<0.
+\end{aligned}
+\right.\nonumber\\
+\end{eqnarray}
+The function $c^{\mathrm{unpolar}}_{g/g}(\xi,\frac{\mu}{|xP_z|})$ decays as $1/\xi^2$ at large $|\xi|$. The plus prescription is defined in Eq.~\eqref{eq:plus-momentum}.
+
+\paragraph{Gluon-in-quark channel.}
+
+For the $tijt$ projection, the one-loop gluon-in-quark matching coefficient in coordinate space is
+\begin{eqnarray}
+\mathcal C_{g/q}^{(1),\mathrm{unpolar}}(u,L_z)
+&=&
+\frac{\alpha_s C_F}{2\pi}
+\left[
+-(u^2-2u+2)L_z+3u^2-6u+4
+\right].
+\end{eqnarray}
+The corresponding coefficient in momentum space is
+\begin{eqnarray}
+C^{(1),\mathrm{unpolar}}_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+c^{\mathrm{unpolar}}_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)
++
+c^{\mathrm{unpolar}}_{g/q}\left(-\xi,\frac{\mu}{|xP_z|}\right)
+\right],
+\end{eqnarray}
+where
+\begin{eqnarray}
+c^{\mathrm{unpolar}}_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+-2(\xi^2-2\xi+2)
+\ln\frac{\xi-1}{\xi}
+-2\xi+1,
+&& \xi>1,
+\\[2mm]
+&
+2(\xi^2-2\xi+2)
+\left(\ln\frac{4x^2P_z^2}{\mu^2}+\ln\frac{1-\xi}{\xi}\right)
+-2\xi+3,
+&& 0<\xi<1,
+\\[2mm]
+&
+2(\xi^2-2\xi+2)
+\ln\frac{1-\xi}{-\xi}
++2\xi-1,
+&& \xi<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+The complete coefficient is even in $\xi$.
+
+\subsubsection{Helicity Channel}
+
+\paragraph{Gluon-in-gluon channel.}
+
+For the $tijz$ projection, the one-loop partonic matching coefficient in coordinate space is
+\begin{eqnarray}
+\mathcal C_{g/g}^{(1),\mathrm{helicity}}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}\frac{1}{u}
+\Bigg[
+-\frac{2u^2(2u^2-3u+2)}{1-u}L_z
+\nonumber\\
+&&
+-\frac{4u\ln(1-u)}{1-u}
+-\frac{u^3(5-2u)}{1-u}
+\Bigg]_{(1-u)+}.
+\end{eqnarray}
+The weighted plus prescription is defined in
+Eq.~\eqref{eq:plus-helicity}.
+The corresponding one-loop matching coefficient in momentum space is
+\begin{eqnarray}
+C^{(1),\mathrm{helicity}}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\frac{\alpha_s C_A}{2\pi}\,
+\frac{1}{\xi}
+\left[
+\xi\,c^{\mathrm{helicity}}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+\right]_{(1-\xi)+},
+\end{eqnarray}
+where
+\begin{eqnarray}
+c^{\mathrm{helicity}}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{1}{3(\xi-1)}
+\Bigg[
+6\xi(2\xi^2-3\xi+2)\ln\frac{\xi-1}{\xi}
++12\xi^2-12\xi+10
+\Bigg],
+&& \xi>1,
+\\[2mm]
+&
+\frac{1}{3(1-\xi)}
+\Bigg[
+6\xi(2\xi^2-3\xi+2)
+\left(\ln\frac{4x^2P_z^2}{\mu^2}+\ln\frac{1-\xi}{\xi}\right)
+\\
+&\hspace{25mm}
+-30\xi^3+45\xi^2-24\xi+10
+\Bigg],
+&& 0<\xi<1,
+\\[2mm]
+&
+\frac{1}{3(1-\xi)}
+\Bigg[
+6\xi(2\xi^2-3\xi+2)\ln\frac{1-\xi}{-\xi}
++12\xi^2-12\xi+10
+\Bigg],
+&& \xi<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+The weighted plus prescription is defined in Eq.~\eqref{eq:plus-helicity}.
+
+\paragraph{Gluon-in-quark channel.}
+
+For the $tijz$ projection, the coordinate-space gluon-in-quark matching coefficient corresponding to Eq.~\eqref{eq:ope-helicity-gq} is
+\begin{eqnarray}
+\mathcal C_{g/q}^{(1),\mathrm{helicity}}(u,L_z)
+&=&
+\frac{\alpha_s C_F}{2\pi}
+\left[
+-u(2-u)L_z-2(1-u)
+\right].
+\end{eqnarray}
+The corresponding gluon-in-quark coefficient in momentum space is
+\begin{eqnarray}
+C^{(1),\mathrm{helicity}}_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+c^{\mathrm{helicity}}_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)
+-
+c^{\mathrm{helicity}}_{g/q}\left(-\xi,\frac{\mu}{|xP_z|}\right)
+\right],
+\end{eqnarray}
+where
+\begin{equation}
+\begin{aligned}
+c^{\mathrm{helicity}}_{g/q}\left(\xi,\frac{\mu}{|xP_z|}\right)
+=\left\{
+\begin{aligned}
+&2\xi(\xi-2)\ln\frac{\xi-1}{\xi}+2\xi-1,
+&& \xi>1,
+\\[2mm]
+&\begin{aligned}
+&2\xi(2-\xi)
+\left(\ln\frac{4x^2P_z^2}{\mu^2}+\ln\frac{1-\xi}{\xi}\right)
+\\[1mm]
+&\quad+6\xi^2-6\xi+1,
+\end{aligned}
+&& 0<\xi<1,
+\\[2mm]
+&2\xi(2-\xi)\ln\frac{1-\xi}{-\xi}+1-2\xi,
+&& \xi<0.
+\end{aligned}
+\right.
+\end{aligned}
+\end{equation}
+The complete coefficient is odd in $\xi$.
+
+\subsubsection{Transversity Channel}
+
+\paragraph{Gluon-in-gluon channel.}
+
+For the $tijt$ and $tijz$ projections, denoted by $\mathrm{trans}_1$ and $\mathrm{trans}_2$, respectively, the one-loop matching coefficients in coordinate space are
+\begin{eqnarray}
+\mathcal C_{g/g}^{(1),\mathrm{trans}_1}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+-\frac{2u^2}{1-u}L_z
+-\frac{4[1+\ln(1-u)]}{1-u}
++\frac{14}{3}-\frac{2u^3}{3}
+\right]_{(1-u)+},
+\\[2mm]
+\mathcal C_{g/g}^{(1),\mathrm{trans}_2}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+-\frac{2u^2}{1-u}L_z
+-\frac{3+4\ln(1-u)}{1-u}
++5-u
+\right]_{(1-u)+}.
+\end{eqnarray}
+The corresponding one-loop matching coefficients in momentum space are
+\begin{eqnarray}
+C^{(1),\mathrm{trans}_i}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+c^{\mathrm{trans}_i}_{g/g}\left(\xi,\frac{\mu}{|xP_z|}\right)
+\right]_{(1-\xi)+},
+\qquad i=1,2,
+\end{eqnarray}
+where
+\begin{eqnarray}
+c^{\mathrm{trans}_1}_{g/g}
+\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{2\xi^2}{\xi-1}\ln\frac{\xi-1}{\xi}
++\frac{2\xi+1}{\xi-1},
+&& \xi>1,
+\\[3mm]
+&
+\begin{aligned}
+&\frac{2\xi^2}{1-\xi}
+ \left(\ln\frac{4x^2P_z^2}{\mu^2}+\ln\frac{1-\xi}{\xi}\right)
+\\[1mm]
+&\quad+
+ \frac{2\xi^4-2\xi^3-12\xi^2+4\xi+5}{3(1-\xi)},
+\end{aligned}
+&& 0<\xi<1,
+\\[3mm]
+&
+\frac{2\xi^2}{1-\xi}\ln\frac{1-\xi}{-\xi}
++\frac{2\xi+1}{1-\xi},
+&& \xi<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+and
+\begin{eqnarray}
+c^{\mathrm{trans}_2}_{g/g}
+\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\begin{aligned}
+&\frac{2\xi^2}{1-\xi}
+ \left(\ln\frac{4x^2P_z^2}{\mu^2}+\ln\frac{1-\xi}{\xi}\right)+3(1+\xi),
+\end{aligned}
+&& 0<\xi<1,
+\\[3mm]
+&
+c^{\mathrm{trans}_1}_{g/g}
+\left(\xi,\frac{\mu}{|xP_z|}\right),
+&& \xi<0\ \text{or}\ \xi>1.
+\end{aligned}
+\right.
+\end{eqnarray}
+The plus prescription is defined in Eq.~\eqref{eq:plus-momentum}. Both kernels decrease as $1/\xi^2$ at large $|\xi|$.
+
+\paragraph{Gluon-in-quark channel.}
+
+For both symmetric-traceless transverse projections, the quark-state matrix element vanishes at one loop. The gluon-in-quark matching coefficients in coordinate and momentum space therefore satisfy
+\begin{eqnarray}
+\mathcal C_{g/q}^{(1),\mathrm{trans}_i}(u,L_z)
+&=& 0,
+\\
+C_{g/q}^{(1),\mathrm{trans}_i}
+\left(\xi,\frac{\mu}{|xP_z|}\right)
+&=& 0,
+\end{eqnarray}
+for $i=1,2$.
+
+\endgroup
+
+\subsubsection{Moment contamination in the gluon-in-gluon channel}
+\label{sec:matching-hadronic-gg}
+
+In the ratio scheme, the gluon-in-gluon matching coefficients
+receive additional contributions involving the moments of the
+quark singlet PDFs due to quark--gluon mixing in the denominator
+of the ratio~\cite{Chen:2024jkb}. These contributions can be understood
+from the leading-twist OPE. Expanding the coordinate-space matrix elements obtained in
+Sec.~\ref{sec:partonic} and neglecting higher-twist contributions,
+we obtain the following OPEs for the reduced double ratios
+\begin{align}
+ \widetilde R_{g,\mathrm{LT}}^{\mathrm{unpolar}}(z,P_z)
+ &=
+ \sum_{n=0,2,\ldots}
+ \frac{(-1)^{n/2}\nu^n}{n!}
+ \frac{
+ C_{n,g/g}^{\mathrm{unpolar}}(\mu^2z^2)\,a_{n+2}^g(\mu)+
+ C_{n,g/q}^{\mathrm{unpolar}}(\mu^2z^2)\,a_{n+2}^\Sigma(\mu)
+ }{
+ C_{0,g/g}^{\mathrm{unpolar}}(\mu^2z^2)\,a_2^g(\mu)+
+ C_{0,g/q}^{\mathrm{unpolar}}(\mu^2z^2)\,a_2^\Sigma(\mu)
+ },
+ \label{eq:ratio-ope-unpolar}
+ \\
+ \widetilde R_{g,\mathrm{LT}}^{\mathrm{helicity}}(z,P_z)
+ &=
+ \sum_{n=1,3,\ldots}
+ \frac{(-1)^{(n-1)/2}\nu^{n-1}}{n!}
+ \frac{
+ C_{n,g/g}^{\mathrm{helicity}}(\mu^2z^2)\,\Delta a_{n+2}^g(\mu)+
+ C_{n,g/q}^{\mathrm{helicity}}(\mu^2z^2)\,\Delta a_{n+2}^\Sigma(\mu)
+ }{
+ C_{1,g/g}^{\mathrm{helicity}}(\mu^2z^2)\,\Delta a_3^g(\mu)+
+ C_{1,g/q}^{\mathrm{helicity}}(\mu^2z^2)\,\Delta a_3^\Sigma(\mu)
+ }.
+ \label{eq:ratio-ope-helicity}
+\end{align}
+The Wilson coefficients for the unpolarized
+$tijt$ projection are
+\begin{align}
+ C_{n,g/g}^{\mathrm{unpolar}}(\mu^2z^2)
+ &=1+\frac{\alpha_s(\mu)C_A}{2\pi}
+ \Bigg[
+ \left(
+ 2H_n-1+\frac{4}{n+2}
+ -\frac{2}{n+3}+\frac{2}{n+4}
+ \right)L_z
+ \nonumber\\
+ &\qquad
+ -2\left(H_n^2+H_n^{(2)}\right)
+ +4H_n-2
+ +\frac{8}{n+1}-\frac{6}{n+2}
+ +\frac{6}{n+3}-\frac{4}{n+4}
+ \Bigg]
+ +\mathcal O(\alpha_s^2),
+ \label{eq:ope-unpolar-gg}
+ \\
+ C_{n,g/q}^{\mathrm{unpolar}}(\mu^2z^2)
+ &=\frac{\alpha_s(\mu)C_F}{2\pi}
+ \frac{(n^2+5n+8)(1-L_z)+4}
+ {(n+1)(n+2)(n+3)}
+ +\mathcal O(\alpha_s^2).
+ \label{eq:ope-unpolar-gq}
+\end{align}
+For the helicity $tijz$ projection, the corresponding
+leading-twist Wilson coefficients read
+\begin{align}
+ C_{n,g/g}^{\mathrm{helicity}}(\mu^2z^2)
+ &=1+\frac{\alpha_s(\mu)C_A}{2\pi}
+ \Bigg[
+ \left(
+ 2H_n-\frac12+\frac{2}{n+1}
+ -\frac{2}{n+2}+\frac{4}{n+3}
+ \right)L_z
+ \nonumber\\
+ &\qquad
+ -2\left(H_n^2+H_n^{(2)}\right)
+ +3H_n-\frac32
+ +\frac{3}{n+1}+\frac{3}{n+2}
+ -\frac{2}{n+3}
+ \Bigg]
+ +\mathcal O(\alpha_s^2),
+ \label{eq:ope-helicity-gg}
+ \\
+ C_{n,g/q}^{\mathrm{helicity}}(\mu^2z^2)
+ &=-\frac{\alpha_s(\mu)C_F}{2\pi}
+ \left[
+ \frac{n+4}{(n+2)(n+3)}L_z
+ +\frac{2}{(n+1)(n+2)}
+ \right]
+ +\mathcal O(\alpha_s^2),
+ \label{eq:ope-helicity-gq}
+\end{align}
+where
+$H_n^{(k)}=\sum_{j=1}^n j^{-k}$,
+$H_n=H_n^{(1)}$, and
+$L_z=\ln(\mu^2z^2e^{2\gamma_E}/4)$.
+
+Expanding the denominators of
+Eqs.~\eqref{eq:ratio-ope-unpolar}
+and~\eqref{eq:ratio-ope-helicity} to one loop gives
+the Wilson coefficients in the ratio scheme,
+\begin{align}
+ C_{n,g/g}^{\mathrm{unpolar},\mathrm{ratio}}(\mu^2z^2)
+ &=
+ C_{n,g/g}^{\mathrm{unpolar}}(\mu^2z^2)
+ -\left(C_{0,g/g}^{\mathrm{unpolar}}(\mu^2z^2)-1\right)
+ -C_{0,g/q}^{\mathrm{unpolar}}(\mu^2z^2)
+ \frac{a_2^\Sigma(\mu)}{a_2^g(\mu)}
+ +\mathcal O(\alpha_s^2),
+ \\
+ C_{n,g/g}^{\mathrm{helicity},\mathrm{ratio}}(\mu^2z^2)
+ &=
+ C_{n,g/g}^{\mathrm{helicity}}(\mu^2z^2)
+ -\left(C_{1,g/g}^{\mathrm{helicity}}(\mu^2z^2)-1\right) -C_{1,g/q}^{\mathrm{helicity}}(\mu^2z^2)
+ \frac{\Delta a_3^\Sigma(\mu)}{\Delta a_3^g(\mu)}
+ +\mathcal O(\alpha_s^2),
+ \\
+ C_{n,g/q}^{X,\mathrm{ratio}}(\mu^2z^2)
+ &=C_{n,g/q}^{X}(\mu^2z^2)
+ +\mathcal O(\alpha_s^2).
+ \label{eq:ratio-ope-expanded}
+\end{align}
+The diagonal subtractions $C_{0,g/g}^{\mathrm{unpolar}}(\mu^2z^2)-1$ and
+$C_{1,g/g}^{\mathrm{helicity}}(\mu^2z^2)-1$ are already incorporated into
+the plus prescriptions of the partonic matching coefficients
+derived above. The additional moment-dependent contributions
+to the gluon-in-gluon Wilson coefficients are therefore
+\begin{align}
+ \delta C_{n,g/g}^{\mathrm{unpolar}}(\mu^2z^2)
+ &=
+ -C_{0,g/q}^{\mathrm{unpolar}}(\mu^2z^2)
+ \frac{a_2^\Sigma(\mu)}{a_2^g(\mu)}
+ \nonumber\\
+ &=
+ -\frac{\alpha_s(\mu)C_F}{2\pi}
+ \frac{a_2^\Sigma(\mu)}{a_2^g(\mu)}
+ \left(2-\frac43L_z\right)
+ +\mathcal O(\alpha_s^2),
+ \\
+ \delta C_{n,g/g}^{\mathrm{helicity}}(\mu^2z^2)
+ &=
+ -C_{1,g/q}^{\mathrm{helicity}}(\mu^2z^2)
+ \frac{\Delta a_3^\Sigma(\mu)}{\Delta a_3^g(\mu)}
+ \nonumber\\
+ &=
+ \frac{\alpha_s(\mu)C_F}{2\pi}
+ \frac{\Delta a_3^\Sigma(\mu)}{12\Delta a_3^g(\mu)}
+ (5L_z+4)
+ +\mathcal O(\alpha_s^2).
+ \label{eq:hadronic-gg-shift}
+\end{align}
+Since the gluon-in-quark Wilson coefficients start at
+$\mathcal O(\alpha_s)$, the expansion of the denominator
+modifies only the gluon-in-gluon channel at one loop.
+
+The shifts in Eq.~\eqref{eq:hadronic-gg-shift} are independent of the moment index $n$. They therefore enter the coordinate-space matching kernels as endpoint terms,
+\begin{eqnarray}
+\delta\mathcal C_{g/g}^{(1),\mathrm{unpolar}}(u,L_z)
+&=&
+-\frac{\alpha_s C_F}{2\pi}
+\frac{a_2^\Sigma(\mu)}{a_2^g(\mu)}
+\left(2-\frac{4}{3}L_z\right)\delta(1-u),
+\\[2mm]
+\delta\mathcal C_{g/g}^{(1),\mathrm{helicity}}(u,L_z)
+&=&
+\frac{\alpha_s C_F}{2\pi}
+\frac{\Delta a_3^\Sigma(\mu)}{12\Delta a_3^g(\mu)}
+(5L_z+4)\delta(1-u).
+\end{eqnarray}
+For these two projections, the diagonal kernels entering Eqs.~\eqref{eq:coord-matching-unpolar} and~\eqref{eq:coord-matching-helicity} are thus
+\begin{eqnarray}
+\mathcal C_{g/g}^{X,\mathrm{ratio}}(u,L_z)
+&=&
+\delta(1-u)
++\mathcal C_{g/g}^{(1),X}(u,L_z)
++\delta\mathcal C_{g/g}^{(1),X}(u,L_z)
++\mathcal O(\alpha_s^2).
+\end{eqnarray}
+Fourier transformation gives the additional contributions to the momentum-space matching coefficients,
+\begingroup
+\interdisplaylinepenalty=10000
+\begin{align}
+ \delta C_{g/g}^{(1),\mathrm{unpolar}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ &=
+ -\frac{\alpha_s(\mu)C_F}{2\pi}
+ \frac{a_2^\Sigma(\mu)}{a_2^g(\mu)}
+ \Bigg[
+ \left(
+ 2-\frac43\ln\frac{\mu^2}{4x^2P_z^2}
+ \right)\delta(1-\xi)
++\frac43\operatorname{Pf}\frac{1}{|1-\xi|}
+ \Bigg],
+ \label{eq:hadronic-gg-fourier-unpolar}
+ \\
+ \delta C_{g/g}^{(1),\mathrm{helicity}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ &=
+ \frac{\alpha_s(\mu)C_F}{2\pi}
+ \frac{\Delta a_3^\Sigma(\mu)}{12\Delta a_3^g(\mu)}
+ \Bigg[
+ \left(
+ 4+5\ln\frac{\mu^2}{4x^2P_z^2}
+ \right)\delta(1-\xi)
+-5\operatorname{Pf}\frac{1}{|1-\xi|}
+ \Bigg],
+ \label{eq:hadronic-gg-fourier}
+\end{align}
+\endgroup
+where $\operatorname{Pf}$ denotes the
+Hadamard finite part, defined by
+\begin{equation}
+ \int_{\mathbb R}d\xi\,
+ \phi(\xi)\operatorname{Pf}\frac{1}{|1-\xi|}
+ =
+ \lim_{\epsilon\to0^+}
+ \left[
+ \int_{|1-\xi|>\epsilon}
+ d\xi\,\frac{\phi(\xi)}{|1-\xi|}
+ +2\ln\epsilon\,\phi(1)
+ \right].
+\end{equation}
+The complete gluon-in-gluon matching
+coefficients entering Sec.~\ref{sec:matching-lamet} are
+thus given by
+\begin{equation}
+\begin{aligned}
+ C_{g/g}^{X,\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ &=
+ C_{g/g}^{(0),X}\left(\xi,\frac{\mu}{|xP_z|}\right)
+ +C_{g/g}^{(1),X}\left(\xi,\frac{\mu}{|xP_z|}\right)
+ \\
+ &\quad
+ +\delta C_{g/g}^{(1),X}\left(\xi,\frac{\mu}{|xP_z|}\right)
+ +\mathcal O(\alpha_s^2).
+\end{aligned}
+\end{equation}
+
+
+\subsection{RG resummation for singlet matching}
+\label{sec:matching-rgr}
+
+In LaMET matching, the one-loop matching kernels contain logarithms
+which can spoil the convergence of the perturbative expansion.
+The renormalization-group resummation (RGR) method developed for
+isovector quasi-PDF matching~\cite{Su:2022fiu} can be extended to
+the coupled gluon and quark-singlet channels for both unpolarized
+and helicity PDFs.
+
+Taking unpolarized PDFs as an example, the inverse matching
+at a fixed factorization scale $\mu$ gives
+\begin{equation}
+ \begin{pmatrix}
+  xg(x,\mu)\\
+  x\Sigma(x,\mu)
+ \end{pmatrix}
+ =
+ \int_{-\infty}^{\infty}\frac{\mathrm d y}{|y|}
+ \begin{pmatrix}
+  2a_2^g(\mu)(C^{-1})_{g/g}^{\mathrm{ratio}}
+\left(\xi,\frac{\mu}{|xP_z|}\right)
+  &
+  2a_1^{\rm val}(C^{-1})_{g/q}^{\mathrm{ratio}}
+  \left(\xi,\frac{\mu}{|xP_z|}\right)
+  \\
+  2a_2^g(\mu)(C^{-1})_{q/g}^{\mathrm{ratio}}
+  \left(\xi,\frac{\mu}{|xP_z|}\right)
+  &
+  2a_1^{\rm val}(C^{-1})_{q/q}^{\mathrm{ratio}}
+  \left(\xi,\frac{\mu}{|xP_z|}\right)
+ \end{pmatrix}
+ \begin{pmatrix}
+  y\widetilde f_{g/p}^{\mathrm{unpolar},\mathrm{ratio}}(y,P_z)\\
+  y\widetilde f_{q/p,-}^{\mathrm{unpolar},\mathrm{ratio}}(y,P_z)
+ \end{pmatrix},
+ \label{eq:singlet-rgr-inverse}
+\end{equation}
+where 
+\begin{equation}
+ (C^{-1})_{i/j}^{\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ =
+ \delta_{ij}\delta(1-\xi)
+ -C_{i/j}^{(1),\mathrm{ratio}}
+ \left(\xi,\frac{\mu}{|xP_z|}\right)
+ +\mathcal O(\alpha_s^2).
+\end{equation}
+Here, the one-loop matching coefficient in the gluon-in-gluon channel includes the additional moment-dependent contribution arising from the denominator of the double ratio, as given in Eq.~\eqref{eq:hadronic-gg-fourier-unpolar}.
+
+For the unpolarized $\gamma^t$ quark operator, the two entries in the quark row are~\cite{Yao:2022vtp,Su:2022fiu}
+\begin{equation}
+\begin{aligned}
+&C_{q/q}^{(1),\mathrm{ratio}}\!\left(\xi,\frac{\mu}{|xP_z|}\right)\\
+&=\frac{\alpha_s C_F}{2\pi}\,\xi
+\left[
+\begin{cases}
+-\dfrac{1+\xi^2}{1-\xi}\ln\dfrac{\xi-1}{\xi}
+ +1+\dfrac{3}{2(\xi-1)}, & \xi>1,\\[2mm]
+ \dfrac{1+\xi^2}{1-\xi}\ln\dfrac{4x^2P_z^2(1-\xi)}{\mu^2\xi}
+ +\xi+2-\dfrac{1}{2(1-\xi)}, & 0<\xi<1,\\[2mm]
+ \dfrac{1+\xi^2}{1-\xi}\ln\dfrac{1-\xi}{-\xi}
+ -1+\dfrac{3}{2(1-\xi)}, & \xi<0,
+\end{cases}
+\right]_{(1-\xi)+}.
+\end{aligned}
+\end{equation}
+\begin{equation}
+\begin{aligned}
+&C_{q/g}^{(1),\mathrm{ratio}}\!\left(\xi,\frac{\mu}{|xP_z|}\right)\\
+&=\frac{\alpha_s}{2\pi}\,2n_f T_F\,\xi
+\begin{cases}
+ -[\xi^2+(1-\xi)^2]\ln\dfrac{\xi-1}{\xi}-2\xi+1, & \xi>1,\\[2mm]
+ [\xi^2+(1-\xi)^2]\ln\dfrac{4x^2P_z^2(1-\xi)}{\mu^2\xi}
+ -6\xi^2+6\xi-1, & 0<\xi<1,\\[2mm]
+ [\xi^2+(1-\xi)^2]\ln\dfrac{1-\xi}{-\xi}+2\xi-1, & \xi<0 .
+\end{cases}
+\end{aligned}
+\end{equation}
+The plus prescription in $C_{q/q}^{(1),\mathrm{ratio}}$ is applied at fixed input momentum $yP_z$ and fixed $\mu$, with $x=\xi y$ inside the subtraction integral.
+
+At leading order, the unpolarized gluon and quark-singlet PDFs obey
+the coupled DGLAP equation~\cite{Altarelli:1977zs}
+\begin{equation}
+ \frac{\partial}{\partial\ln\mu^2}
+ \begin{pmatrix}
+  xg(x,\mu)\\
+  x\Sigma(x,\mu)
+ \end{pmatrix}
+ =\frac{\alpha_s(\mu)}{2\pi}
+ \int_x^1\frac{\mathrm d y}{y}\,\xi
+ \begin{pmatrix}
+  P_{gg}(\xi) & P_{gq}(\xi)\\
+  2n_f P_{qg}(\xi) & P_{qq}(\xi)
+ \end{pmatrix}
+ \begin{pmatrix}
+  yg(y,\mu)\\
+  y\Sigma(y,\mu)
+ \end{pmatrix}.
+ \label{eq:singlet-rgr-dglap}
+\end{equation}
+Here $n_f$ is the number of active flavors. The LO splitting functions are
+\begin{align}
+ P_{gg}(\xi)&=2C_A\left[
+    \xi\left[\frac{1}{1-\xi}\right]_+
+    +\frac{1-\xi}{\xi}+\xi(1-\xi)\right]
+    +\frac{11C_A-4T_F n_f}{6}\,\delta(1-\xi),\nonumber\\
+ P_{gq}(\xi)&=C_F\,\frac{1+(1-\xi)^2}{\xi},\nonumber\\
+ P_{qg}(\xi)&=T_F\big[\xi^2+(1-\xi)^2\big],\nonumber\\
+ P_{qq}(\xi)&=C_F\left[
+    (1+\xi^2)\left[\frac{1}{1-\xi}\right]_+
+    +\frac32\,\delta(1-\xi)\right].
+ \label{eq:singlet-rgr-lo-kernels}
+\end{align}
+A similar evolution equation holds for helicity PDFs with the
+corresponding polarized splitting functions~\cite{Altarelli:1977zs}.
+Gluon transversity evolves autonomously~\cite{Hoodbhoy:1998vm}.
+
+The matching in Eq.~\eqref{eq:singlet-rgr-inverse}
+is performed at the natural scale $\mu_x=2x|P_z|$.
+The matching kernels, the coupling $\alpha_s$, and the
+scale-dependent reference moments must all be evaluated
+at the same scale $\mu_x$. The resulting PDFs $g(x,\mu_x)$
+and $\Sigma(x,\mu_x)$ serve as the boundary conditions
+for the subsequent RG evolution.
+
+Since DGLAP evolution at $x$ involves only PDFs at $y\geq x$,
+the evolution operator is block upper triangular on an ordered
+$x$ grid. The RG evolution can thus be carried out recursively
+from large to small $x$. Consider a discrete grid
+$x_1<\cdots<x_N=1$ with $\mu_{x_i}=2x_i|P_z|$.
+We use the following recursion.
+
+\begin{enumerate}
+ \item Start from the inverse matching results at the largest
+ momentum fraction $x_N$.
+
+  \item Suppose that the RG-resummed PDFs
+ $g^{\mathrm{RGR}}(x,\mu_{x_i})$ and
+ $\Sigma^{\mathrm{RGR}}(x,\mu_{x_i})$
+ are known for $x\in[x_i,1]$.
+ Evolve them to $g^{\mathrm{RGR}}(x,\mu_{x_{i-1}})$
+ and $\Sigma^{\mathrm{RGR}}(x,\mu_{x_{i-1}})$
+ using the coupled DGLAP equations.
+
+ \item Extend the interval to $x\in[x_{i-1},1]$ by including
+ the matching results at $x_{i-1}$,
+ \begin{align}
+  g^{\mathrm{RGR}}(x_{i-1},\mu_{x_{i-1}})
+  &=g(x_{i-1},\mu_{x_{i-1}}),\\
+  \Sigma^{\mathrm{RGR}}(x_{i-1},\mu_{x_{i-1}})
+  &=\Sigma(x_{i-1},\mu_{x_{i-1}}).
+ \end{align}
+ 
+ \item Repeat steps 2 and 3 until the next matching scale
+ falls below the perturbative region.
+
+\item Finally, evolve both PDFs over the resulting $x$ interval
+to a common scale, e.g., $\mu=2\,\mathrm{GeV}$,
+yielding $g^{\mathrm{RGR}}(x,2\,\mathrm{GeV})$ and
+$\Sigma^{\mathrm{RGR}}(x,2\,\mathrm{GeV})$.
+\end{enumerate}
+\section{Conclusion}
+\label{SEC:Conclusion}
+
+We have derived the one-loop matching coefficients for the gluon transversity quasi-distributions with the $tijt$ and $tijz$ projections in the ratio scheme. The gluon-in-quark contribution vanishes in this channel at one loop, so only the gluon transversity distribution enters the matching at this order. These matching coefficients relate lattice quasi-distributions to the light-cone gluon transversity distribution for targets with spin one or higher.
+
+We also obtain the one-loop matching coefficients in the unpolarized and helicity channels, including both gluon-in-gluon and gluon-in-quark contributions. Independent coordinate- and momentum-space calculations give the same one-loop partonic results.
+
+
+
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\vspace{2em}
+
+
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+
+
+
+\appendix
+
+\section{Lorentz Decomposition and Polarization Projections}
+\label{projection}
+
+For a spin-one external state, we decompose the matrix element \(F_{g/p,\alpha\mu\nu\beta}\) into Lorentz structures. The index pairs \((\alpha,\mu)\) and \((\nu,\beta)\) are antisymmetric. The matrix element may depend on the external momentum \(P^\mu\), the operator separation \(z^\mu\), the vector-polarization variable \(S^\mu\), the tensor-polarization variable \(Q^{\mu\nu}\), the metric tensor \(g^{\mu\nu}\), and the Levi-Civita tensor \(\epsilon^{\alpha\mu\nu\beta}\).
+
+The vector-polarization variable \(S^\mu\) is a pseudovector satisfying \(P\cdot S=0\), whereas \(Q^{\mu\nu}\) is a symmetric, traceless tensor transverse to the external momentum.
+
+The tensor-polarization variable is defined by
+\begin{eqnarray}
+Q^{\mu\nu}
+&\equiv&
+\frac{1}{2}
+\left(
+\varepsilon^{*\mu}\varepsilon^\nu
++
+\varepsilon^{*\nu}\varepsilon^\mu
+\right)
++
+\frac{1}{3}
+\left(
+g^{\mu\nu}
+-
+\frac{P^\mu P^\nu}{M^2}
+\right),
+\end{eqnarray}
+and satisfies $Q^{\mu\nu}=Q^{\nu\mu},g_{\mu\nu}Q^{\mu\nu}=0,P_\mu Q^{\mu\nu}=0$. For convenience, we define $(Qz)_\mu\equiv Q_{\mu\rho}z^\rho,zQz \equiv z^\rho Q_{\rho\sigma}z^\sigma$.
+
+We use the following tensor structures:
+\begin{eqnarray}
+G_{\alpha\mu\nu\beta}
+&=&
+g_{\beta\mu}g_{\alpha\nu}
+-
+g_{\alpha\beta}g_{\mu\nu},
+\nonumber\\
+T[A_1,A_2]_{\alpha\mu\nu\beta}
+&=&
+g_{\alpha\nu}A_{1,\mu}A_{2,\beta}
+-
+g_{\alpha\beta}A_{1,\mu}A_{2,\nu}
+-
+g_{\mu\nu}A_{1,\alpha}A_{2,\beta}
++
+g_{\mu\beta}A_{1,\alpha}A_{2,\nu},
+\nonumber\\
+W[A_1,A_2;A_3,A_4]_{\alpha\mu\nu\beta}
+&=&
+\left(
+A_{1,\alpha}A_{2,\mu}
+-
+A_{1,\mu}A_{2,\alpha}
+\right)
+\left(
+A_{3,\nu}A_{4,\beta}
+-
+A_{3,\beta}A_{4,\nu}
+\right),
+\nonumber\\
+\widetilde W[A_1,A_2;A_3,A_4]_{\alpha\mu\nu\beta}
+&=&
+\left(
+A_{1,\alpha}A_{2,\mu}
+-
+A_{1,\mu}A_{2,\alpha}
+\right)
+\epsilon_{\nu\beta A_3A_4},
+\nonumber\\
+\widetilde Q[A_1;A_2]_{\alpha\mu\nu\beta}
+&=&
+A_{1,\alpha}\epsilon_{\mu\nu\beta A_2}
+-
+A_{1,\mu}\epsilon_{\alpha\nu\beta A_2},
+\nonumber\\
+T_Q[A_1,A_2]_{\alpha\mu\nu\beta}
+&=&
+Q_{\alpha\nu}A_{1,\mu}A_{2,\beta}
+-
+Q_{\alpha\beta}A_{1,\mu}A_{2,\nu}
+-
+Q_{\mu\nu}A_{1,\alpha}A_{2,\beta}
++
+Q_{\mu\beta}A_{1,\alpha}A_{2,\nu}.\nonumber\\
+\end{eqnarray}
+Here $\epsilon_{\alpha\beta A_1A_2} \equiv \epsilon_{\alpha\beta\rho\sigma} A_1^\rho A_2^\sigma$.
+
+The scalar amplitudes in the decomposition below \(\mathcal{F}_i\) and \(\widetilde{\mathcal{F}}_i\) do not contain the polarization variables \(S^\mu\) or \(Q^{\mu\nu}\). We write these amplitudes as functions of \(P\cdot z\) and \(z^2\) at fixed \(P^2=M^2\).
+
+We decompose the matrix element into unpolarized, vector-polarized, and tensor-polarized contributions:
+\begin{eqnarray}
+F_{g/p,\alpha\mu\nu\beta}
+=
+F^{(U)}_{\alpha\mu\nu\beta}
++
+F^{(V)}_{\alpha\mu\nu\beta}
++
+F^{(T)}_{\alpha\mu\nu\beta},
+\end{eqnarray}
+where \(F^{(U)}\) is independent of the polarization variables, \(F^{(V)}\) is linear in the vector polarization \(S^\mu\), and \(F^{(T)}\) is linear in the tensor polarization \(Q^{\mu\nu}\).
+
+The vector-polarized contribution is further separated as
+\begin{eqnarray}
+F^{(V)}_{\alpha\mu\nu\beta}
+=
+F^{(\epsilon S)}_{\alpha\mu\nu\beta}
++
+F^{((S\cdot z)\epsilon)}_{\alpha\mu\nu\beta}.
+\end{eqnarray}
+Here \(F^{(\epsilon S)}\) contains one vector-polarization variable carrying a free Lorentz index, while \(F^{((S\cdot z)\epsilon)}\) contains the pseudoscalar \(S\cdot z\).
+
+We decompose the unpolarized contribution as
+\begin{eqnarray}
+F^{(U)}_{\alpha\mu\nu\beta}
+&=&
+\mathcal{F}_{gg}\,
+G_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{zP}\,
+T[z,P]_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{Pz}\,
+T[P,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{PP}\,
+T[P,P]_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{zz}\,
+T[z,z]_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{(Pz)(Pz)}\,
+W[P,z;P,z]_{\alpha\mu\nu\beta}.
+\end{eqnarray}
+
+The vector-polarized contribution is decomposed as
+\begin{eqnarray}
+F^{(\epsilon S)}_{\alpha\mu\nu\beta}
+&=&
+\widetilde{\mathcal{F}}_{(PS)Pz}\,
+\widetilde W[P,S;P,z]_{\alpha\mu\nu\beta}
++
+\widetilde{\mathcal{F}}_{(Pz)PS}\,
+\widetilde W[P,z;P,S]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\widetilde{\mathcal{F}}_{(Sz)Pz}\,
+\widetilde W[S,z;P,z]_{\alpha\mu\nu\beta}
++
+\widetilde{\mathcal{F}}_{(Pz)Sz}\,
+\widetilde W[P,z;S,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\widetilde{\mathcal{F}}_{SP}\,
+\widetilde Q[S;P]_{\alpha\mu\nu\beta}
++
+\widetilde{\mathcal{F}}_{Sz}\,
+\widetilde Q[S;z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\widetilde{\mathcal{F}}_{PS}\,
+\widetilde Q[P;S]_{\alpha\mu\nu\beta}
++
+\widetilde{\mathcal{F}}_{zS}\,
+\widetilde Q[z;S]_{\alpha\mu\nu\beta},
+\nonumber\\[2mm]
+F^{((S\cdot z)\epsilon)}_{\alpha\mu\nu\beta}
+&=&
+(S\cdot z)
+\Big[
+\widetilde{\mathcal{F}}_{gg}\,
+\epsilon_{\alpha\mu\nu\beta}
++
+\widetilde{\mathcal{F}}_{(Pz)Pz}\,
+\widetilde W[P,z;P,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&\hspace{18mm}
++
+\widetilde{\mathcal{F}}_{zP}\,
+\widetilde Q[z;P]_{\alpha\mu\nu\beta}
++
+\widetilde{\mathcal{F}}_{Pz}\,
+\widetilde Q[P;z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&\hspace{18mm}
++
+\widetilde{\mathcal{F}}_{PP}\,
+\widetilde Q[P;P]_{\alpha\mu\nu\beta}
++
+\widetilde{\mathcal{F}}_{zz}\,
+\widetilde Q[z;z]_{\alpha\mu\nu\beta}
+\Big].
+\end{eqnarray}
+
+The tensor-polarized contribution is written as
+\begin{eqnarray}
+F^{(T)}_{\alpha\mu\nu\beta}
+&=&
+\mathcal{F}_{Q}
+\Big(
+g_{\alpha\nu}Q_{\mu\beta}
+-
+g_{\alpha\beta}Q_{\mu\nu}
+-
+g_{\mu\nu}Q_{\alpha\beta}
++
+g_{\mu\beta}Q_{\alpha\nu}
+\Big)
+\nonumber\\
+&&
++
+\mathcal{F}_{QPP}\,
+T_Q[P,P]_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{QPz}\,
+T_Q[P,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{QzP}\,
+T_Q[z,P]_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{Qzz}\,
+T_Q[z,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{(Qz)P}\,
+T[Qz,P]_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{(Qz)z}\,
+T[Qz,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{P(Qz)}\,
+T[P,Qz]_{\alpha\mu\nu\beta}
++
+\mathcal{F}_{z(Qz)}\,
+T[z,Qz]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{((Qz)P)(Pz)}\,
+W[Qz,P;P,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{((Qz)z)(Pz)}\,
+W[Qz,z;P,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{(Pz)((Qz)P)}\,
+W[P,z;Qz,P]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+\mathcal{F}_{(Pz)((Qz)z)}\,
+W[P,z;Qz,z]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&
++
+(zQz)
+\Big[
+\mathcal{F}^{Q}_{gg}\,
+G_{\alpha\mu\nu\beta}
++
+\mathcal{F}^{Q}_{zP}\,
+T[z,P]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&\hspace{18mm}
++
+\mathcal{F}^{Q}_{Pz}\,
+T[P,z]_{\alpha\mu\nu\beta}
++
+\mathcal{F}^{Q}_{PP}\,
+T[P,P]_{\alpha\mu\nu\beta}
+\nonumber\\
+&&\hspace{18mm}
++
+\mathcal{F}^{Q}_{zz}\,
+T[z,z]_{\alpha\mu\nu\beta}
++
+\mathcal{F}^{Q}_{(Pz)(Pz)}\,
+W[P,z;P,z]_{\alpha\mu\nu\beta}
+\Big].
+\end{eqnarray}
+
+The tensor structures obtained here are consistent with the general Lorentz parametrization of gluon correlators for spin-one hadrons in Ref.~\cite{Boer2016}.
+
+
+For the unpolarized distribution, both polarization variables are set to zero, $ S^\mu=0, Q^{\mu\nu}=0$. Under the transverse trace projection \(g^{ij}F^{\mathrm{unpolar}}_{g/p,\alpha ij\beta}\), the light-cone matrix element is
+\begin{eqnarray}
+g^{ij}F^{\mathrm{unpolar}}_{g/p,+ij+}
+=
+-2P_+^2\mathcal{F}^{\mathrm{unpolar}}_{PP}(zP\cdot n,0).
+\end{eqnarray}
+The corresponding quasi matrix elements are
+\begin{eqnarray}
+g^{ij}F^{\mathrm{unpolar}}_{g/p,zijz}
+&=&
+2\Bigg[
+\mathcal{F}^{\mathrm{unpolar}}_{gg}
+-P_z^2\mathcal{F}^{\mathrm{unpolar}}_{PP}
+\nonumber\\
+&&
+-P_z z
+\left(
+\mathcal{F}^{\mathrm{unpolar}}_{Pz}
++\mathcal{F}^{\mathrm{unpolar}}_{zP}
+\right)
+-z^2\mathcal{F}^{\mathrm{unpolar}}_{zz}
+\Bigg],
+\\
+g^{ij}F^{\mathrm{unpolar}}_{g/p,tijt}
+&=&
+-2
+\left(
+\mathcal{F}^{\mathrm{unpolar}}_{gg}
++
+P_t^2\mathcal{F}^{\mathrm{unpolar}}_{PP}
+\right),
+\\
+g^{ij}F^{\mathrm{unpolar}}_{g/p,tijz}
+&=&
+2P_t\left(
+P_z\mathcal F^{\mathrm{unpolar}}_{PP}
++z\mathcal F^{\mathrm{unpolar}}_{Pz}
+\right),
+\\
+g^{ij}F^{\mathrm{unpolar}}_{g/p,\perp ij\perp}
+&=&
+2\mathcal{F}^{\mathrm{unpolar}}_{gg}.
+\end{eqnarray}
+Therefore, the combination
+\begin{eqnarray}
+g^{ij}F^{\mathrm{unpolar}}_{g/p,tijt}
++
+g^{ij}F^{\mathrm{unpolar}}_{g/p,\perp ij\perp}
+=
+\frac{P_t^2}{P_+^2}
+(-2P_+^2\mathcal{F}^{\mathrm{unpolar}}_{PP})
+\end{eqnarray}
+isolates the same invariant amplitude \(\mathcal{F}^{\mathrm{unpolar}}_{PP}\) as the light-cone projection.
+
+
+For the helicity distribution, the tensor polarization is set to zero, while the vector polarization is longitudinal, with its spatial component parallel to the external momentum: $ Q^{\mu\nu}=0,S^\mu=\lambda\left(P_z/M,0,0,P_t/M\right)$. Under the antisymmetric transverse projection \(\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,\alpha ij\beta}\), the light-cone matrix element is
+\begin{eqnarray}
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,+ij+}
+&=&
+2P_+S_+
+\left[
+P_+z_-\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{PP}
++
+\left(
+\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{PS}
++
+\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{SP}
+\right)
+\right]\nonumber\\
+&\equiv&F_{combine}(zP\cdot n,0),
+\end{eqnarray}
+where the numerical factor \(2\) follows from \(\epsilon^{ij}\epsilon_{+ij-}=2\).
+
+The corresponding quasi matrix elements are
+\begin{eqnarray}
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,tijz}
+&=&
+-2\Bigg[
+P_t^2 S_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PP}
+-
+S_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{gg}
++
+S_t P_t
+\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PS}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{SP}
+\right)
+\Bigg],\\
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,zijt}
+&=&
+-2\Bigg[
+P_z S_z
+\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PS}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{SP}
+\right)
++
+P_z^2 S_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PP}
+\nonumber\\
+&&\qquad
+-
+S_z z_z
+\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Sz}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zS}
+\right)
+-
+P_z S_z z_z^2
+\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Pz}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zP}
+\right)
+\nonumber\\
+&&\qquad
++
+S_z z_z^3
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zz}
++
+S_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{gg}
+\Bigg],
+\\[3mm]
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,ijtz}
+&=&
+2S_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{gg},
+\\[3mm]
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,tijt}
+&=&
+2\Bigg[
+P_t S_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PS}
++
+P_z S_t
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{SP}
++
+P_t P_z S_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PP}
+\nonumber\\
+&&\qquad
+-
+S_t z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Sz}
+-
+P_t S_z z_z^2
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Pz}
+\Bigg],
+\\[3mm]
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,zijz}
+&=&
+2\Bigg[
+P_t S_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{SP}
++
+P_z S_t
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PS}
++
+P_t P_z S_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PP}
+\nonumber\\
+&&\qquad
+-
+S_t z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zS}
+-
+P_t S_z z_z^2
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zP}
+\Bigg].
+\end{eqnarray}
+Their difference exactly cancels the \(\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{gg}\) contamination:
+\begin{eqnarray}
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,tijz}
+-
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,ijtz}
+&=&
+-2P_t
+\Bigg[
+S_t
+\left(
+\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{PS}
++
+\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{SP}
+\right)
++
+P_tS_z z_z
+\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{PP}
+\Bigg]\nonumber\\
+&\equiv&-\frac{P_tS_t}{P_+S_+}
+\Bigg[
+F_{combine}(zP\cdot n_z,z^2)+
+\left(
+\frac{P_t^2}{P_z^2}-1
+\right)
+\Delta F
+\Bigg],\nonumber\\
+\end{eqnarray}
+where $\Delta F=2P_+^2S_+z_- \widetilde{\mathcal{F}}^{\mathrm{helicity}}_{PP}$ is the part of the light-cone matrix element proportional to \(\widetilde{\mathcal{F}}^{\mathrm{helicity}}_{PP}\). The remaining term inside the brackets is $(M^2/P_z^2)\Delta F$, which is power suppressed in the large-momentum limit.
+The alternative combination also cancels the
+\(\widetilde{\mathcal F}^{\mathrm{helicity}}_{gg}\) term:
+\begin{eqnarray}
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,zijt}
++
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,ijtz}
+&=&
+-2S_z
+\Bigg\{
+P_z\left[
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PS}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{SP}
++
+P_z z_z
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PP}
+\right]
+\nonumber\\
+&&
+-
+z_z\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Sz}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zS}
+\right)
+-
+P_z z_z^2\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Pz}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zP}
+\right)
++
+z_z^3
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zz}
+\Bigg\}
+\nonumber\\
+&\equiv&
+-\frac{P_zS_z}{P_+S_+}
+\Bigg\{
+F_{combine}(zP\cdot n_z,z^2)-
+\frac{2P_+S_+z_z}{P_z}
+\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Sz}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zS}
+\right)
+\nonumber\\
+&&
+-
+2P_+S_+z_z^2
+\left(
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Pz}
++
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zP}
+\right)
++
+\frac{2P_+S_+z_z^3}{P_z}
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zz}
+\Bigg\}.
+\end{eqnarray}
+The target amplitude \(F_{combine}\) enters without the
+target-mass correction proportional to \(\Delta F\).
+This combination retains additional contributions proportional to
+\(\widetilde{\mathcal F}^{\mathrm{helicity}}_{Sz}
++\widetilde{\mathcal F}^{\mathrm{helicity}}_{zS}\),
+\(\widetilde{\mathcal F}^{\mathrm{helicity}}_{Pz}
++\widetilde{\mathcal F}^{\mathrm{helicity}}_{zP}\), and
+\(\widetilde{\mathcal F}^{\mathrm{helicity}}_{zz}\),
+with explicit powers of the spatial separation.
+Using the longitudinal polarization vector, the $tijt$ and $zijz$
+projections can be written as
+\begin{eqnarray}
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,tijt}
+&=&
+\frac{P_tS_z}{P_+S_+}
+\Bigg[
+F_{combine}(zP\cdot n_z,z^2)
+-
+\frac{2P_+S_+M^2}{P_t^2}
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{SP}
+\nonumber\\
+&&\qquad
+-
+\frac{2P_+S_+P_z z_z}{P_t^2}
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Sz}
+-
+2P_+S_+z_z^2
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{Pz}
+\Bigg],
+\\[3mm]
+\epsilon^{ij}F^{\mathrm{helicity}}_{g/p,zijz}
+&=&
+\frac{P_tS_z}{P_+S_+}
+\Bigg[
+F_{combine}(zP\cdot n_z,z^2)
+-
+\frac{2P_+S_+M^2}{P_t^2}
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{PS}
+\nonumber\\
+&&\qquad
+-
+\frac{2P_+S_+P_z z_z}{P_t^2}
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zS}
+-
+2P_+S_+z_z^2
+\widetilde{\mathcal F}^{\mathrm{helicity}}_{zP}
+\Bigg].
+\end{eqnarray}
+Both projections contain the target amplitude $F_{combine}$ and
+are free of the
+$\widetilde{\mathcal F}^{\mathrm{helicity}}_{gg}$ term.
+Their target-mass corrections are proportional to $M^2/P_t^2$
+and multiply
+$\widetilde{\mathcal F}^{\mathrm{helicity}}_{SP}$ and
+$\widetilde{\mathcal F}^{\mathrm{helicity}}_{PS}$, respectively.
+The $tijt$ projection additionally retains the $Sz$ and $Pz$
+amplitudes, while the $zijz$ projection retains the $zS$ and $zP$
+amplitudes, with the separation-dependent factors displayed above.
+
+
+
+
+For the gluon transversity distribution, the vector polarization is set to zero, while the tensor-polarization variable is chosen to have transverse components only: $S^\mu=0, Q^{t\mu}=Q^{z\mu}=0, Q^{ij}=Q^{ji}, g^\perp_{ij}Q^{ij}=0$. Since both \(P^\mu\) and \(z^\mu\) lie in the longitudinal \(t\)--\(z\) plane, one also has $(Qz)^\mu=0, zQz=0$. The transverse symmetric-traceless tensor may be parametrized as
+\begin{eqnarray}
+Q^{ij}
+=
+\left[s^is^j\right]_{\mathrm{ST}}
+=
+s^is^j
+-
+\frac{1}{2}
+g_\perp^{ij}s_\perp^2.
+\end{eqnarray}
+
+For gluon transversity, we take the symmetric-traceless projection in the transverse indices $i,j$.
+
+The light-cone matrix element is
+\begin{eqnarray}
+F^{\mathrm{trans}}_{g/p,+ij+}
+=
+-P_+^2Q_{ij}
+\mathcal{F}^{\mathrm{trans}}_{QPP}.
+\end{eqnarray}
+The corresponding quasi matrix elements are
+\begin{eqnarray}
+F^{\mathrm{trans}}_{g/p,zijz}
+&=&
+Q_{ij}\Bigg[
+\mathcal{F}^{\mathrm{trans}}_{Q}
+-P_z^2\mathcal{F}^{\mathrm{trans}}_{QPP}
+\nonumber\\
+&&
+-P_z z
+\left(
+\mathcal{F}^{\mathrm{trans}}_{QPz}
++\mathcal{F}^{\mathrm{trans}}_{QzP}
+\right)
+-z^2\mathcal{F}^{\mathrm{trans}}_{Qzz}
+\Bigg],
+\\
+F^{\mathrm{trans}}_{g/p,tijt}
+&=&
+-Q_{ij}
+\left[
+P_t^2\mathcal{F}^{\mathrm{trans}}_{QPP}
++
+\mathcal{F}^{\mathrm{trans}}_{Q}
+\right],
+\\
+F^{\mathrm{trans}}_{g/p,tijz}
+&=&
+Q_{ij}P_t
+\left[
+P_z\mathcal{F}^{\mathrm{trans}}_{QPP}
++
+z\mathcal{F}^{\mathrm{trans}}_{QPz}
+\right],
+\\
+F^{\mathrm{trans}}_{g/p,zijt}
+&=&
+Q_{ij}P_t
+\left[
+P_z\mathcal{F}^{\mathrm{trans}}_{QPP}
++
+z\mathcal{F}^{\mathrm{trans}}_{QzP}
+\right].
+\end{eqnarray}
+The four transversity projections above contain independent additional amplitudes, which cannot all be removed by a linear combination.
+
+
+
+
+\section{One-Loop Partonic Matrix Elements}
+\label{app:diagram-results}
+
+This appendix collects the bare tree-level matrix elements, individual one-loop contributions, their sums, and the renormalization factors for locally normalized matrix elements.
+
+The bare momentum-space matrix elements are defined by
+\begin{eqnarray}
+\mathcal F^{X}_{\alpha\mu\nu\beta,g/a}(x,P;n_w)
+&\equiv&
+\int\frac{d\nu_w}{2\pi}\,
+e^{-ix\nu_w}
+F^{X}_{\alpha\mu\nu\beta,g/a}(zn_w,P),
+\qquad \nu_w=zP\cdot n_w,
+\end{eqnarray}
+where $a=g,q$, and $n_w=n$ or $n_z$ for the light-cone or quasi matrix elements, respectively.
+
+Throughout this appendix, the polarization projections and transverse-index contractions are performed before expanding in $\epsilon$. The coordinate-space expressions reproduce the displayed momentum-space functions away from the endpoints.
+
+\subsection{Gluon External State}
+
+\paragraph{Tree-level matrix elements.}
+
+For $P^\mu=(P_z,0,0,P_z)$, define
+$\nu_{\mathrm{LC}}=zP\cdot n$,
+$\nu_Q=zP\cdot n_z=-zP_z$, and
+$E_\pm(\nu)=e^{i\nu}\pm e^{-i\nu}$.
+The bare tree-level matrix elements are
+\begin{eqnarray}
+g^{ij}F^{(0),\mathrm{unpolar}}_{+ij+,g/g}
+&=&
+2P_+^2 E_+(\nu_{\mathrm{LC}}),
+\\
+g^{ij}F^{(0),\mathrm{unpolar}}_{tijt,g/g}
+&=&
+g^{ij}F^{(0),\mathrm{unpolar}}_{zijz,g/g}
+=
+2P_z^2 E_+(\nu_Q),
+\\
+g^{ij}F^{(0),\mathrm{unpolar}}_{tijz,g/g}
+&=&
+-2P_z^2 E_+(\nu_Q),
+\\
+g^{ij}F^{(0),\mathrm{unpolar}}_{\perp ij\perp,g/g}
+&=&
+0,
+\end{eqnarray}
+\begin{eqnarray}
+\epsilon^{ij}F^{(0),\mathrm{helicity}}_{+ij+,g/g}
+&=&
+\pm 2iP_+^2 E_-(\nu_{\mathrm{LC}}),
+\\
+\epsilon^{ij}F^{(0),\mathrm{helicity}}_{tijz,g/g}
+&=&
+\epsilon^{ij}F^{(0),\mathrm{helicity}}_{zijt,g/g}
+=
+\mp 2iP_z^2 E_-(\nu_Q),
+\\
+\epsilon^{ij}F^{(0),\mathrm{helicity}}_{ijtz,g/g}
+&=&
+0,
+\\
+\epsilon^{ij}F^{(0),\mathrm{helicity}}_{tijt,g/g}
+&=&
+\pm 2iP_z^2 E_-(\nu_Q),
+\\
+\epsilon^{ij}F^{(0),\mathrm{helicity}}_{zijz,g/g}
+&=&
+\pm 2iP_z^2 E_-(\nu_Q),
+\end{eqnarray}
+\begin{eqnarray}
+F^{(0),\mathrm{trans}}_{+ij+,g/g}
+&=&
+-P_+^2 s_{ij}E_+(\nu_{\mathrm{LC}}),
+\\
+F^{(0),\mathrm{trans}}_{tijt,g/g}
+&=&
+F^{(0),\mathrm{trans}}_{zijz,g/g}
+=
+-P_z^2 s_{ij}E_+(\nu_Q),
+\\
+F^{(0),\mathrm{trans}}_{tijz,g/g}
+&=&
+P_z^2 s_{ij}E_+(\nu_Q).
+\end{eqnarray}
+The gluon-in-quark matrix elements vanish at tree level in all channels.
+
+\paragraph{Vertex diagram.}
+
+The one-loop vertex contribution is
+\begin{eqnarray}
+F^{(1,\mathrm{vert})}_{\alpha\mu\nu\beta,g/g}
+&=&
+ig_s^2 C_A\mu^{2\epsilon}
+\epsilon^\lambda_{\mu_1}\epsilon^{*\lambda}_{\mu_2}
+\int\frac{d^d k}{(2\pi)^d}
+e^{ik\cdot z}
+\frac{
+k_{[\alpha}g_{\mu]\nu_1}
+k_{[\nu}g_{\beta]\nu_2}
+}{
+[(P-k)^2+i\epsilon](k^2+i\epsilon)^2
+}
+\nonumber\\
+&&\times
+\left[
+(P+k)^\gamma g^{\nu_1\mu_1}
++(k-2P)^{\nu_1}g^{\gamma\mu_1}
++(P-2k)^{\mu_1}g^{\nu_1\gamma}
+\right]
+\nonumber\\
+&&\times
+\left[
+(-P-k)_\gamma g^{\nu_2\mu_2}
++(2P-k)^{\nu_2}g_{\gamma}^{\ \mu_2}
++(2k-P)^{\mu_2}g^{\nu_2}_{\ \gamma}
+\right].
+\end{eqnarray}
+
+The explicit poles in the quasi vertex contributions are infrared and are denoted by $1/\epsilon_{\mathrm{IR}}$. 
+
+Unpolarized light-cone result:
+\begin{eqnarray}
+g^{ij}F^{(1,\mathrm{vert}),\mathrm{unpolar}}_{+ij+,g/g}(zn,P)
+&=&
+\frac{\alpha_s C_A}{4\pi}\,
+4P_+^2
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,e^{i\xi\nu_{\mathrm{LC}}}
+\left(2\xi^3-3\xi^2+2\xi-2\right)
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+g^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{unpolar}}_{tijt,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{6\pi}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\Bigg[
+6\left(2x^3-3x^2+2x-2\right)
+\ln\left|\frac{x-1}{x}\right|
++12x^2+9x-2
+\Bigg]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+6\left(2x^3-3x^2+2x-2\right)L_{x;1}^{\mathrm{IR}}
++20x^3-12x^2-3x+14
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{unpolar}}_{zijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{6\pi}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\Bigg[
+6\left(2x^3-3x^2+2x-2\right)
+\ln\left|\frac{x-1}{x}\right|
++12x^2-15x+16
+\Bigg]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+6\left(2x^3-3x^2+2x-2\right)L_{x;1}^{\mathrm{IR}}
++20x^3-24x^2+21x-4
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{unpolar}}_{tijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\Bigg[
+(2-2x+3x^2-2x^3)\ln\left|\frac{x-1}{x}\right|
+-2+2x-2x^2
+\Bigg]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Big[
+(2-2x+3x^2-2x^3)L_{x;1}^{\mathrm{IR}}
+-4x+6x^2-4x^3
+\Big]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{unpolar}}_{\perp ij\perp,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{3\pi}
+\Bigg\{
+(7-15x)\big[\theta(x-1)-\theta(-x)\big]
+\nonumber\\
+&&
++\left(8x^3-30x^2+21x-7\right)
+\theta(x)\theta(1-x)
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+g^{ij}F^{(1,\mathrm{vert}),\mathrm{unpolar}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+-\left[\frac{7}{2}+2i(zP_z)\right]
+\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\left(
+\xi^3-\frac{3}{2}\xi^2+\xi-1
+\right)L_z^{\mathrm{IR}}
+-2\xi^3+\frac{9}{2}\xi^2-\frac{3}{2}\xi+1
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{vert}),\mathrm{unpolar}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[\frac{1}{2}-i(zP_z)\right]
+\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\left(
+\xi^3-\frac{3}{2}\xi^2+\xi-1
+\right)L_z^{\mathrm{IR}}
+-2\xi^3+\frac{7}{2}\xi^2-\frac{3}{2}\xi+1
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{vert}),\mathrm{unpolar}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2 C_A}{2\pi^2z^2}
+\int_0^1d\xi\,e^{-i\xi zP_z}
+\Bigg\{
+\frac{5i}{6}(zP_z)\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\left(1-\xi+\frac32\xi^2-\xi^3\right)L_z^{\mathrm{IR}}
+-1+\xi-\frac52\xi^2+\frac53\xi^3
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{vert}),\mathrm{unpolar}}_{\perp ij\perp,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[5+\frac{8i}{3}(zP_z)\right]
+\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\left(
+\frac{4}{3}\xi^3-5\xi^2+\xi
+\right)
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Helicity light-cone result:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,\mathrm{vert}),\mathrm{helicity}}_{+ij+,g/g}(zn,P)
+&=&
+\pm i\frac{\alpha_s C_A}{4\pi}\,
+4P_+^2
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,e^{i\xi zP\cdot n}
+\xi(3\xi-4)
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{helicity}}_{tijz,g/g}
+&=&
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{helicity}}_{zijt,g/g}
+\nonumber\\
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+3x-1+x(3x-4)\ln\left|\frac{x-1}{x}\right|
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+x(3x-4)L_{x;1}^{\mathrm{IR}}
++1-7x+8x^2
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{helicity}}_{ijtz,g/g}
+&=&
+\mp i\frac{2\alpha_s C_A P_z^2}{\pi}
+\Big[
+\theta(x-1)-\theta(-x)
++\left(-2x^2+4x-1\right)\theta(x)\theta(1-x)
+\Big]
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{helicity}}_{tijt,g/g}
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+3-\frac{7}{2}x
+-x(3x-4)\ln\left|\frac{x-1}{x}\right|
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+-x(3x-4)L_{x;1}^{\mathrm{IR}}
+-10x^2+\frac{25}{2}x-3
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{vert}),\mathrm{helicity}}_{zijz,g/g}
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+-\frac{7}{2}x
+-x(3x-4)\ln\left|\frac{x-1}{x}\right|
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+-x(3x-4)L_{x;1}^{\mathrm{IR}}
+-8x^2+\frac{9}{2}x
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,\mathrm{vert}),\mathrm{helicity}}_{tijz,g/g}(z,P_z)
+&=&
+\epsilon^{ij}F^{(1,\mathrm{vert}),\mathrm{helicity}}_{zijt,g/g}(z,P_z)
+\nonumber\\
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+-\frac{3i}{2}(zP_z)\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+-\frac{1}{2}\xi(4-3\xi)L_z^{\mathrm{IR}}
++2\xi-\frac{1}{2}\xi^2
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{vert}),\mathrm{helicity}}_{ijtz,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg[
+-i(zP_z)\delta(1-\xi)
++(zP_z)^2\xi(2-\xi)
+\Bigg]
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{vert}),\mathrm{helicity}}_{tijt,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\frac{1}{2}\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\frac{1}{2}\xi(4-3\xi)L_z^{\mathrm{IR}}
++\frac{1}{2}\xi(1-\xi)
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{vert}),\mathrm{helicity}}_{zijz,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[\frac{1}{2}+3i(zP_z)\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\frac{1}{2}\xi(4-3\xi)L_z^{\mathrm{IR}}
++\frac{1}{2}\xi(\xi-7)
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Transversity light-cone result:
+\begin{eqnarray}
+F^{(1,\mathrm{vert}),\mathrm{trans}}_{+ij+,g/g}(zn,P)
+&=&
+\frac{\alpha_s C_A}{2\pi}\,
+P_+^2
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+s_{ij}
+\int_0^1d\xi\,e^{i\xi zP\cdot n}\xi^2
++O(\epsilon).
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\mathcal{F}^{(1,\mathrm{vert}),\mathrm{trans}}_{tijt,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi}s_{ij}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+x^2\ln\left|\frac{x-1}{x}\right|
+-\frac{x}{2}+\frac{4}{3}
+\right]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+x^2L_{x;1}^{\mathrm{IR}}
++\frac{2}{3}x^3+\frac{3}{2}x-\frac{4}{3}
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,\mathrm{vert}),\mathrm{trans}}_{zijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi}s_{ij}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+x^2\ln\left|\frac{x-1}{x}\right|
++\frac{3}{2}x-\frac{1}{3}
+\right]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+x^2L_{x;1}^{\mathrm{IR}}
+-\frac{2}{3}x^3+2x^2-\frac{x}{2}+\frac{1}{3}
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,\mathrm{vert}),\mathrm{trans}}_{tijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi}s_{ij}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+-x^2\ln\left|\frac{x-1}{x}\right|-x
+\right]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+-x^2L_{x;1}^{\mathrm{IR}}
+-2x^2+x
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+F^{(1,\mathrm{vert}),\mathrm{trans}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{8\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[
+3+\frac{4i}{3}(zP_z)
+\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\xi^2L_z^{\mathrm{IR}}
++\xi-3\xi^2+\frac{2}{3}\xi^3
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,\mathrm{vert}),\mathrm{trans}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{8\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[
+-1+\frac{2i}{3}(zP_z)
+\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\xi^2L_z^{\mathrm{IR}}
++\xi-\xi^2-\frac{2}{3}\xi^3
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,\mathrm{vert}),\mathrm{trans}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{8\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+-i(zP_z)\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2\xi^2
+\left[
+-L_z^{\mathrm{IR}}+1
+\right]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+
+\paragraph{Sail diagram.}
+
+The one-loop contribution from sail diagrams (b)--(d) is
+\begin{eqnarray}
+F^{(1,\mathrm{sail})}_{\alpha ij\beta,g/g}
+&=&
+ig_s^2 C_A\mu^{2\epsilon}
+\epsilon^\lambda_{\mu_1}\epsilon^{*\lambda}_{\mu_2}
+\int\frac{d^d k}{(2\pi)^d}
+\frac{1}{[(P-k)^2+i0](k^2+i0)}
+\nonumber\\
+&&\times
+\left[
+(P+k)^\gamma g^{\nu_1\mu_1}
++(k-2P)^{\nu_1}g^{\gamma\mu_1}
++(P-2k)^{\mu_1}g^{\nu_1\gamma}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+\left[
+(n_\alpha\cdot k)g_{i\nu_1}
+-k_i(n_\alpha)_{\nu_1}
+\right]
+\Bigg[
+\frac{e^{ik\cdot z}-e^{iP\cdot z}}
+{(P-k)\cdot n_w}
+(n_w)_\gamma(n_\beta\cdot P)g_j^{\mu_2}
+\nonumber\\
+&&
++e^{ik\cdot z}
+\left[
+g_{\gamma j}(n_\beta)^{\mu_2}
+-(n_\beta)_\gamma g_j^{\mu_2}
+\right]
+\Bigg]
+\nonumber\\
+&&
++\frac12 e^{iP\cdot z}
+\left[
+(n_\alpha)_{\nu_1}g_{i\gamma}
+-g_{i\nu_1}(n_\alpha)_\gamma
+\right]
+(n_\beta\cdot P)g_j^{\mu_2}
+\Bigg\}
+\nonumber\\
+&&+\;(\text{mirror contribution}).
+\end{eqnarray}
+Here $n_w^\mu$ denotes the direction of the Wilson line. The displayed quasi momentum-space functions are given away from $x=1$.
+
+Unpolarized light-cone result:
+\begin{eqnarray}
+g^{ij}F^{(1,\mathrm{sail}),\mathrm{unpolar}}_{+ij+,g/g}(zn,P)
+&=&
+\frac{\alpha_s C_A}{4\pi}\,
+4P_+^2
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,e^{i\xi zP\cdot n}
+\nonumber\\
+&&\times
+\left[
+-2\left(\frac{1}{1-\xi}\right)_+
++\xi^2+2\xi+2-\delta(1-\xi)
+\right]
++O(\epsilon).
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+g^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{unpolar}}_{tijt,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi(x-1)}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+x^2(x+1)\ln\left|\frac{x-1}{x}\right|
+-2x(x-3)-2
+\right]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+x^2(x+1)L_{x;1}^{\mathrm{IR}}
++6x^2-6x+2
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{unpolar}}_{zijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi(x-1)}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+x^2(x+1)\ln\left|\frac{x-1}{x}\right|
++2x^2-x
+\right]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+x^2(x+1)L_{x;1}^{\mathrm{IR}}
++2x^3-2x^2+x
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{unpolar}}_{tijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi(x-1)}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\Bigg[
+-x^2(1+x)\ln\left|\frac{x-1}{x}\right|
++\frac12-x-x^2
+\Bigg]
+\nonumber\\
+&&
++\theta(x)\theta(1-x)
+\Bigg[
+-x^2(1+x)L_{x;1}^{\mathrm{IR}}
+-\frac12+x-2x^3
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{unpolar}}_{\perp ij\perp,g/g}
+&=&
+\frac{3\alpha_s C_A P_z^2}{\pi}
+\Bigg\{
+(2x-1)\big[\theta(x-1)-\theta(-x)\big]
++\left[2x(x-1)+1\right]\theta(x)\theta(1-x)
+\Bigg\}
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+g^{ij}F^{(1,\mathrm{sail}),\mathrm{unpolar}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[
+3+\frac{3i}{2}(zP_z)
+\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++1+\xi+\frac{\xi^2}{2}
+-\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
+-\frac{(zP_z)^2}{2}
+\left(
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right)\delta(1-\xi)
++(zP_z)^2
+\left[
+2-\frac{3}{2}\xi^2-2\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+-2\left(\frac{1}{1-\xi}\right)_+
+-2\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{sail}),\mathrm{unpolar}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[
+-1+\frac{i}{2}(zP_z)
+\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++1+\xi+\frac{\xi^2}{2}
+-\frac{1}{2}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++(zP_z)^2
+\left[
+1-\xi-\frac{\xi^2}{2}
+-\frac{3}{2}\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
+-2\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{sail}),\mathrm{unpolar}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2 C_A}{2\pi^2z^2}
+\int_0^1d\xi\,e^{-i\xi zP_z}
+\Bigg\{
+-\frac{i}{2}(zP_z)\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
+-1-\xi-\frac{\xi^2}{2}+\frac34\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\frac{(zP_z)^2}{4}
+\left(\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}\right)\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\frac32\left(\frac{1}{1-\xi}\right)_+
++2\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+-\frac32+\frac{\xi}{2}+\frac{\xi^2}{2}
++\frac74\delta(1-\xi)
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{sail}),\mathrm{unpolar}}_{\perp ij\perp,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+-\left[
+6+3i(zP_z)
+\right]\delta(1-\xi)
++3(zP_z)^2\xi^2
+\Bigg\}
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+
+Helicity light-cone result:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,\mathrm{sail}),\mathrm{helicity}}_{+ij+,g/g}(zn,P)
+&=&
+\pm i\frac{\alpha_s C_A}{4\pi}\,
+4P_+^2
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,e^{i\xi zP\cdot n}
+\nonumber\\
+&&\times
+\left[
+-2\left(\frac{1}{1-\xi}\right)_+
++\xi^2+2\xi+2-\delta(1-\xi)
+\right]
++O(\epsilon).
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{helicity}}_{tijz,g/g}
+&=&
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{helicity}}_{zijt,g/g}
+\nonumber\\
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{2\pi(x-1)}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+2x^2(x+1)\ln\left|\frac{x-1}{x}\right|
++2x(x+1)-1
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+2x^2(x+1)L_{x;1}^{\mathrm{IR}}
++4x^3-2x+1
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{helicity}}_{ijtz,g/g}
+&=&
+\mp i\frac{2\alpha_s C_A P_z^2}{\pi}
+\Big[
+-\theta(x-1)+\theta(-x)
++(1-2x)\theta(x)\theta(1-x)
+\Big]
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{helicity}}_{tijt,g/g}
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi(x-1)}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+-x^2(x+1)\ln\left|\frac{x-1}{x}\right|
++2x^2-6x+2
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+-x^2(x+1)L_{x;1}^{\mathrm{IR}}
+-6x^2+6x-2
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{sail}),\mathrm{helicity}}_{zijz,g/g}
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi(x-1)}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+-x^2(x+1)\ln\left|\frac{x-1}{x}\right|
++x-2x^2
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+-x^2(x+1)L_{x;1}^{\mathrm{IR}}
+-2x^3+2x^2-x
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,\mathrm{sail}),\mathrm{helicity}}_{tijz,g/g}(z,P_z)
+&=&
+\epsilon^{ij}F^{(1,\mathrm{sail}),\mathrm{helicity}}_{zijt,g/g}(z,P_z)
+\nonumber\\
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\frac{i}{2}(zP_z)\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++1+\xi+\frac{\xi^2}{2}
+-\frac{3}{4}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
+-\frac{(zP_z)^2}{4}
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
++(zP_z)^2
+\left[
+\frac{3}{2}-\frac{\xi}{2}-\frac{\xi^2}{2}
+-\frac{7}{4}\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+-\frac{3}{2}\left(\frac{1}{1-\xi}\right)_+
+-2\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{sail}),\mathrm{helicity}}_{ijtz,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\left[
+i(zP_z)\delta(1-\xi)
+-(zP_z)^2\xi
+\right]
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{sail}),\mathrm{helicity}}_{tijt,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[-3-\frac{3i}{2}(zP_z)\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
+-1-\xi-\frac{\xi^2}{2}
++\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\frac{(zP_z)^2}{2}
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
++(zP_z)^2
+\left[
+-2+\frac{3}{2}\xi^2+2\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+2\left(\frac{1}{1-\xi}\right)_+
++2\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{sail}),\mathrm{helicity}}_{zijz,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[1-\frac{i}{2}(zP_z)\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
+-1-\xi-\frac{\xi^2}{2}
++\frac{1}{2}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++(zP_z)^2
+\left[
+-1+\xi+\frac{\xi^2}{2}
++\frac{3}{2}\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
++2\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Transversity light-cone result:
+\begin{eqnarray}
+F^{(1,\mathrm{sail}),\mathrm{trans}}_{+ij+,g/g}(zn,P)
+&=&
+\frac{\alpha_s C_A}{4\pi}\,
+2P_+^2s_{ij}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,e^{i\xi zP\cdot n}
+\nonumber\\
+&&\times
+\left[
+2\left(\frac{1}{1-\xi}\right)_+
+-\xi^2-2\xi-2+\delta(1-\xi)
+\right]
++O(\epsilon).
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\mathcal{F}^{(1,\mathrm{sail}),\mathrm{trans}}_{tijt,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi(x-1)}s_{ij}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+-x^2(x+1)\ln\left|\frac{x-1}{x}\right|
++2x(x-3)+2
+\right]
+\nonumber\\
+&&\quad
+-\theta(x)\theta(1-x)
+\Bigg[
+x^2(x+1)L_{x;1}^{\mathrm{IR}}
++6x(x-1)+2
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,\mathrm{sail}),\mathrm{trans}}_{zijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi(x-1)}s_{ij}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+-x^2(x+1)\ln\left|\frac{x-1}{x}\right|
++x-2x^2
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+-x^2(x+1)L_{x;1}^{\mathrm{IR}}
+-2x^3+2x^2-x
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,\mathrm{sail}),\mathrm{trans}}_{tijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{4\pi(x-1)}s_{ij}
+\Bigg\{
+\big[\theta(x-1)-\theta(-x)\big]
+\left[
+2x^2(x+1)\ln\left|\frac{x-1}{x}\right|
++2x^2+2x-1
+\right]
+\nonumber\\
+&&\quad
++\theta(x)\theta(1-x)
+\Bigg[
+2x^2(x+1)L_{x;1}^{\mathrm{IR}}
++4x^3-2x+1
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+F^{(1,\mathrm{sail}),\mathrm{trans}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+-\left[
+\frac{3}{2}+\frac{3i}{4}(zP_z)
+\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
+-\frac{1}{2}
+-\frac{\xi}{2}
+-\frac{\xi^2}{4}
++\frac{1}{2}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\frac{(zP_z)^2}{4}
+\left(
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right)\delta(1-\xi)
++(zP_z)^2
+\left[
+-1+\frac{3}{4}\xi^2+\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
++\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,\mathrm{sail}),\mathrm{trans}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\left[
+\frac{1}{2}-\frac{i}{4}(zP_z)
+\right]\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
+-\frac{1}{2}
+-\frac{\xi}{2}
+-\frac{\xi^2}{4}
++\frac{1}{4}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++(zP_z)^2
+\left[
+-\frac{1}{2}+\frac{\xi}{2}+\frac{\xi^2}{4}
++\frac{3}{4}\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
++\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,\mathrm{sail}),\mathrm{trans}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\frac{i}{4}(zP_z)\delta(1-\xi)
+\nonumber\\
+&&
++(zP_z)^2L_z^{\mathrm{IR}}
+\Bigg[
+-\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
++\frac{1}{2}
++\frac{\xi}{2}
++\frac{\xi^2}{4}
+-\frac{3}{8}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
+-\frac{(zP_z)^2}{8}
+\left(
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right)\delta(1-\xi)
++(zP_z)^2
+\left[
+\frac{3}{4}-\frac{\xi}{4}-\frac{\xi^2}{4}
+-\frac{7}{8}\delta(1-\xi)
+\right]
+\nonumber\\
+&&
++(zP_z)^2
+\Bigg[
+-\frac{3}{4}\left(\frac{1}{1-\xi}\right)_+
+-\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+\paragraph{Wilson-line self-energy diagram.}
+
+The one-loop Wilson-line self-energy contribution is
+\begin{eqnarray}
+F^{(1,\mathrm{self})}_{\alpha ij\beta,g/g}
+&=&
+ig_s^2C_A\mu^{2\epsilon}
+\int\frac{d^d k}{(2\pi)^d}
+e^{ik\cdot z}
+\frac{
+\epsilon^\lambda_{\mu_1}
+\epsilon^{*\lambda}_{\mu_2}
+}{
+[(P-k)^2+i\epsilon]
+[(P-k)\cdot n_w]^2
+}
+\nonumber\\
+&&\times
+\Bigg[
+(n_\alpha\cdot P)(n_\beta\cdot P)
+g_i^{\mu_1}g_j^{\mu_2}n_w^2
+\nonumber\\
+&&\qquad
+-(n_w\cdot(P-k))(n_w\cdot n_\alpha)(n_\beta\cdot P)
+g_i^{\mu_1}g_j^{\mu_2}
+\nonumber\\
+&&\qquad
+-(n_\alpha\cdot P)(n_w\cdot(P-k))(n_w\cdot n_\beta)
+g_i^{\mu_1}g_j^{\mu_2}
+\nonumber\\
+&&\qquad
++(n_w\cdot(P-k))^2
+\left(
+n_\alpha^{\mu_1}g_i^\mu
+-g_i^{\mu_1}n_\alpha^\mu
+\right)
+\left(
+g_{\mu j}n_\beta^{\mu_2}
+-(n_\beta)_\mu g_j^{\mu_2}
+\right)
+\Bigg].
+\end{eqnarray}
+
+Unpolarized light-cone result:
+\begin{eqnarray}
+F^{(1,\mathrm{self}),\mathrm{unpolar}}_{+ij+,g/g}(zn,P)
+&=&
+0 .
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+g^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{unpolar}}_{tijt,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi}
+\frac{x(x-2)}{x-1}
+\big[\theta(x-1)-\theta(1-x)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{unpolar}}_{zijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi}
+\frac{x^2}{x-1}
+\big[\theta(1-x)-\theta(x-1)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{unpolar}}_{tijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi}
+\frac{x}{|x-1|}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{unpolar}}_{\perp ij\perp,g/g}
+&=&
+-\frac{2\alpha_s C_A P_z^2}{\pi}
+(x-1)\big[\theta(x-1)-\theta(1-x)\big]
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+g^{ij}F^{(1,\mathrm{self}),\mathrm{unpolar}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\frac{1}{2}(zP_z)^2
+\left[
+L_z^{\mathrm{UV}}+2
+\right]
+-1
+\Bigg\}
+\delta(1-\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{self}),\mathrm{unpolar}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\frac{1}{2}(zP_z)^2
+\left[
+L_z^{\mathrm{UV}}+2
+\right]
++2i(zP_z)+1
+\Bigg\}
+\delta(1-\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{self}),\mathrm{unpolar}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2 C_A}{2\pi^2z^2}
+e^{-izP_z}
+\left[
+-\frac12(zP_z)^2\left(L_z^{\mathrm{UV}}+2\right)
+-i(zP_z)
+\right]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,\mathrm{self}),\mathrm{unpolar}}_{\perp ij\perp,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}\,
+\delta(1-\xi)
++O(\epsilon).
+\end{eqnarray}
+
+Helicity light-cone result:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,\mathrm{self}),\mathrm{helicity}}_{+ij+,g/g}(zn,P)
+&=&
+0 .
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{helicity}}_{tijz,g/g}
+&=&
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{helicity}}_{zijt,g/g}
+\nonumber\\
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi}
+\frac{x}{x-1}
+\big[\theta(1-x)-\theta(x-1)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{helicity}}_{ijtz,g/g}
+&=&
+0,
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{helicity}}_{tijt,g/g}
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi}
+\frac{x(x-2)}{x-1}
+\big[\theta(1-x)-\theta(x-1)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\mathcal{F}^{(1,\mathrm{self}),\mathrm{helicity}}_{zijz,g/g}
+&=&
+\mp i\frac{\alpha_s C_A P_z^2}{\pi}
+\frac{x^2}{x-1}
+\big[\theta(x-1)-\theta(1-x)\big]
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,\mathrm{self}),\mathrm{helicity}}_{tijz,g/g}(z,P_z)
+&=&
+\epsilon^{ij}F^{(1,\mathrm{self}),\mathrm{helicity}}_{zijt,g/g}(z,P_z)
+\nonumber\\
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg[
+\frac{1}{2}(zP_z)^2
+\left(
+L_z^{\mathrm{UV}}+2
+\right)
++i(zP_z)
+\Bigg]
+\delta(1-\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{self}),\mathrm{helicity}}_{ijtz,g/g}(z,P_z)
+&=&
+0,
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{self}),\mathrm{helicity}}_{tijt,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg[
+1-\frac{1}{2}(zP_z)^2
+\left(
+L_z^{\mathrm{UV}}+2
+\right)
+\Bigg]
+\delta(1-\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1,\mathrm{self}),\mathrm{helicity}}_{zijz,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg[
+-1-2i(zP_z)-\frac{1}{2}(zP_z)^2
+\left(
+L_z^{\mathrm{UV}}+2
+\right)
+\Bigg]
+\delta(1-\xi)
++O(\epsilon).
+\nonumber\\
+\end{eqnarray}
+
+Transversity light-cone result:
+\begin{eqnarray}
+F^{(1,\mathrm{self}),\mathrm{trans}}_{+ij+,g/g}(zn,P)
+&=&
+0 .
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\mathcal{F}^{(1,\mathrm{self}),\mathrm{trans}}_{tijt,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi}s_{ij}
+\frac{x(x-2)}{x-1}
+\big[\theta(1-x)-\theta(x-1)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,\mathrm{self}),\mathrm{trans}}_{zijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi}s_{ij}
+\frac{x^2}{x-1}
+\big[\theta(x-1)-\theta(1-x)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,\mathrm{self}),\mathrm{trans}}_{tijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi}s_{ij}
+\frac{x}{x-1}
+\big[\theta(1-x)-\theta(x-1)\big]
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+F^{(1,\mathrm{self}),\mathrm{trans}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+\frac{1}{2}
+-\frac{1}{4}(zP_z)^2
+\left[
+L_z^{\mathrm{UV}}+2
+\right]
+\Bigg\}
+\delta(1-\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,\mathrm{self}),\mathrm{trans}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg\{
+-\frac{1}{4}(zP_z)^2
+\left[
+L_z^{\mathrm{UV}}+2
+\right]
+-i(zP_z)-\frac{1}{2}
+\Bigg\}
+\delta(1-\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,\mathrm{self}),\mathrm{trans}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}
+\Bigg[
+\frac{1}{4}(zP_z)^2
+\left(
+L_z^{\mathrm{UV}}+2
+\right)
++\frac{i}{2}(zP_z)
+\Bigg]
+\delta(1-\xi)
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+
+\paragraph{Four-gluon diagram.}
+
+The one-loop four-gluon contribution is
+\begin{eqnarray}
+F^{(1,4g)}_{\alpha ij\beta,g/g}
+&=&
+\frac{i}{2}g_s^2C_A\mu^{2\epsilon}
+\int\frac{d^d k}{(2\pi)^d}
+e^{ik\cdot z}
+\frac{
+\epsilon^\lambda_{\mu_1}
+\epsilon^{*\lambda}_{\mu_2}
+}{
+(k^2+i\epsilon)^2
+}
+\nonumber\\
+&&\times
+\Big[
+\left(
+g^{\nu_1\nu_2}g^{\mu_1\mu_2}
+-g^{\mu_2\nu_1}g^{\mu_1\nu_2}
+\right)
++
+\left(
+g^{\nu_1\nu_2}g^{\mu_1\mu_2}
+-g^{\mu_1\nu_1}g^{\mu_2\nu_2}
+\right)
+\Big]
+\nonumber\\
+&&\times
+\left[
+(k\cdot n_\alpha)g_{\nu_2 i}
+-(n_\alpha)_{\nu_2}k_i
+\right]
+\left[
+(n_\beta)_{\nu_1}k_j
+-(k\cdot n_\beta)g_{\nu_1 j}
+\right].
+\end{eqnarray}
+
+Unpolarized light-cone result:
+\begin{eqnarray}
+g^{ij}F^{(1,4g),\mathrm{unpolar}}_{+ij+,g/g}(zn,P)
+&=&
+0.
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+g^{ij}\mathcal{F}^{(1,4g),\mathrm{unpolar}}_{tijt,g/g}
+&=&
+-\frac{3\alpha_s C_A P_z^2}{2\pi}
+x\big[\theta(x)-\theta(-x)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,4g),\mathrm{unpolar}}_{zijz,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{2\pi}
+x\big[\theta(x)-\theta(-x)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,4g),\mathrm{unpolar}}_{tijz,g/g}
+&=&0,
+\nonumber\\[3mm]
+g^{ij}\mathcal{F}^{(1,4g),\mathrm{unpolar}}_{\perp ij\perp,g/g}
+&=&
+\frac{\alpha_s C_A P_z^2}{\pi}
+x\big[\theta(x)-\theta(-x)\big]
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+g^{ij}F^{(1,4g),\mathrm{unpolar}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}\,
+\frac{3}{2}\delta(\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,4g),\mathrm{unpolar}}_{zijz,g/g}(z,P_z)
+&=&
+-\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}\,
+\frac{1}{2}\delta(\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1,4g),\mathrm{unpolar}}_{tijz,g/g}(z,P_z)
+&=&0,
+\nonumber\\[3mm]
+g^{ij}F^{(1,4g),\mathrm{unpolar}}_{\perp ij\perp,g/g}(z,P_z)
+&=&
+-\frac{g_s^2C_A}{2\pi^2z^2}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}\,
+\delta(\xi)
++O(\epsilon).
+\end{eqnarray}
+
+Helicity light-cone result:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,4g),\mathrm{helicity}}_{+ij+,g/g}(zn,P)
+&=&
+0.
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\epsilon^{ij}\mathcal{F}^{(1,4g),\mathrm{helicity}}_{tijz,g/g}
+&=&
+\epsilon^{ij}\mathcal{F}^{(1,4g),\mathrm{helicity}}_{zijt,g/g}
+=0,
+\nonumber\\
+\epsilon^{ij}\mathcal{F}^{(1,4g),\mathrm{helicity}}_{ijtz,g/g}
+&=&
+0,
+\nonumber\\
+\epsilon^{ij}\mathcal{F}^{(1,4g),\mathrm{helicity}}_{tijt,g/g}
+&=&
+0,
+\nonumber\\
+\epsilon^{ij}\mathcal{F}^{(1,4g),\mathrm{helicity}}_{zijz,g/g}
+&=&
+0.
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+\epsilon^{ij}F^{(1,4g),\mathrm{helicity}}_{tijz,g/g}(z,P_z)
+&=&
+\epsilon^{ij}F^{(1,4g),\mathrm{helicity}}_{zijt,g/g}(z,P_z)
+=0,
+\nonumber\\
+\epsilon^{ij}F^{(1,4g),\mathrm{helicity}}_{ijtz,g/g}(z,P_z)
+&=&
+0,
+\nonumber\\
+\epsilon^{ij}F^{(1,4g),\mathrm{helicity}}_{tijt,g/g}(z,P_z)
+&=&
+0,
+\nonumber\\
+\epsilon^{ij}F^{(1,4g),\mathrm{helicity}}_{zijz,g/g}(z,P_z)
+&=&
+0.
+\end{eqnarray}
+
+Transversity light-cone result:
+\begin{eqnarray}
+F^{(1,4g),\mathrm{trans}}_{+ij+,g/g}(zn,P)
+&=&
+0.
+\end{eqnarray}
+Quasi results in momentum space:
+\begin{eqnarray}
+\mathcal{F}^{(1,4g),\mathrm{trans}}_{tijt,g/g}
+&=&
+-\frac{\alpha_s C_A P_z^2}{4\pi}s_{ij}
+x\big[\theta(x)-\theta(-x)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,4g),\mathrm{trans}}_{zijz,g/g}
+&=&
+-\frac{\alpha_s C_A P_z^2}{4\pi}s_{ij}
+x\big[\theta(x)-\theta(-x)\big]
++O(\epsilon),
+\nonumber\\[3mm]
+\mathcal{F}^{(1,4g),\mathrm{trans}}_{tijz,g/g}
+&=&
+0.
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+F^{(1,4g),\mathrm{trans}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}\,
+\frac{1}{4}\delta(\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,4g),\mathrm{trans}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A}{2\pi^2z^2}\,
+s_{ij}
+\int_0^1d\xi\,
+e^{-i\xi zP_z}\,
+\frac{1}{4}\delta(\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1,4g),\mathrm{trans}}_{tijz,g/g}(z,P_z)
+&=&
+0.
+\end{eqnarray}
+
+\paragraph{External-leg self-energy.}
+
+For each polarization projection $X$, the external-leg correction is proportional to the corresponding tree-level matrix element:
+\begin{eqnarray}
+F^{(1,\mathrm{ext}),X}_{\alpha ij\beta,g/g}
+&=&
+\frac{\alpha_s}{4\pi}
+\left(
+\frac{5}{3}C_A-\frac{4}{3}T_Fn_f
+\right)
+\left(
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right)
+F^{(0),X}_{\alpha ij\beta,g/g}.
+\end{eqnarray}
+The same relation holds in momentum space and for the crossed contribution.
+
+\subsection{Summed Results and Local Normalization}
+
+For the unpolarized projection, the light-cone coordinate-space result, including the crossed contribution, is
+\begin{eqnarray}
+g^{ij}F^{(1),\mathrm{unpolar}}_{+ij+,g/g}(zn,P)
+&=&
+\frac{g_s^2C_A P_+^2}{2\pi^2}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,
+\left[
+e^{i\xi zP\cdot n}+e^{-i\xi zP\cdot n}
+\right]
+\nonumber\\
+&&\times
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++\xi^3-\xi^2+2\xi
+-\left(
+\frac{11}{12}-\frac{T_Fn_f}{3C_A}
+\right)\delta(1-\xi)
+\Bigg]
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+The quasi coordinate-space results, including the crossed contributions, can be written, after integration by parts, as
+\begin{eqnarray}
+g^{ij}F^{(1),\mathrm{unpolar}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}+e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++\xi^3-\xi^2+2\xi
+-\frac{1}{2}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\left(
+\frac{5}{12}-\frac{T_Fn_f}{3C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
+-2\xi^3+3\xi^2-3\xi+4
+-\delta(1-\xi)
+\nonumber\\
+&&
+-2\left(\frac{1}{1-\xi}\right)_+
+-2\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1),\mathrm{unpolar}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}+e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++\xi^3-\xi^2+2\xi
+\Bigg]
+\nonumber\\
+&&
++\left(
+\frac{11}{12}-\frac{T_Fn_f}{3C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
+-2\xi^3+3\xi^2-2\xi+3
+-\frac{1}{2}\delta(1-\xi)
+\nonumber\\
+&&
+-\left(\frac{1}{1-\xi}\right)_+
+-2\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1),\mathrm{unpolar}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2 C_A P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[e^{-i\xi zP_z}+e^{+i\xi zP_z}\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
+-\xi^3+\xi^2-2\xi+\frac14\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
+-\left(\frac23-\frac{T_Fn_f}{3C_A}\right)
+\left(\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}\right)\delta(1-\xi)
+\nonumber\\
+&&
++\frac32\left(\frac{1}{1-\xi}\right)_+
++2\left(\frac{\ln(1-\xi)}{1-\xi}\right)_+
++\frac53\xi^3-2\xi^2+\frac32\xi-\frac{19}{6}
++\frac34\delta(1-\xi)
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}F^{(1),\mathrm{unpolar}}_{\perp ij\perp,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}+e^{+i\xi zP_z}
+\right]
+\Bigg[
+\frac{4}{3}\xi^3-2\xi^2+2\xi-\frac{4}{3}
+\Bigg]
++O(\epsilon).
+\end{eqnarray}
+For the leading-twist combination
+\(g^{ij}F^{(1),\mathrm{unpolar}}_{tijt,g/g}
++g^{ij}F^{(1),\mathrm{unpolar}}_{\perp ij\perp,g/g}\),
+our finite terms agree with Eq.~(128) of Ref.~\cite{MonahanNeumann2026}.
+The difference from Eq.~(4.2) of Ref.~\cite{Balitsky2022Unpolar}
+is the finite contribution of an evanescent operator omitted in that calculation,
+as identified in Eqs.~(131)--(133) of Ref.~\cite{MonahanNeumann2026}.
+
+For the helicity projection, the crossed contribution enters with a minus sign. The light-cone coordinate-space result is
+\begin{eqnarray}
+\epsilon^{ij}F^{(1),\mathrm{helicity}}_{+ij+,g/g}(zn,P)
+&=&
+\pm i\frac{g_s^2C_A P_+^2}{2\pi^2}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,
+\left[
+e^{i\xi zP\cdot n}-e^{-i\xi zP\cdot n}
+\right]
+\nonumber\\
+&&\times
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++1-\xi+2\xi^2
+-\left(
+\frac{11}{12}-\frac{T_Fn_f}{3C_A}
+\right)\delta(1-\xi)
+\Bigg]
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+The quasi coordinate-space results, including the crossed contributions, are
+\begin{eqnarray}
+\epsilon^{ij}F^{(1),\mathrm{helicity}}_{tijz,g/g}(z,P_z)
+&=&
+\epsilon^{ij}F^{(1),\mathrm{helicity}}_{zijt,g/g}(z,P_z)
+\nonumber\\
+&=&
+\mp i\frac{g_s^2C_A P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}-e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+-\left(\frac{1}{1-\xi}\right)_+
++1-\xi+2\xi^2
+-\frac{1}{4}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\left(
+\frac{2}{3}-\frac{T_Fn_f}{3C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
++\frac{3}{2}+\frac{3}{2}\xi-\xi^2
+-\frac{3}{4}\delta(1-\xi)
+\nonumber\\
+&&
+-\frac{3}{2}\left(\frac{1}{1-\xi}\right)_+
+-2\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1),\mathrm{helicity}}_{ijtz,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A P_z^2}{\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}-e^{+i\xi zP_z}
+\right]
+\xi(1-\xi)
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1),\mathrm{helicity}}_{tijt,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}-e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
+-1+\xi-2\xi^2
++\frac{1}{2}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\left(
+-\frac{5}{12}+\frac{T_Fn_f}{3C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
+-2-\xi+\xi^2
++\delta(1-\xi)
+\nonumber\\
+&&
++2\left(\frac{1}{1-\xi}\right)_+
++2\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}F^{(1),\mathrm{helicity}}_{zijz,g/g}(z,P_z)
+&=&
+\mp i\frac{g_s^2C_A P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}-e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+\left(\frac{1}{1-\xi}\right)_+
+-1+\xi-2\xi^2
+\Bigg]
+\nonumber\\
+&&
++\left(
+-\frac{11}{12}+\frac{T_Fn_f}{3C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
+-1-2\xi+\xi^2
++\frac{1}{2}\delta(1-\xi)
+\nonumber\\
+&&
++\left(\frac{1}{1-\xi}\right)_+
++2\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+With the crossed contribution included consistently, the Fourier transform
+of the combination
+$\epsilon^{ij}(F^{(1),\mathrm{helicity}}_{tijz,g/g}
+-F^{(1),\mathrm{helicity}}_{ijtz,g/g})$
+agrees with that of the corresponding coordinate-space result in
+Ref.~\cite{Balitsky2022Polar}.
+
+For the gluon-transversity projection, the light-cone coordinate-space result, including the crossed contribution, is
+\begin{eqnarray}
+F^{(1),\mathrm{trans}}_{+ij+,g/g}(zn,P)
+&=&
+\frac{g_s^2C_A P_+^2}{2\pi^2}\,
+s_{ij}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\int_0^1d\xi\,
+\left[
+e^{i\xi zP\cdot n}+e^{-i\xi zP\cdot n}
+\right]
+\nonumber\\
+&&\times
+\Bigg[
+\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
+-\frac{1}{2}-\frac{\xi}{2}
++\left(
+\frac{11}{24}-\frac{T_Fn_f}{6C_A}
+\right)\delta(1-\xi)
+\Bigg]
++O(\epsilon).
+\end{eqnarray}
+The quasi coordinate-space results, including the crossed contributions, can be written, after integration by parts, as
+\begin{eqnarray}
+F^{(1),\mathrm{trans}}_{tijt,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A P_z^2}{2\pi^2}\,
+s_{ij}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}+e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
+-\frac{1}{2}-\frac{\xi}{2}
++\frac{1}{4}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\left(
+-\frac{5}{24}+\frac{T_Fn_f}{6C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
+-\frac{7}{6}+\frac{\xi^3}{6}
++\frac{1}{2}\delta(1-\xi)
+\nonumber\\
+&&
++\left(\frac{1}{1-\xi}\right)_+
++\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1),\mathrm{trans}}_{zijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A P_z^2}{2\pi^2}\,
+s_{ij}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}+e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
+-\frac{1}{2}-\frac{\xi}{2}
+\Bigg]
+\nonumber\\
+&&
++\left(
+-\frac{11}{24}+\frac{T_Fn_f}{6C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
+-\frac{4}{3}+\frac{\xi}{2}-\frac{\xi^3}{6}
++\frac{1}{4}\delta(1-\xi)
+\nonumber\\
+&&
++\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
++\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+F^{(1),\mathrm{trans}}_{tijz,g/g}(z,P_z)
+&=&
+\frac{g_s^2C_A P_z^2}{2\pi^2}\,
+s_{ij}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi zP_z}+e^{+i\xi zP_z}
+\right]
+\nonumber\\
+&&\times
+\Bigg\{
+L_z^{\mathrm{IR}}
+\Bigg[
+-\frac{1}{2}\left(\frac{1}{1-\xi}\right)_+
++\frac{1}{2}+\frac{\xi}{2}
+-\frac{1}{8}\delta(1-\xi)
+\Bigg]
+\nonumber\\
+&&
++\left(
+\frac{1}{3}-\frac{T_Fn_f}{6C_A}
+\right)
+\left[
+\frac{1}{\epsilon_{\mathrm{UV}}}
+-\frac{1}{\epsilon_{\mathrm{IR}}}
+\right]\delta(1-\xi)
++\frac{5}{4}-\frac{\xi}{4}
+-\frac{3}{8}\delta(1-\xi)
+\nonumber\\
+&&
+-\frac{3}{4}\left(\frac{1}{1-\xi}\right)_+
+-\left(
+\frac{\ln(1-\xi)}{1-\xi}
+\right)_+
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+
+\paragraph{Renormalization of locally normalized matrix elements.}
+
+Before applying the double ratio, the diagonal $g/g$ UV factor of $\widetilde h^X_{g/g}(z,P_z)/\widetilde h^X_{g/g}(0,P_z)$ is
+\begin{eqnarray}
+Z_{\mathrm{norm}}^{X,gg}
+&=&
+\frac{Z_{\mathrm{nl}}^{X,gg}}{Z_{\mathrm{loc}}^{X,gg}}
+=
+1+\frac{\alpha_s C_A}{2\pi\epsilon_{\mathrm{UV}}}\,c_X
++O(\alpha_s^2),
+\\
+c_X
+&=&
+\left\{
+\begin{aligned}
+&5/6,  && X=(\mathrm{unpolar},tijt),
+\\
+&4/3,  && X=(\mathrm{unpolar},tijz),
+\\
+&17/6, && X=\mathrm{helicity},
+\\
+&2,    && X=\mathrm{trans}_1,
+\\
+&5/2,  && X=\mathrm{trans}_2.
+\end{aligned}
+\right.
+\end{eqnarray}
+Here $Z_{\mathrm{nl}}$ and $Z_{\mathrm{loc}}$ renormalize the nonlocal and local matrix elements, respectively. With the convention $F_B=ZF_{\overline{\mathrm{MS}}}$ and $\mu\,dF_{\overline{\mathrm{MS}}}/d\mu =\gamma F_{\overline{\mathrm{MS}}}$,
+\begin{eqnarray}
+\gamma_{\mathrm{norm}}^{X,gg}
+&=&
+-\mu\frac{d}{d\mu}\ln Z_{\mathrm{norm}}^{X,gg}
+=
+\frac{\alpha_s C_A}{\pi}\,c_X
++O(\alpha_s^2).
+\end{eqnarray}
+
+\subsection{Quark External State}
+
+We use the matrix-element and kernel definitions in Eqs.~\eqref{eq:gq-matrix-element}--\eqref{eq:gq-kernel}. At tree level, $f^{(0),X}_{q/q}(y;x_q)=\delta(y-x_q)$, so Eq.~\eqref{eq:gq-convolution} reduces to
+\begin{eqnarray}
+\widetilde F^{(1),X}_{g/q}(z,P_z;x_q)
+&=&
+p_q^+
+\widetilde K^{(1),X}_{g/q}(z,x_qP_z).
+\end{eqnarray}
+
+For the unpolarized projection, the light-cone coordinate-space result is
+\begin{eqnarray}
+g^{ij}F^{(1),\mathrm{unpolar}}_{g/q,+ij+}(zn,P;x_q)
+&=&
+-\frac{g_s^2C_Fx_q^2(P^+)^2}{4\pi^2}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\nonumber\\
+&&\times
+\int_0^1d\xi\,
+\left[
+e^{i\xi x_qzP\cdot n}+e^{-i\xi x_qzP\cdot n}
+\right]
+\left(\xi^2-2\xi+2\right)
++O(\epsilon).
+\end{eqnarray}
+Here $P^+=\sqrt{2}\,P_z$ for the massless reference momentum.
+
+For $x_q\ne0$, the four quasi momentum-space components are
+\begin{eqnarray}
+g^{ij}\widetilde{\mathcal F}^{(1),\mathrm{unpolar}}_{g/q,tijt}
+&=&
+-\frac{g_s^2C_F|x_q|P_z^2}{4\pi^2}
+\Bigg\{
+\theta\left(|x|-|x_q|\right)
+\Bigg[
+\frac{x^2-2|xx_q|+2x_q^2}{x_q^2}
+\ln\left|\frac{|x|-|x_q|}{x}\right|
+\nonumber\\
+&&\hspace{18mm}
+-\frac{x^2+2|xx_q|+2x_q^2}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
++\frac{2|x|}{|x_q|}
+\Bigg]
+\nonumber\\
+&&
++\theta\left(|x_q|-|x|\right)
+\Bigg[
+\frac{x^2-2|xx_q|+2x_q^2}{x_q^2}
+L_{|x|;|x_q|}^{\mathrm{IR}}
+\nonumber\\
+&&\hspace{18mm}
+-\frac{x^2+2|xx_q|+2x_q^2}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
++\frac{2|x|}{|x_q|}-1
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\widetilde{\mathcal F}^{(1),\mathrm{unpolar}}_{g/q,zijz}
+&=&
+-\frac{g_s^2C_F|x_q|P_z^2}{4\pi^2}
+\Bigg\{
+\theta\left(|x|-|x_q|\right)
+\Bigg[
+\frac{x^2-2|xx_q|+2x_q^2}{x_q^2}
+\ln\left|\frac{|x|-|x_q|}{x}\right|
+\nonumber\\
+&&\hspace{18mm}
+-\frac{x^2+2|xx_q|+2x_q^2}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
++\frac{2|x|}{|x_q|}
+\Bigg]
+\nonumber\\
+&&
++\theta\left(|x_q|-|x|\right)
+\Bigg[
+\frac{x^2-2|xx_q|+2x_q^2}{x_q^2}
+L_{|x|;|x_q|}^{\mathrm{IR}}
+\nonumber\\
+&&\hspace{18mm}
+-\frac{x^2+2|xx_q|+2x_q^2}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
++3-\frac{2|x|}{|x_q|}
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\widetilde{\mathcal F}^{(1),\mathrm{unpolar}}_{g/q,tijz}
+&=&
+\frac{g_s^2C_F|x_q|P_z^2}{4\pi^2}
+\Bigg\{
+-\frac{x^2+2|xx_q|+2x_q^2}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
+\nonumber\\
+&&
++\theta\left(|x|-|x_q|\right)
+\Bigg[
+\frac{x^2-2|xx_q|+2x_q^2}{x_q^2}
+\ln\left|\frac{|x|-|x_q|}{x}\right|
++\frac{2|x|}{|x_q|}
+\Bigg]
+\nonumber\\
+&&
++\theta\left(|x_q|-|x|\right)
+\frac{x^2-2|xx_q|+2x_q^2}{x_q^2}
+\left(L_{|x|;|x_q|}^{\mathrm{IR}}+1\right)
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\widetilde{\mathcal F}^{(1),\mathrm{unpolar}}_{g/q,\perp ij\perp}
+&=&
+-\frac{g_s^2C_F|x_q|P_z^2}{2\pi^2}
+\left(1-\frac{|x|}{|x_q|}\right)^2
+\theta\left(|x_q|-|x|\right)
++O(\epsilon).
+\end{eqnarray}
+
+Quasi results in coordinate space:
+\begin{eqnarray}
+g^{ij}\widetilde F^{(1),\mathrm{unpolar}}_{g/q,tijt}(z,P_z;x_q)
+&=&
+-\frac{g_s^2 C_F x_q^2P_z^2}{4\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi x_qzP_z}+e^{+i\xi x_qzP_z}
+\right]
+\nonumber\\
+&&\times
+\Big[
+\left(\xi^2-2\xi+2\right)L_z^{\mathrm{IR}}
+-3\xi^2+6\xi-4
+\Big]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\widetilde F^{(1),\mathrm{unpolar}}_{g/q,zijz}(z,P_z;x_q)
+&=&
+-\frac{g_s^2 C_F x_q^2P_z^2}{4\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi x_qzP_z}+e^{+i\xi x_qzP_z}
+\right]
+\nonumber\\
+&&\times
+\Big[
+\left(\xi^2-2\xi+2\right)L_z^{\mathrm{IR}}
+-3\xi^2+2\xi
+\Big]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\widetilde F^{(1),\mathrm{unpolar}}_{g/q,tijz}(z,P_z;x_q)
+&=&
+\frac{g_s^2C_Fx_q^2P_z^2}{4\pi^2}
+\int_0^1d\xi\,
+\left[e^{-i\xi x_qzP_z}+e^{+i\xi x_qzP_z}\right]
+\nonumber\\
+&&\times
+\Big[
+(\xi^2-2\xi+2)L_z^{\mathrm{IR}}-2\xi^2+2\xi-1
+\Big]
++O(\epsilon),
+\nonumber\\[3mm]
+g^{ij}\widetilde F^{(1),\mathrm{unpolar}}_{g/q,\perp ij\perp}(z,P_z;x_q)
+&=&
+-\frac{g_s^2 C_F x_q^2P_z^2}{2\pi^2}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi x_qzP_z}+e^{+i\xi x_qzP_z}
+\right]
+(1-\xi)^2
++O(\epsilon).\nonumber\\
+\end{eqnarray}
+For the combination
+\(g^{ij}\widetilde{F}^{(1),\mathrm{unpolar}}_{g/q,tijt}
++g^{ij}\widetilde{F}^{(1),\mathrm{unpolar}}_{g/q,\perp ij\perp}\),
+both the logarithmic and finite terms agree with Ref.~\cite{MonahanNeumann2026}, after including the \(d-2\) transverse contraction multiplying its Eq.~(113) and adopting its standard Dirac-trace normalization. The logarithmic term also agrees with Eq.~(4.10) of Ref.~\cite{Balitsky2022Unpolar}, whereas the finite terms differ.
+
+For the helicity quark projection, the Dirac structure is $\Gamma_q=\pm\gamma_5\gamma^-$.
+Using
+\[
+\operatorname{Tr}
+\left[
+\gamma^\mu\slashed{k}\gamma^\nu\Gamma_q
+\right]
+=
+\pm 4i\,
+\epsilon^{\mu\rho\nu\sigma}
+k_\rho\bar n_\sigma,
+\]
+The transverse antisymmetric projection yields the quasi components listed below.
+
+The light-cone coordinate-space result is
+\begin{eqnarray}
+\epsilon^{ij}F^{(1),\mathrm{helicity}}_{g/q,+ij+}(zn,P;x_q)
+&=&
+\pm i\frac{g_s^2C_Fx_q^2(P^+)^2}{4\pi^2}
+\left[
+\frac{1}{\epsilon_{\mathrm{IR}}}
+-\frac{1}{\epsilon_{\mathrm{UV}}}
+\right]
+\nonumber\\
+&&\times
+\int_0^1d\xi\,
+\left[
+e^{i\xi x_qzP\cdot n}-e^{-i\xi x_qzP\cdot n}
+\right]
+\xi(\xi-2)
++O(\epsilon).
+\end{eqnarray}
+The signs correspond to $\Gamma_q^{\mathrm{helicity}}=\pm\gamma_5\gamma^-$.
+
+For $x_q\ne0$, the quasi momentum-space components are
+\begin{eqnarray}
+\epsilon^{ij}\widetilde{\mathcal F}^{(1),\mathrm{helicity}}_{g/q,tijz}
+&=&
+\epsilon^{ij}\widetilde{\mathcal F}^{(1),\mathrm{helicity}}_{g/q,zijt}
+\nonumber\\
+&=&
+\mp i\frac{g_s^2C_F|x_q|P_z^2}{4\pi^2}
+\operatorname{sgn}\left(\frac{x}{x_q}\right)
+\Bigg\{
+\theta\left(|x|-|x_q|\right)
+\Bigg[
+\frac{x^2-2|xx_q|}{x_q^2}
+\ln\left|\frac{|x|-|x_q|}{x}\right|
+\nonumber\\
+&&\hspace{18mm}
++\frac{x^2+2|xx_q|}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
+-1
+\Bigg]
+\nonumber\\
+&&
++\theta\left(|x_q|-|x|\right)
+\Bigg[
+\frac{x^2-2|xx_q|}{x_q^2}
+L_{|x|;|x_q|}^{\mathrm{IR}}
+\nonumber\\
+&&\hspace{18mm}
++\frac{x^2+2|xx_q|}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
++\frac{3x^2-4|xx_q|}{x_q^2}
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\widetilde{\mathcal F}^{(1),\mathrm{helicity}}_{g/q,ijtz}
+&=&
+\mp i\frac{g_s^2C_F|x_q|P_z^2}{4\pi^2}
+\operatorname{sgn}\left(\frac{x}{x_q}\right)
+\Bigg[
+2\theta\left(|x|-|x_q|\right)
+\nonumber\\
+&&\hspace{18mm}
++\frac{4|xx_q|-2x^2}{x_q^2}
+\theta\left(|x_q|-|x|\right)
+\Bigg]
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\widetilde{\mathcal F}^{(1),\mathrm{helicity}}_{g/q,tijt}
+&=&
+\pm i\frac{g_s^2C_F|x_q|P_z^2}{4\pi^2}
+\operatorname{sgn}\left(\frac{x}{x_q}\right)
+\Bigg\{
+\theta\left(|x|-|x_q|\right)
+\Bigg[
+\frac{x^2-2|xx_q|}{x_q^2}
+\ln\left|\frac{|x|-|x_q|}{x}\right|
+\nonumber\\
+&&\hspace{18mm}
++\frac{x^2+2|xx_q|}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
+-4
+\Bigg]
+\nonumber\\
+&&
++\theta\left(|x_q|-|x|\right)
+\Bigg[
+\frac{x^2-2|xx_q|}{x_q^2}
+L_{|x|;|x_q|}^{\mathrm{IR}}
+\nonumber\\
+&&\hspace{18mm}
++\frac{x^2+2|xx_q|}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
++\frac{4x^2-8|xx_q|}{x_q^2}
+\Bigg]
+\Bigg\}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\widetilde{\mathcal F}^{(1),\mathrm{helicity}}_{g/q,zijz}
+&=&
+\pm i\frac{g_s^2C_F|x_q|P_z^2}{4\pi^2}
+\operatorname{sgn}\left(\frac{x}{x_q}\right)
+\Bigg\{
+\theta\left(|x|-|x_q|\right)
+\Bigg[
+\frac{x^2-2|xx_q|}{x_q^2}
+\ln\left|\frac{|x|-|x_q|}{x}\right|
+\nonumber\\
+&&\hspace{18mm}
++\frac{x^2+2|xx_q|}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
+\Bigg]
+\nonumber\\
+&&
++\theta\left(|x_q|-|x|\right)
+\Bigg[
+\frac{x^2-2|xx_q|}{x_q^2}
+L_{|x|;|x_q|}^{\mathrm{IR}}
+\nonumber\\
+&&\hspace{18mm}
++\frac{x^2+2|xx_q|}{x_q^2}
+\ln\frac{|x|+|x_q|}{|x|}
++\frac{4x^2-4|xx_q|}{x_q^2}
+\Bigg]
+\Bigg\}
++O(\epsilon).
+\end{eqnarray}
+The corresponding coordinate-space results are
+\begin{eqnarray}
+\epsilon^{ij}\widetilde F^{(1),\mathrm{helicity}}_{g/q,tijz}(z,P_z;x_q)
+&=&
+\epsilon^{ij}\widetilde F^{(1),\mathrm{helicity}}_{g/q,zijt}(z,P_z;x_q)
+\nonumber\\
+&=&
+\mp\frac{i g_s^2 C_F x_q^2 P_z^2}{4\pi^2}
+\int_0^1 d\xi\,
+\Big[\xi(\xi-2)L_z^{\mathrm{IR}}-2(1-\xi)\Big]
+\left[
+e^{-i\xi x_qzP_z}-e^{+i\xi x_qzP_z}
+\right]
+\nonumber\\
+&&
+\mp\frac{g_s^2 C_F x_q P_z}{\pi^2 z}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\widetilde F^{(1),\mathrm{helicity}}_{g/q,ijtz}(z,P_z;x_q)
+&=&
+\mp\frac{i g_s^2 C_F x_q^2 P_z^2}{4\pi^2}
+\int_0^1 d\xi\,
+\Big[-2(1-\xi)^2\Big]
+\left[
+e^{-i\xi x_qzP_z}-e^{+i\xi x_qzP_z}
+\right]
+\nonumber\\
+&&
+\mp\frac{g_s^2 C_F x_q P_z}{\pi^2 z}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\widetilde F^{(1),\mathrm{helicity}}_{g/q,tijt}(z,P_z;x_q)
+&=&
+\pm\frac{i g_s^2 C_F x_q^2 P_z^2}{4\pi^2}
+\int_0^1 d\xi\,
+\Big[\xi(\xi-2)L_z^{\mathrm{IR}}+(1-\xi)^2\Big]
+\left[
+e^{-i\xi x_qzP_z}-e^{+i\xi x_qzP_z}
+\right]
+\nonumber\\
+&&
+\mp\frac{g_s^2 C_F x_q P_z}{2\pi^2 z}
++O(\epsilon),
+\nonumber\\[3mm]
+\epsilon^{ij}\widetilde F^{(1),\mathrm{helicity}}_{g/q,zijz}(z,P_z;x_q)
+&=&
+\pm\frac{i g_s^2 C_F x_q^2 P_z^2}{4\pi^2}
+\int_0^1 d\xi\,
+\Big[\xi(\xi-2)L_z^{\mathrm{IR}}-(\xi+3)(1-\xi)\Big]
+\left[
+e^{-i\xi x_qzP_z}-e^{+i\xi x_qzP_z}
+\right]
+\nonumber\\
+&&
+\pm\frac{3g_s^2 C_F x_q P_z}{2\pi^2 z}
++O(\epsilon).
+\end{eqnarray}
+
+After accounting for the normalization and dual-tensor conventions, the combination $\epsilon^{ij}\bigl( \widetilde F^{(1),\mathrm{helicity}}_{g/q,tijz} -\widetilde F^{(1),\mathrm{helicity}}_{g/q,ijtz} \bigr)$ reproduces the logarithmic kernel and finite term of the gluon--quark mixing contribution in Eq.~(4.9) of Ref.~\cite{Balitsky2022Polar}.
+
+For the symmetric-traceless transverse projection, the quark contribution vanishes at this order:
+\begin{eqnarray}
+\left.
+\widetilde{F}^{(1),\mathrm{trans}}_{g/q,\alpha ij\beta}
+\right|_{\mathrm{ST}}
+=
+\left.
+F^{(1),\mathrm{trans}}_{g/q,\alpha ij\beta}
+\right|_{\mathrm{ST}}
+=
+0.
+\end{eqnarray}
+Indeed, the unpolarized quark trace is proportional to \(g^{ij}\), whose symmetric-traceless projection vanishes, whereas the helicity quark trace is antisymmetric in the transverse indices.
+
+
+
+\section{Double Ratios and Matching for Additional Projections}
+\label{app:additional-matching}
+
+For the single-component unpolarized projections, $X=tijt,zijz,tijz$ denotes $g^{ij}\widetilde O_{g,X}$. The $tijt$ results are given in the main text. In the momentum-space formulas below, the superscript $(\mathrm{unpolar},X)$ denotes $X=zijz$ or $tijz$. We define the unpolarized combination by
+\begin{eqnarray}
+\widetilde O_g^{\mathrm{unpolar}_c}
+&\equiv&
+g^{ij}
+\left(
+\widetilde O_{g,tijt}
++
+\widetilde O_{g,\perp ij\perp}
+\right).
+\end{eqnarray}
+
+For helicity, the projection label $X$ takes the values $tijz$, $tijz-ijtz$, $zijt+ijtz$, $zijz$, and $tijt$. The two combinations denote $\epsilon^{ij}(\widetilde O_{g,tijz}-\widetilde O_{g,ijtz})$ and $\epsilon^{ij}(\widetilde O_{g,zijt}+\widetilde O_{g,ijtz})$, respectively; the remaining labels denote the corresponding single components contracted with $\epsilon^{ij}$.
+
+For transversity, we use $X=tijt,zijz$ for the corresponding symmetric-traceless transverse components. The $tijt$ projection is denoted by $\mathrm{trans}_1$ in the main text.
+
+For each projection, we apply the local normalization and double ratio of Eq.~\eqref{eq:gluon-double-ratio}, with $\widetilde h=\widetilde F$ for the unpolarized and transversity channels and $\widetilde h=\widetilde F/z$ for helicity. The operator combinations are formed before normalization. We use $\nu=zP\cdot n_z$ and retain the plus and reflection prescriptions of the main text. The quark-state results below use $x_q=1$, as in Sec.~\ref{sec:matching}.
+
+\subsection{Gluon-in-Gluon Channel}
+
+The matching coefficients are obtained by subtracting the corresponding locally normalized light-cone distributions given in the main text.
+
+\paragraph{Coordinate-space double ratios.}
+
+For the unpolarized combination,
+\begin{eqnarray}
+\widetilde R^{(1),\mathrm{unpolar}_c}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi\nu}+e^{+i\xi\nu}
+\right]
+\Bigg[
+-\frac{(\xi^2-\xi+1)^2}{1-\xi}
+L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{2[1+\ln(1-\xi)]}{1-\xi}
+-\frac{2}{3}\xi^3+\xi^2-\xi+\frac{8}{3}
+\Bigg]_{(1-\xi)+}
++O(\epsilon).
+\end{eqnarray}
+For the unpolarized $tijz$ and $zijz$ projections and the transversity $zijz$ projection,
+\begin{eqnarray}
+\widetilde R^{(1),\mathrm{unpolar},tijz}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\left[e^{-i\xi\nu}+e^{+i\xi\nu}\right]
+\Bigg[
+-\frac{(\xi^2-\xi+1)^2}{1-\xi}L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{3+4\ln(1-\xi)}{2(1-\xi)}
++\frac{19}{6}-\frac32\xi+2\xi^2-\frac53\xi^3
+\Bigg]_{(1-\xi)+}
++O(\epsilon),
+\\[3mm]
+\widetilde R^{(1),\mathrm{unpolar},zijz}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi\nu}+e^{+i\xi\nu}
+\right]
+\Bigg[
+-\frac{(\xi^2-\xi+1)^2}{1-\xi}
+L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{1+2\ln(1-\xi)}{1-\xi}
+-2\xi^3+3\xi^2-2\xi+3
+\Bigg]_{(1-\xi)+}
++O(\epsilon),
+\\[3mm]
+\widetilde R^{(1),\mathrm{trans},zijz}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\left[
+e^{-i\xi\nu}+e^{+i\xi\nu}
+\right]
+\Bigg[
+-\frac{\xi^2}{1-\xi}
+L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{1+2\ln(1-\xi)}{1-\xi}
++\frac{8}{3}-\xi+\frac{\xi^3}{3}
+\Bigg]_{(1-\xi)+}
++O(\epsilon).
+\end{eqnarray}
+For the helicity projections and combinations,
+\begin{eqnarray}
+\widetilde R^{(1),\mathrm{helicity},X}_{g/g}(z,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\int_0^1d\xi\,
+\frac{i(e^{-i\xi\nu}-e^{+i\xi\nu})}{\xi\nu}
+\Bigg[
+-\frac{\xi^2(2\xi^2-3\xi+2)}{1-\xi}
+L_z^{\mathrm{IR}}
+\nonumber\\
+&&
+-\frac{2\xi\ln(1-\xi)}{1-\xi}
+-\frac{\xi^2r_X(\xi)}{2(1-\xi)}
+\Bigg]_{(1-\xi)+}
++O(\epsilon).
+\end{eqnarray}
+The helicity polynomials $r_X$ and the momentum-space polynomials
+$n_X$ used below are
+\begin{center}
+\begin{tabular}{c|c|c}
+$X$ & $r_X(\xi)$ & $n_X(x)$
+\\ \hline
+$tijz$
+& $5\xi-2\xi^2$
+& $-30x^3+45x^2-24x+10$
+\\
+$tijz-ijtz$
+& $4-3\xi+2\xi^2$
+& $-42x^3+69x^2-36x+10$
+\\
+$zijt+ijtz$
+& $-4+13\xi-6\xi^2$
+& $-18x^3+21x^2-12x+10$
+\\
+$zijz$
+& $-2+6\xi-2\xi^2$
+& $-30x^3+42x^2-18x+10$
+\\
+$tijt$
+& $2+4\xi-2\xi^2$
+& $-30x^3+48x^2-30x+10$
+\end{tabular}
+\end{center}
+
+\paragraph{Momentum-space quasi-distributions.}
+
+Fourier transformation gives
+\begin{eqnarray}
+x\widetilde f^{(1),\mathrm{unpolar}_c,\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+\widetilde c^{\mathrm{unpolar}_c}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}
++\;(x\to -x)+O(\epsilon),
+\nonumber\\
+x\widetilde f^{(1),\mathrm{unpolar},X,\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+\widetilde c^{\mathrm{unpolar},X}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}
++\;(x\to -x)+O(\epsilon),
+\nonumber\\
+x\widetilde f^{(1),\mathrm{trans},zijz,\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+\widetilde c^{\mathrm{trans},zijz}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}
++\;(x\to -x)+O(\epsilon),
+\nonumber\\
+x\widetilde f^{(1),\mathrm{helicity},X,\mathrm{ratio}}_{g/g}(x,P_z)
+&=&
+\frac{\alpha_s C_A}{4\pi x}
+\left[
+x\widetilde c^{\mathrm{helicity},X}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}
+-\;(x\to -x)+O(\epsilon).\nonumber\\
+\end{eqnarray}
+The unpolarized functions are
+\begin{eqnarray}
+\widetilde c^{\mathrm{unpolar}_c}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{(x^2-x+1)^2}{x-1}\ln\frac{x-1}{x}
++\frac{12x^3-18x^2+28x-11}{12(x-1)},
+&& x>1,
+\\[2mm]
+&
+-\frac{(x^2-x+1)^2}{1-x}L_{x;1}^{\mathrm{IR}}
+\\
+&\quad
++\frac{-36x^4+72x^3-78x^2+32x-3}{12(1-x)},
+&& 0<x<1,
+\\[2mm]
+&
+\frac{(x^2-x+1)^2}{1-x}\ln\frac{1-x}{-x}
++\frac{12x^3-18x^2+28x-11}{12(1-x)},
+&& x<0,
+\end{aligned}
+\right.
+\\[3mm]
+\widetilde c^{\mathrm{unpolar},tijz}_{g/g}
+\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&-\frac{(x^2-x+1)^2}{1-x}L_{x;1}^{\mathrm{IR}}
+\\
+&\quad
++\frac{-24x^4+48x^3-60x^2+20x+9}{12(1-x)},
+&&0<x<1,\\[2mm]
+&\widetilde c^{\mathrm{unpolar}_c}_{g/g}
+\left(x,\frac{\mu}{P_z}\right),
+&&x<0\ \text{or}\ x>1.
+\end{aligned}
+\right.
+\\[3mm]
+\widetilde c^{\mathrm{unpolar},zijz}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+-\frac{(x^2-x+1)^2}{1-x}L_{x;1}^{\mathrm{IR}}
+\\
+&\quad
++\frac{-20x^4+32x^3-42x^2+16x+13}{12(1-x)},
+&& 0<x<1,
+\\[2mm]
+&
+\widetilde c^{\mathrm{unpolar}_c}_{g/g}\left(x,\frac{\mu}{P_z}\right),
+&& x<0\ \text{or}\ x>1.
+\end{aligned}
+\right.
+\end{eqnarray}
+For transversity,
+\begin{eqnarray}
+\widetilde c^{\mathrm{trans},zijz}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{x^2}{x-1}\ln\frac{x-1}{x}
++\frac{2x+1}{2(x-1)},
+&& x>1,
+\\[2mm]
+&
+-\frac{x^2}{1-x}L_{x;1}^{\mathrm{IR}}
+\\
+&\quad
++\frac{-2x^4+2x^3-6x^2-4x+13}{6(1-x)},
+&& 0<x<1,
+\\[2mm]
+&
+\frac{x^2}{1-x}\ln\frac{1-x}{-x}
++\frac{2x+1}{2(1-x)},
+&& x<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+For helicity,
+\begin{eqnarray}
+\widetilde c^{\mathrm{helicity},X}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+\frac{2x(2x^2-3x+2)}{x-1}\ln\frac{x-1}{x}
++\frac{12x^2-12x+10}{3(x-1)},
+&& x>1,
+\\[2mm]
+&
+-\frac{2x(2x^2-3x+2)}{1-x}L_{x;1}^{\mathrm{IR}}
++\frac{n_X(x)}{3(1-x)},
+&& 0<x<1,
+\\[2mm]
+&
+\frac{2x(2x^2-3x+2)}{1-x}\ln\frac{1-x}{-x}
++\frac{12x^2-12x+10}{3(1-x)},
+&& x<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+
+\subsection{Gluon-in-Quark Channel}
+
+We set $x_q=1$ and use the locally normalized light-cone
+distributions given in the main text.
+
+\paragraph{Ratio-scheme quasi-distributions.}
+
+Since the $g/q$ matrix elements vanish at tree level, only
+tree-level gluon-state normalization factors enter at one loop.
+The quasi-distributions are
+\begin{eqnarray}
+x\widetilde f^{(1),\mathrm{unpolar}_c,\mathrm{ratio}}_{g/q}(x,P_z)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+\widetilde c^{\mathrm{unpolar}_c}_{g/q}\left(x,\frac{\mu}{P_z}\right)
++
+\widetilde c^{\mathrm{unpolar}_c}_{g/q}\left(-x,\frac{\mu}{P_z}\right)
+\right]
++O(\epsilon),
+\nonumber\\
+x\widetilde f^{(1),\mathrm{unpolar},X,\mathrm{ratio}}_{g/q}(x,P_z)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+\widetilde c^{\mathrm{unpolar},X}_{g/q}\left(x,\frac{\mu}{P_z}\right)
++
+\widetilde c^{\mathrm{unpolar},X}_{g/q}\left(-x,\frac{\mu}{P_z}\right)
+\right]
++O(\epsilon),
+\nonumber\\
+x\widetilde f^{(1),\mathrm{helicity},X,\mathrm{ratio}}_{g/q}(x,P_z)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+\widetilde c^{\mathrm{helicity},X}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+-
+\widetilde c^{\mathrm{helicity},X}_{g/q}\left(-x,\frac{\mu}{P_z}\right)
+\right]
++O(\epsilon),
+\nonumber\\
+x\widetilde f^{(1),\mathrm{trans},zijz,\mathrm{ratio}}_{g/q}(x,P_z)
+&=&
+0.
+\end{eqnarray}
+The unpolarized functions are
+\begin{eqnarray}
+\widetilde c^{\mathrm{unpolar}_c}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+-2(x^2-2x+2)\ln\frac{x-1}{x}
+-2x+3,
+&& x>1,
+\\[2mm]
+&
+-2(x^2-2x+2)L_{x;1}^{\mathrm{IR}}
+-4x^2+6x+1,
+&& 0<x<1,
+\\[2mm]
+&
+2(x^2-2x+2)\ln\frac{1-x}{-x}
++2x-3,
+&& x<0,
+\end{aligned}
+\right.
+\\[3mm]
+\widetilde c^{\mathrm{unpolar},tijz}_{g/q}
+\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&-2(x^2-2x+2)\ln\frac{x-1}{x}-2x+1,
+&&x>1,\\[2mm]
+&-2(x^2-2x+2)L_{x;1}^{\mathrm{IR}}-2x^2+6x-3,
+&&0<x<1,\\[2mm]
+&2(x^2-2x+2)\ln\frac{1-x}{-x}+2x-1,
+&&x<0.
+\end{aligned}
+\right.
+\\[3mm]
+\widetilde c^{\mathrm{unpolar},zijz}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+-2(x^2-2x+2)\ln\frac{x-1}{x}
+-2x+5,
+&& x>1,
+\\[2mm]
+&
+-2(x^2-2x+2)L_{x;1}^{\mathrm{IR}}
++6x-1,
+&& 0<x<1,
+\\[2mm]
+&
+2(x^2-2x+2)\ln\frac{1-x}{-x}
++2x-5,
+&& x<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+For helicity,
+\begin{eqnarray}
+\widetilde c^{\mathrm{helicity},X}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\left\{
+\begin{aligned}
+&
+2x(x-2)\ln\frac{x-1}{x}+a_X(x),
+&& x>1,
+\\[2mm]
+&
+2x(x-2)L_{x;1}^{\mathrm{IR}}+b_X(x),
+&& 0<x<1,
+\\[2mm]
+&
+2x(2-x)\ln\frac{1-x}{-x}-a_X(x),
+&& x<0.
+\end{aligned}
+\right.
+\end{eqnarray}
+The finite helicity polynomials are
+\begin{center}
+\begin{tabular}{c|c|c}
+$X$ & $a_X(x)$ & $b_X(x)$
+\\ \hline
+$tijz$
+& $2x-1$
+& $6x^2-6x+1$
+\\
+$tijz-ijtz$
+& $2x-3$
+& $10x^2-14x+3$
+\\
+$zijt+ijtz$
+& $2x+1$
+& $2x^2+2x-1$
+\\
+$zijz$
+& $2x$
+& $8x^2-6x$
+\\
+$tijt$
+& $2x-4$
+& $8x^2-14x+4$
+\end{tabular}
+\end{center}
+
+
+
+\subsection{One-Loop Matching Coefficients}
+
+We give the one-loop partonic matching coefficients for the additional projections in both coordinate and momentum space, using the conventions of Sec.~\ref{sec:matching}. We denote the coordinate-space coefficients by $\mathcal C^{(1)}(u,L_z)$ and the momentum-space coefficients by $C^{(1)}$. The moment-dependent correction from the hadronic double-ratio denominator is treated separately in Sec.~\ref{sec:matching-hadronic-gg} and depends on the projection.
+
+In coordinate space, subtraction of the $\overline{\mathrm{MS}}$ light-cone contribution cancels the infrared pole in $L_z^{\mathrm{IR}}$, leaving $L_z$. In momentum space, the dimensionless functions $c_{g/g}$ and $c_{g/q}$ parametrize the matching coefficients given below. For $x_q=1$, the light-cone subtraction in the physical region amounts to the replacement
+\begin{eqnarray}
+L_{x;1}^{\mathrm{IR}}
+&\longrightarrow&
+-\ln\frac{4P_z^2x(1-x)}{\mu^2},
+\qquad 0<x<1.
+\end{eqnarray}
+After this replacement, $c=2\widetilde c$ for the diagonal
+unpolarized and transversity channels, and $c=\widetilde c$
+for the diagonal helicity and all gluon-in-quark channels.
+The factor of two applies to all $x$ and follows from the
+full-range convolution convention.
+
+\paragraph{Gluon-in-gluon coefficients.}
+
+In coordinate space, the one-loop coefficients for the three additional unpolarized projections are
+\begin{eqnarray}
+\mathcal C_{g/g}^{(1),\mathrm{unpolar}_c}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\Bigg[
+-\frac{2(u^2-u+1)^2}{1-u}L_z
+-\frac{4[1+\ln(1-u)]}{1-u}
+-\frac{4}{3}u^3+2u^2-2u+\frac{16}{3}
+\Bigg]_{(1-u)+},
+\nonumber\\
+\mathcal C_{g/g}^{(1),\mathrm{unpolar},tijz}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\Bigg[
+-\frac{2(u^2-u+1)^2}{1-u}L_z
+-\frac{3+4\ln(1-u)}{1-u}
+\nonumber\\
+&&
++\frac{19}{3}-3u+4u^2-\frac{10}{3}u^3
+\Bigg]_{(1-u)+},
+\nonumber\\
+\mathcal C_{g/g}^{(1),\mathrm{unpolar},zijz}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\Bigg[
+-\frac{2(u^2-u+1)^2}{1-u}L_z
+-\frac{2[1+2\ln(1-u)]}{1-u}
+-4u^3+6u^2-4u+6
+\Bigg]_{(1-u)+}.\nonumber\\
+\end{eqnarray}
+For the transversity $zijz$ projection, we obtain
+\begin{eqnarray}
+\mathcal C_{g/g}^{(1),\mathrm{trans},zijz}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\Bigg[
+-\frac{2u^2}{1-u}L_z
+-\frac{2[1+2\ln(1-u)]}{1-u}
++\frac{16}{3}-2u+\frac{2}{3}u^3
+\Bigg]_{(1-u)+}.\nonumber\\
+\end{eqnarray}
+For the helicity projections and operator combinations, the coordinate-space coefficients can be written in terms of the polynomials $r_X$ given above,
+\begin{eqnarray}
+\mathcal C_{g/g}^{(1),\mathrm{helicity},X}(u,L_z)
+&=&
+\frac{\alpha_s C_A}{2\pi}\frac{1}{u}
+\Bigg[
+-\frac{2u^2(2u^2-3u+2)}{1-u}L_z
+-\frac{4u\ln(1-u)}{1-u}
+-\frac{u^2r_X(u)}{1-u}
+\Bigg]_{(1-u)+}.\nonumber\\
+\end{eqnarray}
+The corresponding one-loop coefficients in momentum space are
+
+
+
+
+
+\begin{eqnarray}
+C^{(1),\mathrm{unpolar}_c}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+c^{\mathrm{unpolar}_c}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+},
+\nonumber\\
+C^{(1),\mathrm{unpolar},X}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+c^{\mathrm{unpolar},X}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+},
+\nonumber\\
+C^{(1),\mathrm{trans},zijz}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\frac{\alpha_s C_A}{2\pi}
+\left[
+c^{\mathrm{trans},zijz}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+},
+\nonumber\\
+C^{(1),\mathrm{helicity},X}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\frac{\alpha_s C_A}{2\pi x}
+\left[
+x\,c^{\mathrm{helicity},X}_{g/g}\left(x,\frac{\mu}{P_z}\right)
+\right]_{(1-x)+}.
+\end{eqnarray}
+The reflected diagonal contribution is supplied by the
+negative-$y$ part of the convolution.
+
+\paragraph{Gluon-in-quark coefficients.}
+
+In coordinate space, the one-loop gluon-in-quark coefficients for the three additional unpolarized projections are
+\begin{eqnarray}
+\mathcal C_{g/q}^{(1),\mathrm{unpolar}_c}(u,L_z)
+&=&
+\frac{\alpha_s C_F}{2\pi}
+(u^2-2u+2)(1-L_z),
+\\[2mm]
+\mathcal C_{g/q}^{(1),\mathrm{unpolar},tijz}(u,L_z)
+&=&
+\frac{\alpha_s C_F}{2\pi}
+\left[-(u^2-2u+2)L_z+2u^2-2u+1\right],
+\\[2mm]
+\mathcal C_{g/q}^{(1),\mathrm{unpolar},zijz}(u,L_z)
+&=&
+\frac{\alpha_s C_F}{2\pi}
+\left[-(u^2-2u+2)L_z+3u^2-2u\right].
+\end{eqnarray}
+For helicity, using the same odd-moment convention as in Eq.~\eqref{eq:ope-helicity-gq}, we obtain
+\begin{eqnarray}
+\mathcal C_{g/q}^{(1),\mathrm{helicity},X}(u,L_z)
+&=&
+\frac{\alpha_s C_F}{2\pi}
+\Bigg[
+-u(2-u)L_z+
+\begin{cases}
+-2(1-u),       & X=tijz,\\
+-2u(1-u),      & X=tijz-ijtz,\\
+-(4-2u)(1-u),  & X=zijt+ijtz,\\
+-(u+3)(1-u),   & X=zijz,\\
+(1-u)^2,       & X=tijt
+\end{cases}
+\Bigg].\nonumber\\
+\end{eqnarray}
+For the transversity $zijz$ projection, the coordinate-space coefficient vanishes,
+\begin{eqnarray}
+\mathcal C_{g/q}^{(1),\mathrm{trans},zijz}(u,L_z)
+&=&0.
+\end{eqnarray}
+The corresponding one-loop coefficients in momentum space are
+
+\begin{eqnarray}
+C^{(1),\mathrm{unpolar}_c}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+c^{\mathrm{unpolar}_c}_{g/q}\left(x,\frac{\mu}{P_z}\right)
++
+c^{\mathrm{unpolar}_c}_{g/q}\left(-x,\frac{\mu}{P_z}\right)
+\right],
+\nonumber\\
+C^{(1),\mathrm{unpolar},X}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+c^{\mathrm{unpolar},X}_{g/q}\left(x,\frac{\mu}{P_z}\right)
++
+c^{\mathrm{unpolar},X}_{g/q}\left(-x,\frac{\mu}{P_z}\right)
+\right],
+\nonumber\\
+C^{(1),\mathrm{helicity},X}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+&=&
+\frac{\alpha_s C_F}{8\pi}
+\left[
+c^{\mathrm{helicity},X}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+-
+c^{\mathrm{helicity},X}_{g/q}\left(-x,\frac{\mu}{P_z}\right)
+\right],
+\nonumber\\
+C^{(1),\mathrm{trans},zijz}_{g/q}\left(x,\frac{\mu}{P_z}\right)
+&=&
+0.
+\end{eqnarray}
+
+
+
+
+\begin{thebibliography}{}
+\input{references.tex}
+\end{thebibliography}
+
+\end{document}

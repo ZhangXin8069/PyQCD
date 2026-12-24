@@ -48,7 +48,7 @@ _weight = [L/noise_eigen, (L-1)/(noise_eigen-1), (L-2)/(noise_eigen-2), (L-3)/(n
 
 Nbin = 1
 N_stout = 20
-t_sep_list = [18]
+t_sep_list = [12, 14, 16, 18]
 
 Nev_src = 50
 

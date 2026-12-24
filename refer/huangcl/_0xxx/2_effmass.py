@@ -1,6 +1,6 @@
 #!/public/home/huangcl/.venv/bin/python
 """
-功能: 读取 cg5/cg5gt 的 NP 2pt 数据, 逐方向投影得到氘核关联函数, 做 jackknife
+功能: 读取 cg5/cg5gt 的 NP 2pt 数据, 逐方向投影得到氘核关联函数, 做 bootstrap
       重采样并计算有效质量, 把同一 |P| 下各方向的有效质量画到同一张图上.
 输入: init() 中的组态, 动量, 方向列表和画图参数.
 输出: 03_fig_rep/<conf_short>/effmass_p<mom>_dir_<conf_short>.png.
@@ -122,14 +122,14 @@ if __name__ == "__main__":
         _deuteron_2pt = _deuteron_2pt.mean(-1)
 
         # para: sample, dt
-        corr_samples = resample(_deuteron_2pt, jackknife=True)
+        corr_samples = resample(_deuteron_2pt)
         # para: sample, dt
         effmass_samples = calc_effective_mass(corr_samples, Plot.energy_unit)
 
         effmass_data[f"p{mom_dir}{Read.momentum}"] = (
             np.arange(effmass_samples.shape[-1]),
             effmass_samples.mean(axis=0),
-            sem(effmass_samples, jackknife=True)
+            sem(effmass_samples)
         )
 
     plot_errbar(

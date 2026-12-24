@@ -1,7 +1,7 @@
 """
-功能: 计算质子的 2pt, 使用动量涂抹.
-输入: 组态号.
-输出: 01_reslut/<conf_id>/ 下的积分结果.
+功能: 使用 distillation_tools 计算指定组态和动量涂抹的质子 2pt.
+输入: 固定组态 c32p29/11000.
+输出: test/ 下的积分结果.
 """
 import sys
 import time
@@ -16,8 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "98_tools"))
 # noqa: E402 抑制 autopep8 的 import 顺序检查
 from distillation_tools import (  # noqa: E402  # type: ignore
     calc_vvv,
+    get_eigvec_dir,
+    get_momsmear_info,
     read_peram_timeslice,
 )
+from snsc_params import get_conf  # noqa: E402  # type: ignore
 from profiling_tools import (  # noqa: E402  # type: ignore
     print_mem_peak,
     print_var_size,
@@ -25,25 +28,22 @@ from profiling_tools import (  # noqa: E402  # type: ignore
 from gamma_matrix_DR import gamma  # noqa: E402  # type: ignore
 
 
-conf_id = sys.argv[1]
-Nt = 72
-Nx = 24
+conf_short = "c32p29"
+conf_id = 11000
+Nt = 64
+Nx = 32
 Nev1 = 100
-Px = -3
+Px = 3
 Py = 0
 Pz = 0
 dt_max = 30
 
-eig_dir = (
-    "/public/group/lqcd/eigensystem/"
-    f"beta6.20_mu-0.2770_ms-0.2400_L24x72/{conf_id}/"
+conf = get_conf(conf_short)
+eig_dir = get_eigvec_dir(conf_short, conf_id)
+peram_dir, _, smear_momentum = get_momsmear_info(
+    conf_short, conf_id, "x", 1
 )
-peram_dir = (
-    "/public/home/sunp/sunpeng_public/mom_smear_perambulators/"
-    "beta6.20_mu-0.2770_ms-0.2400_L24x72/output_dir_data/"
-    f"mz0_my0_mx2/{conf_id}/"
-)
-output_dir = Path(__file__).resolve().parent / "01_result" / str(conf_id)
+output_dir = Path(__file__).resolve().parent / "test"
 output_dir.mkdir(parents=True, exist_ok=True)
 
 matrix_pplus = cp.asarray(0.5 * (gamma(0) + gamma(4)))
@@ -75,9 +75,9 @@ vvv = calc_vvv(
     conf_id,
     Nt,
     Nx,
-    Nev1,
     (Px, Py, Pz),
-    smear_momentum=(3, 0, 0),
+    num_eigvec=Nev1,
+    smear_momentum=smear_momentum,
     xp=cp,
 )
 
@@ -95,6 +95,7 @@ for t_source in range(Nt):
         Nt,
         dt_max,
         Nev1,
+        representation="DR",
         xp=cp,
     )
 
@@ -123,6 +124,6 @@ print_var_size("2pt end", peram=peram)
 
 # para: dt, t_source
 contrac_nucl_pp = contract("li,yxil->yx", matrix_pplus, contrac_nucl_matrix)
-output_file = output_dir / "momsmear_pp_Px3Py0Pz0.npy"
+output_file = output_dir / f"momsmear_pp_Px{Px}Py{Py}Pz{Pz}_conf{conf_id}.npy"
 np.save(output_file, cp.asnumpy(contrac_nucl_pp))
 print(f"saved: {output_file} {contrac_nucl_pp.shape}")

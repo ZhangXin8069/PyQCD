@@ -94,7 +94,7 @@ def fit_dispersion(
         y=e2, x=p2,
         model=partial(model_dispersion, model=model),
         p0={key: p0[key] for key in DISPERSION_MODELS[model][0]},
-        method="least_squares", jackknife=True,
+        method="least_squares",
     )
     return samples, ymean
 
@@ -127,7 +127,7 @@ def plot_dispersion(
     # para: momentum
     e2_mean = e2.mean(axis=0)
     # para: momentum
-    e2_error = sem(e2, jackknife=True)
+    e2_error = sem(e2)
 
     # 拟合带, 逐样本值 para: sample, x_idx.
     # para: curve
@@ -141,7 +141,7 @@ def plot_dispersion(
     curve_y = _curve_samples * (energy_unit ** 2)
 
     curve_mean = curve_y.mean(axis=0)
-    curve_error = sem(curve_y, jackknife=True)
+    curve_error = sem(curve_y)
     fit_data = {
         None: (
             curve_x * (energy_unit ** 2), curve_mean, curve_error),

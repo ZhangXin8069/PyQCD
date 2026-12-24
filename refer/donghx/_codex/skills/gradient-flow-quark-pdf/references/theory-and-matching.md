@@ -1,5 +1,10 @@
 # Theory and matching contract
 
+This page gives the absolute ringed, one-loop baseline. For a local-normalized
+shape with an independently subtracted line mass, use the inverse endpoint
+ratio and order-specific coefficients in [coordinate-analysis](coordinate-analysis.md).
+The full PT exponential below is not an extra correction for that branch.
+
 ## Flowed operator
 
 Use synchronized four-dimensional flow,

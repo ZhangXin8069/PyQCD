@@ -116,7 +116,6 @@ def fit_correlator(
         p0=p0,
         rol=rol,
         method="least_squares",
-        jackknife=True,
     )
     para_samples = {name: fit_result[name] for name in p0}
     return para_samples, fit_mean["chi2dof"]
@@ -144,14 +143,14 @@ def plot_effmass(
     # para: dt
     effmass_mean = effmass_samples.mean(axis=0)
     # para: dt
-    effmass_err = sem(effmass_samples, jackknife=True)
+    effmass_err = sem(effmass_samples)
     # para: dt
     t = np.arange(effmass_samples.shape[1])
 
     # para: sample
     e0_samples = para_samples["E0"] * Plot.energy_unit
     e0_mean = e0_samples.mean()
-    e0_err = sem(e0_samples, jackknife=True)
+    e0_err = sem(e0_samples)
     band_label = (
         f"E0={format_mean_err(e0_mean, e0_err)} GeV, "
         f"chi2/dof={chi2dof:.3g}"
@@ -164,7 +163,7 @@ def plot_effmass(
     )
     curve_samples = curve_samples * Plot.energy_unit
     curve_mean = curve_samples.mean(axis=0)
-    curve_err = sem(curve_samples, jackknife=True)
+    curve_err = sem(curve_samples)
     fit_data = {"two-state fit": (curve_x, curve_mean, curve_err)}
 
     plot_errbar(

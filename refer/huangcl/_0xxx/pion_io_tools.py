@@ -28,6 +28,9 @@ PION_ROOT = Path("/nexdata/project/imp/shenxm/LQCD/pion-2pt")
 OG_DIR = {
     "c24p29": Path("/public/home/shenxm/share"),
     "c32p29": Path("/public/home/shenxm/share"),
+    "e32p29": Path("/nexdata/project/imp/shenxm/LQCD/Fmunu"),
+    "f32p30": Path("/nexdata/project/imp/shenxm/LQCD/Fmunu"),
+    "h48p32": Path("/nexdata/project/imp/shenxm/LQCD/Fmunu"),
 }
 
 
@@ -40,6 +43,7 @@ def load_pion_2pt(
     sink 与 source 动量相同, 且只有 direction 一个方向带非零动量.
     零动量读取未 smearing 的 G5, 带动量读取单次 smearing 的 G5Gt,
     smearing 幅度由 98_tools 的 MOM_SMEAR_SIZE 给出.
+    c24p29 另外算好了反方向动量, 支持 "-x"/"-y"/"-z".
 
     参数:
     -----
@@ -47,6 +51,7 @@ def load_pion_2pt(
     conf_num: 使用的组态数.
     momentum: 非零方向的动量大小, 取非负整数.
     direction: 带非零动量的方向, 取 "x"/"y"/"z";
+              仅 c24p29 支持 "-x"/"-y"/"-z" 反方向;
               momentum = 0 时该参数不起作用, 可传任意值.
 
     可选项:
@@ -68,11 +73,16 @@ def load_pion_2pt(
         # 零动量: 未 smearing 的 G5
         operator = "G5"
     else:
-        # 带动量: 单次 smearing 的 G5Gt, smearing 分量沿 direction
-        axis_index = "xyz".index(direction)
-        p_mom[axis_index] = momentum
+        # 带动量: 单次 smearing 的 G5Gt, smearing 分量与动量相反
+        mom_sign = -1 if direction.startswith("-") else 1
+        if mom_sign < 0 and conf_short != "c24p29":
+            print(f"reverse direction only for c24p29: {direction}")
+            sys.exit(1)
+        axis = direction.lstrip("-")
+        axis_index = "xyz".index(axis)
+        p_mom[axis_index] = mom_sign * momentum
         smear_mom = [0, 0, 0]
-        smear_mom[axis_index] = -MOM_SMEAR_SIZE[conf_short]
+        smear_mom[axis_index] = -mom_sign * MOM_SMEAR_SIZE[conf_short]
         operator = (
             f"G5Gt_1smear{smear_mom[0]}.{smear_mom[1]}.{smear_mom[2]}"
         )
@@ -118,7 +128,8 @@ def load_gluon_unpol_shenxm(
     -----
     conf_short: 组态短标识, 如 c32p29.
     conf_num: 使用的组态数.
-    dir: 分离方向, 取 "x"/"y"/"z".
+    dir: 分离方向, 取 "x"/"y"/"z";
+         带负号 "-x"/"-y"/"-z" 时忽略负号, 读取正向文件.
     space_sep_max: 最大分离长度, 文件名中记为 all{space_sep_max + 1}.
 
     可选项:
@@ -133,16 +144,18 @@ def load_gluon_unpol_shenxm(
 
     conf_name = get_conf(conf_short)["conf_name"]
     conf_ids = get_conf_ids(conf_short, conf_num, ids_exclude=exclude_ids)
+    axis = dir.lstrip("-")
 
     data_list = []
     for conf_id in conf_ids:
         path = OG_DIR[conf_short] / conf_name / (
-            f"Ogmp_d{dir}all{space_sep_max + 1}_conf{conf_id}.npy"
+            f"Ogmp_d{axis}all{space_sep_max + 1}_conf{conf_id}.npy"
         )
         # para: dz, t_current, transverse_1, transverse_2
         og = np.load(path, allow_pickle=False)
-        # 对横向两轴求平均, para: dz, t_current
-        data_list.append(-og.sum(axis=(2, 3)))
+        # 对横向两轴求和, para: dz, t_current
+        og_sum = og.sum(axis=(2, 3))
+        data_list.append(og_sum if conf_short == "f32p30" else -og_sum)
 
     print("data load finish")
     print(f"example path: {path}")

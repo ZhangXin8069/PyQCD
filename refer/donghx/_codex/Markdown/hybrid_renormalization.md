@@ -1,8 +1,10 @@
 # HYP quark PDF：hybrid 重整化全流程、Wilson-loop 线质量与计算结果
 
-**当前主线更新：2026-11-22。** 三种极化、三种 flavor 的 HYP3D5 connected 矩阵元从 constant 裸量、smooth ZR、hybrid、lambda/Fourier 到 light-cone matching 及外部 PDF 对照，详见[第 15 节](#15-当前-hyp3d5-quark-pdf-全流程代码与结果总账2026-11-22)。当前九种 PDF 主线不含 RGR/LRR；计算完成不等于 ZR/物理质量通过。下文第 1–14 节保留历史设置及测试。
+**更新于 2026-12-02。** 三种极化的 HYP3D5 connected $u-d$ 已完成 adjacent self ratio + 0.60 fm anchor 的 AIC 裸量、按极化独立的 hybrid RGR+LRR、尾部与 Fourier、lightcone matching，以及连续与无穷动量联合外推。输出尺度为 $\mu_F=2\,\mathrm{GeV}$，延续上游拟合质量标记。三种光锥 PDF 的 Mellin 矩、物理定义和 CT18NLO、NNPDFpol2.0、JAMDiFF-23 对照见第 18 节。[矩的定义、数表与比较](#quark-pdf-moments) · [Unpolarized 与 transversity 联合外推](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_Continuum_InfiniteMomentum_P345_20261202/README.md) · [Helicity 全流程](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/README.md)
 
-**2026-10-30 更新：**三个 ensemble 的联合分析流程、1000 个 PDF 配对副本、平台/两态检验、UV 系数、参数退化和系统变化详见第 13 节。第 1–12 节保留此前 L32x64 研究及参数说明的历史记录。
+- **模型与重整化。** 第 11–12 节给出 $Z_R$、$m_0$ 和归一化约定。第 16 节汇总 RGR/LRR、短距窗和相对线质量诊断。
+- **匹配与尺度。** 第 17 节给出正向与逆向匹配、DGLAP、坐标参考尺度及 CT18NLO 伪数据。第 17.10 节对应最新三种极化的程序入口。
+- **计算档案。** 第 1–10 节记录 L32x64 的 Wilson-loop 检验，第 13–14 节记录三套 ensemble 联合提取和约束测试。第 15 节归档 2026-11-22 九种 connected PDF 的固定阶基线。
 
 ## 1. 本次工作的范围与结论
 
@@ -14,7 +16,7 @@
 /public/group/lqcd/donghx/Gradient_Flow_GluonPDF/hyp_wilson_L32x64_5step_v2_20261027
 ```
 
-以下将此目录记为 `ROOT`。相邻的 `hyp_wilson_L32x64_5step_20261027` 是失败的 v1 记录，不能作为科学结果来源。
+以下将此目录记为 `ROOT`。
 
 已经确认的结果如下：
 
@@ -432,23 +434,9 @@ ROOT/analysis/
 
 完整数值表：[cornell_coefficients.csv](/public/group/lqcd/donghx/Gradient_Flow_GluonPDF/hyp_wilson_L32x64_5step_v2_20261027/analysis/cornell_coefficients.csv)。物理批准状态：[coefficient_status.json](/public/group/lqcd/donghx/Gradient_Flow_GluonPDF/hyp_wilson_L32x64_5step_v2_20261027/analysis/coefficient_status.json)。
 
-### 8.4 CPU 作业与安全复查命令
+### 8.4 结果回读
 
-已提交作业为：gate `3876318`、测量数组 `3876319_[0-47]`、分析 `3876320`。CPU 分区为 `a192c1t,cpu6248R,cpueicc,i72c512g`，不使用 GPU。测量每项 24 CPU、32 GiB、24 h；分析 4 CPU、32 GiB、8 h。测量数组覆盖 gate 之外的 424 conf，每项处理 8–9 conf，无 `%N` 并发限制。
-
-只读复查命令：
-
-```bash
-cd /public/group/lqcd/donghx/Gradient_Flow_GluonPDF/hyp_wilson_L32x64_5step_v2_20261027
-sed -n '1,120p' analysis/measurement_coverage.json
-sed -n '1,120p' analysis/complete.json
-sed -n '1,160p' analysis/coefficient_status.json
-head -n 8 analysis/cornell_coefficients.csv
-ls -lh analysis/plots
-sacct -j 3876318,3876319,3876320 -o JobID,State,ExitCode,Elapsed,NodeList
-```
-
-数据完成的依据是完成标记和回读校验，不应仅靠历史队列中是否还有 job 判断。`code/submit.py` 已有回执，**不要重复运行**；`code/analyze.py` 也会拒绝覆盖已提交的分析结果。若需改变模型或协方差，另建版本化 CPU 分析任务及输出目录，不修改 manifest 冻结源码或覆盖本批结果。
+以 `ROOT/analysis/measurement_coverage.json` 和 `ROOT/analysis/complete.json` 核对完成覆盖，物理状态见同目录的 `coefficient_status.json`，分析设置见第 8.1 节的代码入口及运行清单。
 
 ## 9. 已完成的正确性检查
 
@@ -461,17 +449,9 @@ sacct -j 3876318,3876319,3876320 -o JobID,State,ExitCode,Elapsed,NodeList
 
 证据位置：`ROOT/build/gate_3876318/tests/report.json`、`build/gate_3876318/synthetic_analysis/test_report.json`、`validation/gate_complete.json`、`validation/temporal_link_control.json`、`data/conf10000/measurement.json` 及 `logs/gate_3876318.out`。
 
-v1 的真实组态读取曾因跨节点 `st_dev` 不同被来源 guard 误拒绝；CPU 诊断确认 canonical path、字节数、mtime_ns 和 inode 相同，只有挂载设备号不同。v2 改为不把 `st_dev` 当跨节点全局身份，并保留其余来源和输出 hash 检查。v1 后继任务已取消，不作为重复生产来源。
+## 10. 单 ensemble 线质量诊断的后续
 
-## 10. 待确认问题与下一步
-
-1. **先审查第一阶段模型。** 以 `02_effective_potential_plateaus.pdf` 和第 6.3 节的逐距离 $\chi^2,Q$ 为起点，检查单指数区间是否存在可信平台；污染来源、3D-HYP 支撑影响与有限空间长边效应均待确认。不能只优化第二阶段 Cornell 的 $Q$。
-2. **做窗口和模型系统误差分析。** 同时改变长边、距离窗口；如需增加模型，必须检查可辨识性，并在新的 CPU 分析目录中保留所有结果。当前缺少可信的最终系统误差。
-3. **检查组态自相关。** 按实际 Monte Carlo 顺序做 blocking／自相关诊断，再评估 IID bootstrap 误差是否低估。不把 3000 bootstrap 当成 3000 独立组态。
-4. **固定有限重整化条件。** 若用于 PDF，先明确矩阵元采用相同的 HYP 链接处方、表示与方向，再决定 Cornell 有限零点和短距离匹配／残余质量的处理。不把 $c_0/2$ 与纯 UV 发散等同。
-5. **需要时增加独立信息。** 额外 smear／格距扫描、可靠短距离参照等尚未由本批完成；HYP 的原始 $\alpha$ 参数也仍待确认。
-
-不可随意修改的结论是：两个表示的归一化和逐起点 character、raw payload 的坐标／端序定义、纯空间与时间静态能的区别、公共 bootstrap 索引、非法对数的保留规则，以及 `final_d_approved=false` 的当前状态。未来若经新证据升级结论，应保留旧版本及升级依据，不能静默覆盖。
+第 13 节接续比较三个格距的共同物理长边窗口、模型和组态自相关，第 14、16 节记录相对线质量进入 hybrid 有限质量条件后的结果。本批单 ensemble 的候选值仍按第 6 节的窗口依赖和第 7 节的有限方案解释，HYP 参数来源见第 2 节。
 
 ## 11. 当前 hybrid 重整化模型：每个参数的意义与作用
 
@@ -1320,15 +1300,15 @@ CPU Slurm 脚本：`slurm/run.sh`。配置：`config.json`。完成标记：`art
 - [图表浏览入口](/public/group/lqcd/donghx/Diagram_GluonPDF/Compare_YaoFei/Renorm/WilsonLoop_RelativeMass_Hybrid_20261101/artifacts/index.html)。
 - [CPU 作业记录](/public/group/lqcd/donghx/Diagram_GluonPDF/Compare_YaoFei/Renorm/WilsonLoop_RelativeMass_Hybrid_20261101/submissions.json)。
 
-## 15. 当前 HYP3D5 quark PDF 全流程、代码与结果总账（2026-11-22）
+## 15. HYP3D5 九种 connected PDF 的固定阶基线（2026-11-22）
 
-### 15.1 本节用途、术语和当前版本
+### 15.1 基线输入与覆盖范围
 
-本节按 **2026-11-22 实际保存的代码、配置、NPZ 元数据与完成清单** 更新主线分析。前面第 1–14 节保留 Wilson-loop、线质量约束和历史 hybrid 测试；其中使用的旧 bootstrap 数、裸量拟合模型、动量范围和重整化参数，不能直接替代本节的当前设置。
+本节记录 2026-11-22 固定阶 NLO 归档。裸量采用 constant adjacent self ratio 加 $0.75\,\mathrm{fm}$ anchor，非零动量为 $P=3,4$。2026-12 的 AIC 与 RGR+LRR 味差结果见第 17.10 和 18 节。
 
 本批链接为固定的 **5 次 3D-HYP smearing**，数据目录标签为 `hyp_3D_5times`。目前这里汇总的是三种极化、三种 **flavor** 和不同**分析阶段**的结果，未扫描多个 gradient-flow time。HYP 次数不能当作 gradient-flow time；现有主结果也没有环化费米子、有限流时间匹配或小流时间外推。输入链接的完整 HYP 参数仍需以生成端元数据为准。
 
-当前权威汇总目录为：
+基线及其下游扩展的汇总目录为
 
 ```text
 /public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122
@@ -1343,7 +1323,7 @@ $$
 \qquad f\in\{u,d,u-d\},\qquad P\in\{3,4\}.
 $$
 
-三个 ensemble 共 **54 组非零动量结果**，并保存 **27 组零动量辅助裸量**。每组使用全部 **2000 个 bootstrap 样本**。这里的单独 u、d 均为 **connected contribution**；之前的普通或 special disconnected 分析不在本批九种 PDF 主结果中。等质量轻夸克、同位旋对称的条件下，u-d 的 disconnected 项才可相消。
+三个 ensemble 共 **54 组非零动量结果**，并保存 **27 组零动量辅助裸量**。每组使用全部 **2000 个 bootstrap 样本**。这里的单独 u、d 均为 **connected contribution**；普通与 special disconnected 分析另有产物。等质量轻夸克、同位旋对称的条件下，u-d 的 disconnected 项才可相消。
 
 ### 15.2 Ensemble、物理动量、时间窗口与 anchor
 
@@ -1575,7 +1555,7 @@ $$\mu=2\,\mathrm{GeV},\qquad \alpha_s(\mu)=0.296,\qquad n_f=3.$$
 
 原点按归一化约束单独处理，不在原点代入上述含对数的短距表达式。
 
-### 15.6 当前 ZR 参数与拟合质量
+### 15.6 基线 ZR 参数与拟合质量
 
 下表中心为保存的 `param_center`，误差是相应 2000 个 `param_boot` 的 SD；Lambda 是先对每个样本的 logLambda 取指数，再计算 SD，不用对中心线性近似替代。不同参数的相关性应从完整样本读取，不可将下表误差独立传播。
 
@@ -1635,7 +1615,7 @@ $$
 
 结果在 `BASE/02_hybrid/<channel>/<flavor>/<ensemble>/P{3,4}.npz`。其中 `stage_boot` 的第一轴依次为绝对 bare、归一化 hybrid，轴为 `(stage,bootstrap,z)`。长距点继承整体 ZR 失败标记，超出共同输入区间的点另标记 `ZR_extension_mask`；有数值不等于通过物理质量门。
 
-当前主线**没有**加入 RGR、LRR 或 Wilson-loop 线质量约束。这些操作若改变短距系数或有限质量条件，需要重新拟合配套参数，不能只给主输出再乘一个事后因子。
+基线采用固定阶 NLO 的短距系数，Wilson-loop 约束及换处方后的重拟合见第 16 节。
 
 ### 15.8 第 03 阶段：关联复数 lambda 外推与 Fourier
 
@@ -1742,38 +1722,11 @@ $$
 
 结果位于 `BASE/05_matching/<channel>/<flavor>/<ensemble>/P{3,4}.npz`。`normalized_boot` 是不含局域荷的 shape，`restored_boot` 是恢复荷后的分布，轴均为 `(bootstrap,x)`。通道局域荷保存在 `BASE/05_matching/local_charges_<channel>.npz`。当前是 connected diagonal quark matching，未加入单态夸克—胶子混合，不将单独 u、d 宣称为完整物理 PDF。
 
-### 15.10 已生成的图、外部参考与读取入口
+### 15.10 图册、外部参考与读取入口
 
-[九种 PDF 全阶段总索引](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/README_9_PDFs.md) 包含每个 channel/flavor 的 bare、hybrid、lambda、quasi 和 matching 图链接。
+九种 PDF 的 bare、hybrid、Ioffe-time 尾部、quasi 与匹配图见全阶段总索引，原图册为 `BASE/All_9_PDFs_AllStages.pdf`（108 页）。后加的九组外部对照使用 CT18NLO、NNPDFpol20 LO 和 JAMDiFF-23 两套 LO 参考，均取 $Q=2\,\mathrm{GeV}$，画恢复荷的 $q$ 和 $xq$，范围 $0.02\le x\le0.80$。第 18 节的 helicity 矩对照更新为 NNPDFpol2.0 NLO。[全阶段索引](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/README_9_PDFs.md) · [基线外部参考图册](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/05_matching/plots_reference_comparison/all_9_reference_comparisons.pdf)
 
-| 内容 | BASE 下的路径 |
-|---|---|
-| 全部九种 PDF、108 页 | `All_9_PDFs_AllStages.pdf` |
-| 裸量实虚部与完整误差范围 | `01_bare/<channel>/<flavor>/three_ensembles{,_fullrange}.png` |
-| hybrid 实虚部与完整误差范围 | `02_hybrid/<channel>/<flavor>/three_ensembles{,_fullrange}.png` |
-| lambda 外推、模长与相对误差 | `03_fourier/<channel>/<flavor>/lambda_extension.png`、`lambda_magnitude.png` |
-| quasi 动量空间结果 | `03_fourier/<channel>/<flavor>/three_ensembles.png` |
-| matching shape、恢复荷结果 | `05_matching/<channel>/<flavor>/matched_normalized.png`、`matched_charge_restored.png` |
-| 外部 PDF 对照，9 页 | `05_matching/plots_reference_comparison/all_9_reference_comparisons.pdf` |
-| 全部数组格式、读取与复现说明 | `all_pdf_pipeline/README.md`、`read_example.py` |
-
-外部对照沿用本地已保存参考，并用公开 JAM 网格补充 transversity：
-
-| 极化 | 外部分布 | 比较尺度 | 说明 |
-|---|---|---|---|
-| unpolarized | CT18NLO，LHAPDF | 2 GeV | NLO |
-| helicity | NNPDFpol20_lo_as_01180，LHAPDF | 2 GeV | LO 参考，与本次 NLO matching 阶数不同 |
-| transversity | JAMDiFF23-transversity_lo 及其 nolat 集合 | 2 GeV | 两套均按 JAMDiFF-23 LO 使用，同时显示含/不含 lattice tensor-charge 约束 |
-
-外部对照脚本为 `BASE/05_matching/compare_references.py`；每个 channel/flavor 提供三列 ensemble、两行分别为恢复荷后的 q 与乘 x 后分布的图，显示区间为
-
-$$0.02\le x\le0.80.$$
-
-它们不是新增的 normalized shape 对照；此前单独 unpolarized u-d 的 normalized 图在旧 `05_matching/plots/` 中保留。JAM 的 u-d 在同一 replica 内先做差，再计算 LHAPDF 不确定度，保留 flavor 相关性。JAM 来源哈希、成员取法和求值尺度见 `05_matching/references/JAMDiFF23_provenance.json`；求值后的网格已写入同目录两个 `JAMDiFF23-transversity*_Q2.npz`。
-
-原九种全阶段绘图与本轮外部参考图有各自的完成清单，不用旧 108 页清单去宣称已经覆盖后加的所有参考图。
-
-### 15.11 计算完成与质量接受：当前应如何解读结果
+### 15.11 基线覆盖度与质量
 
 `BASE/all_pdf_pipeline/complete.json` 保存数值验证为 PASS，包括共同 bootstrap 行对齐、有限覆盖、重建代数、hybrid 乘法、Fourier 符号/系数、局域荷恢复和独立 matching 检验。该 PASS 是计算与数据契约检查通过，不等于物理质量通过。
 
@@ -1807,81 +1760,17 @@ $$3.77\times10^{-15}.$$
 
 因此当前主要问题不是缺少可读文件或数值积分未执行，而是参考态/平台选择、ZR 模型失配、弱分母、尾部模型与触边及系统外推尚需控制。transversity 还保留 `pending_external_physics_confirmation` 的相对算符符号状态。
 
-### 15.12 RGR/LRR、Wilson-loop 测试与当前主结果的关系
+### 15.12 复现与扩展
 
-`BASE/06_renorm_RGR_LRR/` 已保存 **unpolarized connected u-d** 的 NLO、RGR、RGR+LRR 坐标空间对照，三个 ensemble 为 P3/P4，共用相同裸量和 bootstrap。该测试通过替换短距系数并重新拟合全部配套 ZR 参数实现，不是简单对现成矩阵元加一个曲线修正。三套整体 ZR 同样未通过数据 Q 门。
+各阶段命令、数组格式、读取示例和完成清单见基线流水线说明，匹配输出的一个读取示例见第 17.8 节。主要 NPZ 覆盖为 01 裸量 81 份，02 hybrid、03 尾部与 Fourier、05 matching 各 54 份。[流水线与数据契约](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/all_pdf_pipeline/README.md) · [读取示例](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/all_pdf_pipeline/read_example.py)
 
-**当前九种 PDF 的 `01–05` 主线仍是 NLO 基线。** 第 16.6–16.9 节另外记录了 `06_renorm_RGR_LRR` 中仅针对 unpolarized connected $u-d$ 的同窗 RGR+LRR 全链诊断。
-
-Wilson-loop 绝对/相对线质量候选、约束及有限质量重新确定见第 7、11、13、14 节，以及 `/public/home/donghx/.codex/Markdown/linear_devergence.md`。当前 01–05 的 ZR 未输入这套 Wilson-loop 约束。历史 k、质量候选及当前 ZR k 不能不经有限方案对齐直接数值替换，也不应把两个方案下相近的重整化矩阵元解释为已经单独确定了 UV 与有限质量的分解。
-
-### 15.13 常用读取与复现操作
-
-只读取当前结果可执行：
-
-```bash
-cd /public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/all_pdf_pipeline
-/public/home/donghx/AnaConda/bin/python read_example.py --channel helicity --flavor d --ensemble L32x96 --momentum 4
-```
-
-完整重算的原代码顺序为：
-
-```bash
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python bare.py --workers 3
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python renormalize.py
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python tail.py --workers 4
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python prepare_kernels.py
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python match.py --workers 3
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python restore_charges.py
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python plots.py
-PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python verify.py
-```
-
-命令用于说明生产依赖顺序；本次文档更新没有执行这些重算。外部参考绘图另由 `05_matching/compare_references.py` 完成，重新求值 JAM 需要 LHAPDF 可发现相应网格；已有 reference NPZ 不依赖临时下载目录即可读取。
-
-数组读取示例：
-
-```python
-from pathlib import Path
-import numpy as np
-base = Path('/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/'
-            'Constant_Anchor075_P34_AllStages_20261122')
-ch, fl, en, p = 'helicity', 'd', 'L32x96', 4
-with np.load(base / f'01_bare/{ch}/{fl}/{en}/P{p}.npz') as d:
-    bare_boot = d['M_boot']                  # (bootstrap,z), complex
-    bare_quality = d['quality_accepted']
-with np.load(base / f'02_hybrid/{ch}/{fl}/{en}/P{p}.npz') as d:
-    hybrid_boot = d['stage_boot'][1]         # (bootstrap,z), normalized
-with np.load(base / f'03_fourier/{ch}/{fl}/{en}/P{p}.npz') as d:
-    quasi_boot = d['quasi_boot'][2]          # cutoff=100, (bootstrap,x)
-with np.load(base / f'05_matching/{ch}/{fl}/{en}/P{p}.npz') as d:
-    x = d['x']
-    mask = d['computed_mask']
-    matched_boot = d['restored_boot'][:,mask]
-    matched_mean = matched_boot.mean(axis=0)
-    matched_sd = matched_boot.std(axis=0,ddof=1)
-```
-
-所有主图报告逐样本完成非线性操作后的 bootstrap 均值及 SD，不除以 bootstrap 样本数平方根。方案差异使用共同样本逐行相减后取 SD；不要把不同窗口、参考态、重整化处方或尾部选择造成的中心移动隐含混入统计误差。
-
-### 15.14 本次文档更新的依据与核查边界
-
-本节主要核对了以下本地事实来源：
-
-1. `Fit_SKILL/C3_Ratio_Bootstrap/configs/ensembles.json`、ratio 与 conventions 代码。
-2. `BASE/all_pdf_pipeline/` 的 `bare.py`、`renormalize.py`、`tail.py`、`tail_core.py`、`match.py`、`restore_charges.py`、`plots.py`、`verify.py` 和配置。
-3. 三个极化的 `02_hybrid/ZR/<channel>/model.py`、配置及 `artifacts/zr/hybrid_nlo.npz`，直接读取参数中心和样本 SD。
-4. `all_pdf_pipeline/{complete,ZR_summary,summary,tail_summary,independent_matching_validation}.json`。
-5. `05_matching/reference_comparison_complete.json`、`references/JAMDiFF23_provenance.json`、图文件以及九种 PDF 总索引。
-6. `06_renorm_RGR_LRR/README.md`，核对已完成的测试范围。
-
-复核文件覆盖为：01 裸量共 81 份矩阵元 NPZ；02 hybrid、03 lambda/Fourier、05 matching 各 54 份主 NPZ。04 为图像汇总。上游完成清单已经记录当时的哈希验证；本次为代码、清单及选定参数数组的交叉核对和文档更新，没有重新读取所有原始 C3、重新执行收缩或重算全链。
+`BASE/06_renorm_RGR_LRR/` 用同批 $P=3,4$ 裸量比较 unpolarized $u-d$ 的三种坐标重整化处方，第 16 节记录其短距窗和 Wilson-loop 诊断。相对线质量与有限质量的约定见第 7、11、13、14 节和 [线性发散记录](/public/home/donghx/.codex/Markdown/linear_devergence.md)。新 AIC 三极化结果的入口见第 17.10 节。
 
 ## 16. RGR/LRR：系数核对、短距窗口扫描与 Wilson loop 约束（2026-11-24）
 
 ### 16.1 适用范围与短距系数
 
-`BASE` 沿用第 15 节定义。`BASE/06_renorm_RGR_LRR` 是 HYP3D5 **unpolarized connected $u-d$** 的坐标空间诊断：C24P29/L24x72、E32P29/L32x64、F32P30/L32x96 的归一化 $P=0$ 裸矩阵元用于联合拟合 $Z_R$，再应用于各 ensemble 的 $P=3,4$。三种方案共用原常数平台裸量和同一套 2000 个配对 bootstrap。每种方案更换短距系数后，均重新确定有限质量 $m_0$ 和其余 $Z_R$ 参数；没有对既有 NLO 矩阵元额外乘一次演化因子。九种 PDF 的 `01–05` 主线仍采用固定阶 NLO。第 16.1–16.5 节记录坐标空间诊断；同一短窗的 NLO 与 NLO+RGR+LRR 两套输入已各自继续做 $\lambda$ 外推、Fourier 和 lightcone matching，详见第 16.6–16.9 节。
+`BASE` 沿用第 15 节定义。`BASE/06_renorm_RGR_LRR` 是 HYP3D5 **unpolarized connected $u-d$** 的坐标空间诊断：C24P29/L24x72、E32P29/L32x64、F32P30/L32x96 的归一化 $P=0$ 裸矩阵元用于联合拟合 $Z_R$，再应用于各 ensemble 的 $P=3,4$。三种方案共用原常数平台裸量和同一套 2000 个配对 bootstrap。每种方案更换短距系数后，均重新确定有限质量 $m_0$ 和其余 $Z_R$ 参数；没有对既有 NLO 矩阵元额外乘一次演化因子。同一短窗的 NLO 与 NLO+RGR+LRR 两套输入也各自完成了尾部、Fourier 和 lightcone matching，归档入口见第 16.6 节。
 
 令 $\mu=2\,\mathrm{GeV}$、$\mu_h=2e^{-\gamma_E}/|z|$、$\alpha_h=\alpha_s(\mu_h)$。当前 RGR 在自然尺度计算系数，再演化到 $\mu$；LRR 在同一自然尺度加入领先 renormalon 的主值（PV）Borel 和：
 
@@ -1968,64 +1857,23 @@ $$
 
 约束缩小了 $m_0$ 的窗口漂移，但联合拟合的 $Q$ 为 $2.38\times10^{-69}$ 和 $3.64\times10^{-103}$；其余联合方案也未过质量门。两个预测质量差分别偏离输入约 $9$ 和 $5.5$ 个边缘统计标准差。只拟合 Wilson loop 的两个差值，保留现有 UV 形式及 $\Lambda\in[0.001,1]\,\mathrm{GeV}$，最小 $\chi^2_{\mathrm{WL}}$ 也约为 $60.29$。在 F32P30 的 $|z|=0.930\,\mathrm{fm}$，有约束的短窗/原窗长距因子比仍为 $1.189$。因此 $m_0$ 的漂移缩小不足以确认共用 UV 形式或确定稳健的 $Z_R$；下一步应检验相对有效线质量的有限格距与 Wilson loop 窗口系统误差，以及现有斜率模型的格距依赖。
 
-### 16.5 最新 $z_1=0.225\,\mathrm{fm}$ 矩阵元、图和数据入口
+### 16.5 短窗 $z_1=0.225\,\mathrm{fm}$ 矩阵元、图和数据入口
 
-三个 ensemble 的 $P=3,4$ 均保存了同一短窗下有、无 Wilson loop 约束的归一化矩阵元。在 $|z|\le0.95\,\mathrm{fm}$ 范围内，有约束/无约束长距因子比偏离 1 的最大值，对 C24P29、E32P29、F32P30 依次为 **0.49%、1.43%、0.45%**。同一 ensemble 的该因子同时作用于两个动量的实部和虚部，因子差只衡量同一窗口下的约束效应。最新 NPZ 的 `stage_boot[scheme,bootstrap,native_z]` 中，`scheme=0` 无约束、`scheme=1` 有约束；局域荷尚未乘回，$H_{\mathrm{hyb}}(P,0)=1$。矩阵元回代与已有诊断文件的最大绝对差为 $6.3\times10^{-16}$。图中有限动量矩阵元的竖虚线是 $z_s$；$H_0/Z_R$ 图的竖虚线是 $z_1$。
+三个 ensemble 的 $P=3,4$ 均保存了同一短窗下有、无 Wilson loop 约束的归一化矩阵元。在 $|z|\le0.95\,\mathrm{fm}$ 范围内，有约束/无约束长距因子比偏离 1 的最大值，对 C24P29、E32P29、F32P30 依次为 **0.49%、1.43%、0.45%**。同一 ensemble 的该因子同时作用于两个动量的实部和虚部，因子差只衡量同一窗口下的约束效应。本批 NPZ 的 `stage_boot[scheme,bootstrap,native_z]` 中，`scheme=0` 无约束、`scheme=1` 有约束；局域荷尚未乘回，$H_{\mathrm{hyb}}(P,0)=1$。矩阵元回代与已有诊断文件的最大绝对差为 $6.3\times10^{-16}$。图中有限动量矩阵元的竖虚线是 $z_s$；$H_0/Z_R$ 图的竖虚线是 $z_1$。
 
 - [Notebook 公式核对](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/RGR_LRR_Notebook_Audit_20261123/README.md)；[基线三方案与协方差模型](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/README.md)；[因子分解图](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/scheme_cancellation/hybrid_factor_cancellation.pdf)。
 - [短距窗口扫描与复现](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/m0_window_scan/README.md)；[Wilson loop 联合拟合和残差](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/m0_window_scan_WL/README.md)。
-- [两个短距窗口下的 $H_0/Z_R$ 与短距 $C_0$ 比较](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/m0_window_scan_WL/plots_Renorm_matrix/Renorm_matrix_3ens_unpolarized_all_schemes.pdf)；[最新 $P=3,4$ 矩阵元图册](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/RGR_LRR_z1_225_hybrid_P34/RGR_LRR_z1_225_3ens_P34.pdf)；[数据格式与作图脚本](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/RGR_LRR_z1_225_hybrid_P34/README.md)。
+- [两个短距窗口下的 $H_0/Z_R$ 与短距 $C_0$ 比较](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/m0_window_scan_WL/plots_Renorm_matrix/Renorm_matrix_3ens_unpolarized_all_schemes.pdf)；[$P=3,4$ 矩阵元图册](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/RGR_LRR_z1_225_hybrid_P34/RGR_LRR_z1_225_3ens_P34.pdf)；[数据格式与作图脚本](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/RGR_LRR_z1_225_hybrid_P34/README.md)。
 
-### 16.6 两次演化：坐标空间参考尺度与 PDF 因子化尺度
+### 16.6 短窗 matching 归档
 
-RGR（重整化群重求和）处理固定阶展开中的尺度对数；LRR（领先 renormalon 重求和）规定与 Wilson line 线质量相关的领先 Borel 奇点和有限质量处方。**DGLAP 是动量空间 RGR 的一部分**：一旦选择随 $x$ 变化的 matching 尺度，就需要把结果转换到共同的因子化尺度。加入 LRR 本身不引入另一次 DGLAP 演化。
-
-| 环节 | 演化的对象和方程 | 本次的尺度 |
-|---|---|---|
-| 坐标空间短距约束 | $C_0$ 由非局域算符的反常维数演化，具体的 $U_\Gamma C_0$ 和 NLO 扣除见第 16.1 节。 | $\mu_{h,z}=2e^{-\gamma_E}/\lvert z\rvert\;\longrightarrow\;\mu_{\mathrm{ref}}=2\,\mathrm{GeV}$。 |
-| 动量空间 inverse matching | 在各 $x$ 的自然尺度提取 lightcone PDF，再用非单态 DGLAP 关系求共同尺度的 PDF。 | $\mu_{h,x}=\max(1\,\mathrm{GeV},\,2\lvert x\rvert P_z)\;\longrightarrow\;\mu_F=2\,\mathrm{GeV}$。 |
-
-两个 $2\,\mathrm{GeV}$ 目前取相同数值：$\mu_{\mathrm{ref}}$ 是拟合 $Z_R$ 的短距系数参考尺度，$\mu_F$ 是输出 PDF 的 $\overline{\mathrm{MS}}$ 因子化尺度。坐标空间先在 $\mu_{h,z}$ 计算带 PV（Cauchy 主值）与固定阶扣除的系数，再演化 $C_0$；把它代入 $P_z=0$ 的关联拟合，重拟 $Z_R$ 和 $m_0$，最后按第 16.2 节做 hybrid 拼接。演化通过短距拟合进入 $Z_R$ 模型。长度 $z_1=0.225\,\mathrm{fm}$ 是短距拟合上限，$z_s=0.25\,\mathrm{fm}$ 是 hybrid 拼接点；$P_z$、$\lambda=zP_z$、外推截断和局域荷均不指定最终 PDF 的因子化尺度。
-
-### 16.7 动量空间的 LRR 核和非单态 DGLAP 实现
-
-当前按固定 $n_f=3$、$\alpha_s(2\,\mathrm{GeV})=0.296$ 运行两圈耦合。RGR+LRR 使用在 $\mu_{h,x}$ 求值的一阶逆 hybrid 核。在一阶逆匹配中减去领先线质量修正，修正系数 $\Delta m_{\mathrm{LRR}}(\mu_{h,x})$ 取 PV 和减去其 NLO 展开后的剩余项，并与坐标空间共用 PV 和 NLO 扣除约定。代码用带权坐标矩阵元的 Fourier 变换计算该卷积；全实轴保荷的虚项对应权重中的常数减项：
-
-$$
-w_\epsilon(z;z_s)=\theta(|z|-z_s)
-\left[|z|e^{-\epsilon|z|}-z_s e^{-\epsilon z_s}\right],
-\qquad \epsilon_{\mathrm{central}}=0.06\,\mathrm{GeV}.
-$$
-
-式中 $z,z_s$ 用 $\mathrm{GeV}^{-1}$。另存 $\epsilon=0.02,0.10\,\mathrm{GeV}$ 的对照。这里的全实轴虚项与本地 hybrid 核配套；不能把它标成原论文 pion 的有限支撑虚项或 notebook 的完整 NNLO 结果。
-
-对 $0<x<1$，定义 $f_\pm(x,\mu)=q_{u-d}(x,\mu)\pm \bar q_{u-d}(x,\mu)$。使用非单态 NLO splitting 核，求解
-
-$$
-f_\pm(x,\mu_{h,x})
-=\int_x^1\frac{dy}{y}\,U_\pm^{\mathrm{NS}}\!\left(\frac{x}{y};\mu_{h,x},\mu_F\right) f_\pm(y,\mu_F).
-$$
-
-左侧来自自然尺度 inverse matching（含 LRR 修正）。右侧在同一个 $\mu_F$ 定义未知 PDF，用每一行对应的 $\mu_{h,x}$ 构造从共同尺度到自然尺度的演化算子，再利用 $y\ge x$ 的支撑做上三角反解；不能将每个 $x$ 当成独立点乘一个演化因子。得到共同尺度的 $q_{u-d}$ 和 $\bar q_{u-d}$ 后，按 $q_{u-d}(-x,\mu_F)=-\bar q_{u-d}(x,\mu_F)$ 重组负 $x$。固定阶 NLO 对照直接在 $\mu_F=2\,\mathrm{GeV}$ 做 inverse matching，无需另做 DGLAP；RGR+LRR 产物也已经完成这一步，和相同尺度的 LHAPDF 比较前不再演化。
-
-### 16.8 实际操作顺序与输出检查
-
-1. **同窗重整化。**用三个 ensemble 各自的 $P_z=0$ 裸量，两种方案共用同一批 2000 个配对 bootstrap，在 $z_1=0.225\,\mathrm{fm}$ 分别拟合 NLO 和 NLO+RGR+LRR 的 $Z_R$，应用到各 ensemble 的 $P=3,4$。`WL` 对两种方案使用同一 Wilson loop 相对线质量约束；`free` 对两种方案均不加该约束。供下游读取的同窗输入位于 `BASE/06_renorm_RGR_LRR/Lambda_NLO_vs_RGR_LRR_Matched_z1_225_20261124/data/`。
-2. **外推和 Fourier。**在每个 bootstrap 副本上，对实、虚部做关联复数尾部拟合，按 $\lambda=zP_z$ 做 Fourier；主结果积分到 $\lambda_{\max}=100$，同时保存 $25$ 和 $50$ 的截断对照。脚本 `fourier.py`，产物目录 `01_tail_fourier/`。
-3. **Matching 和局域荷。**用 `matching.py` 和 `rgr.py` 执行第 16.7 节的对应方案；逐样本把同一份局域矢量荷 $Z_V h_B(P_z=0,z=0)$ 乘回 normalized 结果。Matching 输出 `02_matching/<WL或free>/<NLO或RGR_LRR>/<ensemble>/P{3,4}.npz` 的 `normalized_boot` 与 `restored_boot` 轴为 `(bootstrap, x)`。
-4. **查输出尺度和参考。**NPZ 的 `mu_GeV` 是最终 $\mu_F$，两套均为 $2\,\mathrm{GeV}$（$Q^2=4\,\mathrm{GeV}^2$）。`scale_mu_h_absx` 以唯一的正 $|x|$ 排列，与含正负两侧的 `x` 数组并非一一等长；RGR+LRR 的 `unregulated_scale_min_mask` 在有符号 `x` 网格标出满足 $2|x|P_z\ge1\,\mathrm{GeV}$ 的点。CT18NLO 比较用 `BASE/05_matching/reference.py` 的 `xfxQ(pid, x, 2.0)`，对应归档的 `Q_GeV=2.0`；如调用 `xfxQ2` 则传入 `4.0`。恢复局域荷和画 $xq(x)$ 都不改变 $\mu_F$。
-
-实测元数据示例：`WL` 的 F32P30（L32x96）$P=4$，$P_z\simeq1.99975\,\mathrm{GeV}$。在 $x=0.20,0.50,0.70$，RGR+LRR 的中间尺度分别约为 $1.000,2.000,2.800\,\mathrm{GeV}$，其中第一点受 $1\,\mathrm{GeV}$ 下限控制；三点的最终 $\mu_F$ 都为 $2\,\mathrm{GeV}$。当前只对 unpolarized connected $u-d$ 跑完这套 RGR+LRR 全链。该比较仍是诊断：两套 $Z_R$ 均未通过质量门，matching 文件中的 `physical_quality_accepted` 为 `False`。
-
-### 16.9 复核入口
-
-- 坐标空间：`BASE/06_renorm_RGR_LRR/physics.py` 的 `running_and_evolution`、`details`，以及 `model.py` 的短距约束。理论对应 arXiv:2305.05212v2 式 (3)–(5) 的坐标空间演化与线质量方案。
-- 动量空间：`rgr.py` 的 `prepare`、`evolution_rows`、`invert`、`lrr_mass`，以及 `matching.py` 的 `resummed` 与产物元数据。RGR 参考 arXiv:2209.01236v2 式 (15) 和附录 D；LRR 核参考 arXiv:2305.05212v2 式 (15)–(17)。
-- [本次运行说明、数据格式与复现命令](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/Matched_z1_225_Unpolarized_UD_Lightcone_20261124/README.md)；[CT18NLO 对比图册](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/Matched_z1_225_Unpolarized_UD_Lightcone_20261124/plots/CT18NLO_unpolarized_ud_comparisons.pdf)。
+该批 unpolarized $u-d$ 使用同窗的 `WL/free` 与 `NLO/RGR_LRR` 归一化输入。最终 $\mu_F=2\,\mathrm{GeV}$，按同一 bootstrap 恢复局域矢量荷。四套输出保留各自的 $Z_R$ 质量状态。坐标重整化演化与动量匹配演化分别见第 17.1 和 17.3 节。历史批次的 LRR Fourier 网格及修订版入口见第 17.6 节。[运行与数据格式](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/Matched_z1_225_Unpolarized_UD_Lightcone_20261124/README.md) · [CT18NLO 对比图册](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/Matched_z1_225_Unpolarized_UD_Lightcone_20261124/plots/CT18NLO_unpolarized_ud_comparisons.pdf)
 
 ## 17. Lightcone matching 的推导、尺度与复现（2026-11-25）
 
-本节对应 HYP3D5 **unpolarized connected $u-d$** 的三 ensemble、$P=3,4$、2000 个配对 bootstrap。`BASE` 沿用第 15 节；以下用 `R = BASE/06_renorm_RGR_LRR` 简写路径。`WL` 和 `free` 分别表示加与不加 Wilson loop 相对线质量约束。这里区分两个独立的扫描：一是固定坐标参考尺度、改变 lightcone 输出尺度；二是重拟坐标参考尺度、固定 lightcone 输出尺度。第 16 节所说的两个 $2\,\mathrm{GeV}$ 是首轮运行的设置。
+本节的尺度扫描示例来自 2026-11-25 HYP3D5 unpolarized connected $u-d$ 的三套 ensemble、$P=3,4$ 和 2,000 个配对 bootstrap。`BASE` 沿用第 15 节；以下用 `R = BASE/06_renorm_RGR_LRR` 简写路径。`WL` 和 `free` 分别表示加与不加 Wilson loop 相对线质量约束。这里区分两个独立的扫描：一是固定坐标参考尺度、改变 lightcone 输出尺度；二是重拟坐标参考尺度、固定 lightcone 输出尺度。第 16 节所说的两个 $2\,\mathrm{GeV}$ 是首轮运行的设置。
+
+三种极化的 AIC 批次及其演化核见第 17.10 节，从该批次抽取的 Mellin 矩见第 18 节。
 
 ### 17.1 四类尺度：每个尺度进入哪里？
 
@@ -2073,22 +1921,64 @@ $$
 
 这里 $R_{\mathrm{bare}}$ 是代码中同名的核函数分项。代码在所有三个 $\xi$ 区间计算实项，并在 vector 通道加 $3\operatorname{Si}((1-\xi)p z_s)/(\pi(1-\xi))$ 得到 hybrid 实项；再用实轴上的 plus 处方补齐虚项。作为分布，$[R]_+$ 对光滑测试函数的作用由 $\phi(\xi)-\phi(1)$ 给出，故对常数测试函数为零。数值上按比值变量 $\xi$ 写卷积：实项在 $y=x/\xi$ 取输入值，虚项在 $y=x$ 做局域减项；两者的动量参数分别为 $\lvert x/\xi\rvert P_z$ 和 $\lvert x\rvert P_z$。`matching_physics.py` 在完整实轴做 plus 积分，使用解析的 hybrid 虚项与紧致化积分尾。代码把卷积所需的 quasi Fourier 到 $[-6,6]$（步长 $0.01$），对网格外按零延拓；这仍是有限输入支撑近似。正、负 $x$ 必须与 Fourier 符号、核和 antiquark 约定一起使用。
 
-令 $K_{\mathrm{hyb}}$ 表示上述一圈卷积算符，$a_s=\alpha_s C_F/(2\pi)$。利用
+#### 一圈逆 matching 的逐步推导
+
+固定 $P_z$、$z_s$ 和 $\mu_F$。以下将归一化 lightcone 分布简写为 $q=q_{\mathrm{shape}}(\cdot,\mu_F)$，将 quasi 分布简写为 $\widetilde q=\widetilde q_{\mathrm{hyb}}(\cdot,P_z)$，并令 $a_s(\mu_F)=\alpha_s(\mu_F)C_F/(2\pi)$。求逆前先将光锥分布在 $|y|>1$ 处补零。对 $x\ne0$，在 $\delta$ 函数的根 $y=x$ 处有
 
 $$
-(\mathbf 1-a_sK_{\mathrm{hyb}})(\mathbf 1+a_sK_{\mathrm{hyb}})
-=\mathbf 1+O(\alpha_s^2),
+\left.\left|\frac{d(1-x/y)}{dy}\right|\right|_{y=x}=\frac{1}{|x|},
+\qquad
+\delta(1-x/y)=|x|\,\delta(y-x).
 $$
 
-得到实际使用的一阶逆核：
+所以树级卷积正好给出 $q(x,\mu_F)$。因子 $|x|$ 同积分测度 $1/|y|$ 在 $y=x$ 处抵消。这个推导同时适用于正负 $x$，其符号沿用 $q(-|x|)=-\bar q(|x|)$ 的定义。树级项在算符记号中就是 $\mathbf 1$。定义一圈卷积算符为
 
 $$
+[K_{\mathrm{hyb}}(\mu_F) f](x)=
+\int_{\mathbb R}\frac{dy}{|y|}\,
+[R_{\mathrm{hyb}}]_+\!\left(
+\frac{x}{y},\frac{\mu_F}{|y|P_z},|y|P_z z_s
+\right) f(y).
+$$
+
+方括号内的 plus 处方包含前面所述的实项与局域虚项。作用于补零后的 $q$ 时，正向卷积只从 $|y|\le1$ 取输入。求逆的一圈项以 $\widetilde q$ 为输入，其 $|y|>1$ 部分也可进入卷积。实际积分使用前述归档的有限 quasi 网格并在网格外补零。
+
+将正向匹配的树级和一圈项写在一起，再把一圈项移到右边，
+
+$$
+\begin{aligned}
+\widetilde q&=q+a_sK_{\mathrm{hyb}}q+O(a_s^2)+\Delta_{\mathrm{pow}},\\
+q&=\widetilde q-a_sK_{\mathrm{hyb}}q+O(a_s^2)+O_{\mathrm{pow}},
+\end{aligned}
+$$
+
+其中 $\Delta_{\mathrm{pow}}$ 表示正向因子化关系中的有限 $P_z$ 幂修正，$O_{\mathrm{pow}}$ 表示相同精度下逆关系的幂修正。只看 leading-twist 部分，第一行给出 $q-\widetilde q=O(a_s)$。利用卷积的线性性，
+
+$$
+a_sK_{\mathrm{hyb}}q
+=a_sK_{\mathrm{hyb}}\widetilde q
++a_sK_{\mathrm{hyb}}(q-\widetilde q)
+=a_sK_{\mathrm{hyb}}\widetilde q+O(a_s^2).
+$$
+
+因此保留到一圈得到
+
+$$
+\boxed{
 q_{\mathrm{shape}}(x,\mu_F)=\widetilde q_{\mathrm{hyb}}(x,P_z)
 -a_s(\mu_F)\big[K_{\mathrm{hyb}}(\mu_F)\widetilde q_{\mathrm{hyb}}\big](x)
-+O(\alpha_s^2,\text{幂修正}).
++O(a_s^2)+O_{\mathrm{pow}}.
+}
 $$
 
-固定阶分支直接代入统一的 $\mu_F$（存档主对照取 $2\,\mathrm{GeV}$）。这里截断的是**匹配核**，因此不对一圈核矩阵做精确数值求逆；下节求逆的是不同尺度之间的线性演化关系。
+也可以把这一结果代回正向式。由于
+
+$$
+(\mathbf 1+a_sK_{\mathrm{hyb}})(\mathbf 1-a_sK_{\mathrm{hyb}})
+=\mathbf 1-a_s^2 K_{\mathrm{hyb}}^2,
+$$
+
+一圈项逐阶抵消，剩下的 $K_{\mathrm{hyb}}^2$ 是两次卷积，属于 $O(a_s^2)$。在离散网格上，固定阶代码把一圈卷积写成矩阵 $B$，将 quasi 插值到输出点的树级项写成 $I$，每条 bootstrap 直接应用 $I-a_sB$。固定阶分支把同一个 $\mu_F$ 代入各行。启用 RGR 的分支在各行的 $\mu_{h,x}$ 应用同样的一圈逆核，然后按第 17.3 节反解 DGLAP 演化关系。[离散卷积](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/all_pdf_pipeline/matching_physics.py:63) · [一圈逆核](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/all_pdf_pipeline/match.py:41)
 
 ### 17.3 RGR+LRR：先在自然尺度匹配，再恢复统一光锥尺度
 
@@ -2105,7 +1995,7 @@ w_\epsilon(z;z_s)&=\theta(\lvert z\rvert-z_s)\big[\lvert z\rvert e^{-\epsilon\lv
 \end{aligned}
 $$
 
-$S_{\mathrm{PV}}$ 是代码的单位 $\mu\lvert z\rvert$ PV 求和，$\alpha_s r_0$ 是已包含在 NLO 内的一阶项。$w_\epsilon$ 的常数减项对应本地全实轴虚项，中央 $\epsilon=0.06\,\mathrm{GeV}$，与第 16.7 节相同。此处 $\Delta m_{\mathrm{LRR}}$ 是 matching 核的 PV 减除系数，区别于 $Z_R$ 拟合得到的有限质量 $m_0$。LRR 本身没有附加一轮 DGLAP。`rgr.prepare` 用两个固定尺度核矩阵提取一圈对数斜率，生成逐行不同 $\mu_{h,x}$ 的矩阵与 PV 系数。修正后的 LRR Fourier 先在均匀有符号 $x$ 网格计算，再取 $x=\pm(0.02,0.03,\ldots,0.99)$。这样不把移除 $x=0,\pm0.01$ 后的非均匀网格直接传给假设均匀间距的 CZT；`weighted_fourier` 还用直接 Simpson 积分在若干点核对。
+$S_{\mathrm{PV}}$ 是代码的单位 $\mu\lvert z\rvert$ PV 求和，$\alpha_s r_0$ 是已包含在 NLO 内的一阶项。$w_\epsilon$ 的常数减项对应本地全实轴虚项，中央 $\epsilon=0.06\,\mathrm{GeV}$。此处 $\Delta m_{\mathrm{LRR}}$ 是 matching 核的 PV 减除系数，区别于 $Z_R$ 拟合得到的有限质量 $m_0$。LRR 本身没有附加一轮 DGLAP。`rgr.prepare` 用两个固定尺度核矩阵提取一圈对数斜率，生成逐行不同 $\mu_{h,x}$ 的矩阵与 PV 系数。修正后的 LRR Fourier 先在均匀有符号 $x$ 网格计算，再取 $x=\pm(0.02,0.03,\ldots,0.99)$。这样不把移除 $x=0,\pm0.01$ 后的非均匀网格直接传给假设均匀间距的 CZT；`weighted_fourier` 还用直接 Simpson 积分在若干点核对。
 
 **第二步：非单态 DGLAP。** 对 $x>0$ 定义 $q=q_{u-d}$、$\bar q=\bar u-\bar d$，$f_\pm=q\pm\bar q$。约定下式中 $P_\pm^{\mathrm{NS}}$ 是 $d/d\ln\mu^2$ 的 splitting 核，依同一固定 $n_f$ 方案截断到 NLO：
 
@@ -2170,7 +2060,7 @@ $$
 
 后两行的区间为 $0.25\le x\le0.8$、$2xP_z\ge1\,\mathrm{GeV}$，下标 $2,4$ 在 quasi 行指**坐标参考尺度**。最大值覆盖三 ensemble、$P=3,4$。例如 F32P30、$P=4$、`WL` 在 $x=0.50$ 的 $xq^R$ 从 $0.327814$ 变为 $0.327802$，配对差为 $(-1.21\pm0.28)\times10^{-5}$，单条光锥曲线的 bootstrap 标准差约为 $0.0066$。同一方案的 $m_0$ 同时由 $0.3218$ 变为 $0.3031\,\mathrm{GeV}$，说明单看 $m_0$ 不能判断最终的尺度敏感性。
 
-这个近似不变是**当前归一化 hybrid 处方下的合理结果**。它检验的是坐标参考尺度的敏感性；与改变 $\mu_F$ 后 lightcone PDF 的 DGLAP 变化可以同时成立。$Z_R$ 的质量门仍未通过，$\lvert z\rvert>0.95\,\mathrm{fm}$ 属模型延伸，表中小差异不能用来估计有限 $P_z$、格距、长距外推或微扰截断等全部系统误差。
+各 $Z_R$ 参数、$f,g$ 平滑函数及有限质量和 UV 斜率的配对分解另有数表。上述近似抵消发生在当前 unpolarized 的归一化 hybrid 处方下。[2 与 4 GeV 参数比较](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/MuRef2vs4_ZR_parameters_20261202/README.md)它检验的是坐标参考尺度的敏感性；与改变 $\mu_F$ 后 lightcone PDF 的 DGLAP 变化可以同时成立。$Z_R$ 的质量门仍未通过，$\lvert z\rvert>0.95\,\mathrm{fm}$ 属模型延伸，表中小差异不能用来估计有限 $P_z$、格距、长距外推或微扰截断等全部系统误差。
 
 ### 17.5 quasi PDF 的尺度如何标注？它满足 DGLAP 吗？
 
@@ -2209,4 +2099,346 @@ export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 MPLCONFIGDIR=/tmp/donghx
 - [坐标参考尺度扫描与数表](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/MuRef4GeV_20261125/README.md)；[坐标空间对照图](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/MuRef4GeV_20261125/plots/mu_ref_coordinate.pdf)。quasi 配对差由 `02_lightcone/{WL,free}/<ensemble>/P{3,4}.npz` 的 `quasi_boot` 两个参考尺度槽直接计算；`matrix_summary.csv` 和 `lightcone_summary.csv` 分别记录坐标与光锥的配对差。
 - [修正后的自然尺度 matching 与 $\mu_F=1,2,4\,\mathrm{GeV}$ 输出](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/RGR_LRR_ScaleScan_1_2_4GeV_20261124/README.md)；[$\mu_F=20\,\mathrm{GeV}$ 流程与验证](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/MuRef2_Lightcone20_vs_CT18NLO1p3_20261125/README.md)。
 
-理论来源：Ji 等 [arXiv:2008.03886](https://arxiv.org/abs/2008.03886)（hybrid 方案）；Chou、Chen [arXiv:2204.08343v4](https://arxiv.org/abs/2204.08343v4) 式 (35)、(38)、(39)（各通道 hybrid-ratio 一圈核）；Su 等 [arXiv:2209.01236v2](https://arxiv.org/abs/2209.01236v2) 式 (12)–(15) 和附录 D（逆核的 RG、自然尺度、从大到小 $x$ 的演化）；Zhang 等 [arXiv:2305.05212v2](https://arxiv.org/abs/2305.05212v2) 式 (3)–(5)、(15)–(17)（坐标系数 RGE 与 LRR 核，本地全实轴虚项的区别见第 16.7 节）；Ji、Zhang、Zhao [arXiv:1706.08962](https://arxiv.org/abs/1706.08962)（空间直 Wilson line 算符的乘法重整化）；Moch、Vermaseren、Vogt [hep-ph/0403192](https://arxiv.org/abs/hep-ph/0403192)（非单态 splitting 核，本地仅取到 NLO）。
+理论来源：Ji 等 [arXiv:2008.03886](https://arxiv.org/abs/2008.03886)（hybrid 方案）；Chou、Chen [arXiv:2204.08343v4](https://arxiv.org/abs/2204.08343v4) 式 (35)、(38)、(39)（各通道 hybrid-ratio 一圈核）；Su 等 [arXiv:2209.01236v2](https://arxiv.org/abs/2209.01236v2) 式 (12)–(15) 和附录 D（逆核的 RG、自然尺度、从大到小 $x$ 的演化）；Zhang 等 [arXiv:2305.05212v2](https://arxiv.org/abs/2305.05212v2) 式 (3)–(5)、(15)–(17)（坐标系数 RGE 与 LRR 核，本地全实轴虚项见第 17.3 节）；Ji、Zhang、Zhao [arXiv:1706.08962](https://arxiv.org/abs/1706.08962)（空间直 Wilson line 算符的乘法重整化）；Moch、Vermaseren、Vogt [hep-ph/0403192](https://arxiv.org/abs/hep-ph/0403192)（非单态 splitting 核，本地仅取到 NLO）。
+
+### 17.7 从因子化到数值卷积：同一个核的两个方向（2026-11-28 补充）
+
+**第一步：确定输入算符和符号。** 以 unpolarized 为例，格点输入是含直 Wilson line 的等时双局域算符 $\bar\psi(z)\gamma^t W(z,0)\psi(0)$ 的质子矩阵元；lightcone 输入是相应光锥算符定义的 $\overline{\mathrm{MS}}$ 分布。这里写 $H_{\mathrm{hyb}}(\lambda,z)$，显式保留 $z$ 和 $\lambda=zP_z$：同一个 $\lambda$ 在不同 $P_z$ 下对应不同 $z$，不能假定它们的 quasi 矩阵元是同一函数。在自然单位中 $z=z_{\mathrm{fm}}/(\hbar c)$，代码用 $\hbar c=0.1973269804\,\mathrm{GeV}\,\mathrm{fm}$。正 $P_z$ 下的本地 Fourier 对为
+
+$$
+\widetilde q(x)=\frac{1}{2\pi}\int_{\mathbb R}d\lambda\,e^{+ix\lambda}H_{\mathrm{hyb}}(\lambda,z),
+\qquad
+H_{\mathrm{hyb}}(\lambda,z)=\int_{\mathbb R}dx\,e^{-ix\lambda}\widetilde q(x),
+$$
+
+其中每个变换都固定 $P_z$，因而 $z=\lambda/P_z$。上式写的是完整积分；实际格点变换使用第 15.8 节的有限 $\lambda$ 积分和 Hermitian 延拓。对于 unpolarized，$q(-x)=-\bar q(x)$（$x>0$）。其他通道的正负 $x$ 解释应使用各自的算符约定；以下 CT18NLO 推导只用于 vector 通道。
+
+**第二步：导出 Jacobian 和树级项。** 在 leading twist 下，坐标系数 $C_\Gamma(\alpha,z,\mu_F;z_s)$ 作用在光锥 Ioffe-time 矩阵元 $I(\alpha\lambda,\mu_F)=\int_{-1}^1dy\,e^{-iy\alpha\lambda}q(y,\mu_F)$ 上：
+
+$$
+H_{\mathrm{hyb}}(\lambda,z)=\int_0^1 d\alpha\,C_\Gamma(\alpha,z,\mu_F;z_s)\,I(\alpha\lambda,\mu_F)+\text{幂修正}.
+$$
+
+将其代入 quasi 的 Fourier 积分，交换光锥分布积分与核积分，对每个 $y\ne 0$ 令 $u=y\lambda$，积分测度得到 $du/\lvert y\rvert$（负 $y$ 时交换积分上下限）。于是核的分数变量是 $\xi=x/y$，对数与拼接项分别含有 $\mu_F/(\lvert y\rvert P_z)$ 和 $\lvert y\rvert P_z z_s$。树级坐标系数是 $\delta(1-\alpha)$，对应动量核 $\delta(1-x/y)$。对 $x\ne0$，它给出
+
+$$
+\int\frac{dy}{\lvert y\rvert}\,\delta(1-x/y)f(y)=f(x).
+$$
+
+领先扭度项之外还有有限动量和高 twist 效应。坐标短距展开中的典型量级是 $z^2M_N^2$ 和 $z^2\Lambda_{\mathrm{QCD}}^2$；动量空间在远离端点时按 $1/P_z^2$ 幂次压低，靠近端点的展开可能失效。匹配不会消除激发态污染、有限格距或长距外推系统误差。
+
+**第三步：实项与虚项一起离散化。** Plus 分布在固定 $y$ 的核变量 $\xi$ 上定义：
+
+$$
+\int_{\mathbb R}d\xi\,[R(\xi,p)]_+\phi(\xi)
+=\int_{\mathbb R}d\xi\,R(\xi,p)[\phi(\xi)-\phi(1)],
+\qquad p=\lvert y\rvert P_z.
+$$
+
+分拆写成同一正则下的实项和虚项，再在实项令 $y=x/\xi$，得到代码所计算的结构：
+
+$$
+(Kf)(x)=\int_{\mathbb R}d\xi\left[
+R(\xi,\lvert x/\xi\rvert P_z)\frac{f(x/\xi)}{\lvert\xi\rvert}
+-R(\xi,\lvert x\rvert P_z)f(x)
+\right].
+$$
+
+这里省略了两项共同的 $\mu_F,z_s$ 参数；积分应按同一个 plus 处方理解，不分别求两项的未调节发散积分。Chou–Chen 的一圈实核按 $\xi<0$、$0<\xi<1$、$\xi>1$ 分段；本地 `matching_physics.py` 将插值节点和奇点作为分段边界，紧致化两条无穷尾部，并解析处理 hybrid 的虚项。对于矢量非单态，完整实轴上的 plus 项对常数测试函数为零，因此连续核保持净矢量荷。有限、缺点的离散输出网格不能用这一等式强制补齐或二次归一；也不要把矢量荷守恒推广到张量荷的尺度行为。
+
+令 $B_{ij}$ 为上述积分在输入网格上的离散矩阵，$J_{ij}$ 为把输入取到输出 $x_i$ 的树级插值。`match.py` 构造 $M_{ij}=J_{ij}-a_s B_{ij}$；对每个同源 bootstrap 使用 $q_i^{(b)}=\sum_j M_{ij}\widetilde q_j^{(b)}$。理论推导见第 17.2 节：格点 quasi 到 lightcone 用 $\mathbf{1}-a_sK$，全球 lightcone PDF 回到 quasi 用 $\mathbf{1}+a_sK$，一次往返在相同定义的连续核层面只满足 $O(\alpha_s^2)$ 的阶数一致性。直接对一圈核求精确逆会引入未经完整计算的更高阶项。RGR 中 `solve_triangular` 所求逆的是第 17.3 节的逐行 DGLAP 演化方程，物理含义不同。
+
+### 17.8 实际运行、读取与误差检查（2026-11-28 补充）
+
+固定阶基线的全流程与读取入口见第 15.12 节。2026-11 的短窗尺度扫描从 `01_tail_fourier/` 接续，运行第 17.6 节所列的 `RGR_LRR_ScaleScan_1_2_4GeV_20261124/compute.py`。三种极化 AIC 的复现入口见第 17.10 节。各批次的 Fourier、短距拟合与匹配设置随运行目录保存。
+
+读固定阶 NPZ 时，`quasi_boot` 与 `quasi_x` 配套，`normalized_boot` 和 `restored_boot` 则与 `x` 配套。用 `computed_mask` 选择已求值的位置，$x=0,\pm0.01$ 在固定阶文件中保留为 NaN。RGR+LRR 的 196 点输出直接保存有符号网格，轴及尺度字段见第 17.6 和 17.10 节。$Z_V,Z_A,Z_T$ 用于逐样本恢复局域荷，张量荷须匹配目标张量流方案和尺度。E32P29 局域 $Z$ 的来源限制见第 15.9 节。
+
+以下示例从 `BASE` 读取 L32x96 的固定阶 $P=4$ 结果，选择恢复荷后的 $xq$，并检查局域荷逐样本已乘回：
+
+```python
+from pathlib import Path
+import numpy as np
+
+path = Path("05_matching/unpolarized/u_minus_d/L32x96/P4.npz")
+with np.load(path, allow_pickle=False) as r:
+    mask = r["computed_mask"]
+    x = r["x"][mask]
+    shape = r["normalized_boot"][:, mask]
+    charge_restored = r["restored_boot"][:, mask]
+    np.testing.assert_allclose(charge_restored, r["charge_boot"][:, None] * shape)
+    xq_boot = charge_restored * x
+    mean = xq_boot.mean(axis=0)
+    sd = xq_boot.std(axis=0, ddof=1)
+    mu_F = float(r["mu_GeV"])
+    accepted = bool(r["physical_quality_accepted"])
+```
+
+**交付前依次看三类检查：**（1）轴和符号：$P_z$、$z$ 的单位、Fourier 相位、Hermitian 延拓、有符号 $x$、同样本的 $\mathrm{Re}/\mathrm{Im}$ 及局域荷均对齐；（2）数值：固定阶比较积分阶数 16/24、quasi 输入范围 $[-2,2]$ 至 $[-8,8]$、$\lambda_{max}=25,50,100$；重求和分支还应检查尺度下限、PV 调节参数和 DGLAP 闭合；（3）物理：检查 $Z_R$ 质量门、长距延伸、有限动量和端点区间。bootstrap 标准差与不同方案的配对漂移分开报告。`physical_quality_accepted=False` 应随图和数表保留。本文的非单态对照不包含 singlet/gluon 混合；单独 connected $u,d$ 与全球 PDF 的差异还可能来自缺少 disconnected 项。
+
+### 17.9 从 CT18NLO 回到坐标空间：公式、操作与拼接折角（2026-11-28 补充）
+
+**对照方案。** 使用三套 ensemble 的 unpolarized $u-d$、$P=3,4$，取 CT18NLO 的 $Q=\mu_F=2\,\mathrm{GeV}$。格点选 $z_1=0.225\,\mathrm{fm}$、$z_s=0.25\,\mathrm{fm}$、带 Wilson-loop 相对线质量约束的固定阶 NLO 矩阵元；匹配用 $\alpha_s=0.296$。这次对应 `WL/hybrid_nlo`，未使用 RGR 或 LRR。带 RGR/LRR 的格点若做同方案对照，需要重新实现和检查对应的正向重求和系数及有限质量处方，不能直接重用这条固定阶橙线。
+
+先对 LHAPDF 的每个 CT18NLO 成员分别取 $q_{ud}=u-d$ 和 $\bar q_{ud}=\bar u-\bar d$，由 `xfxQ/x` 得到 $q$ 而非 $xq$。定义 $N=\int_0^1dy\,[q_{ud}(y)-\bar q_{ud}(y)]$，则归一的 lightcone 矩阵元为
+
+$$
+I(\lambda,\mu_F)=\frac{1}{N}\int_0^1dy\,
+\left[(q_{ud}-\bar q_{ud})\cos(y\lambda)-i(q_{ud}+\bar q_{ud})\sin(y\lambda)\right].
+$$
+
+这里负 $x$ 处的反夸克符号决定了实部用价分布，虚部用 quark 与 antiquark 之和。两边都对齐到 $H(0)=I(0)=1$，不乘回格点的 $Z_V M_B(0,0)$。本轮执行的是 $q\longrightarrow (\mathbf{1}+a_s K)q\longrightarrow H$；实现中先对整个 quasi $x$ 轴的核做逆 Fourier，把这两步合为一次坐标空间卷积。这样无需截断 quasi 的 $x$ 尾部，也不需要格点的 $\lambda$ 外推。
+
+令 $L_z=\ln(\mu_F^2 z^2 e^{2\gamma_E}/4)+1$，$z,z_s$ 在公式内使用自然单位。本轮 unpolarized 核写成
+
+$$
+\begin{aligned}
+H_{\mathrm{ratio}}(\lambda,z)
+={}& I(\lambda)+a_s\int_0^1d\alpha\,\left[
+-\frac{1+\alpha^2}{1-\alpha}L_z-\frac{4\ln(1-\alpha)}{1-\alpha}+2(1-\alpha)\right]
+\big[I(\alpha\lambda)-I(\lambda)\big],\\
+H_{\mathrm{hyb}}(\lambda,z)
+={}&H_{\mathrm{ratio}}(\lambda,z)+3a_s\,\theta(|z|-z_s)\ln\!\frac{|z|}{z_s}\,I(\lambda),
+\qquad a_s=\frac{\alpha_s C_F}{2\pi}.
+\end{aligned}
+$$
+
+第一行的差值实现 plus 扣除；第二行是 Chou–Chen [arXiv:2204.08343v4](https://arxiv.org/abs/2204.08343v4) 式 (34) 的长距项，对应动量空间式 (35)。因为 $\ln(|z|/z_s)$ 在 $z=z_s$ 为零，$H_{\mathrm{hyb}}$ 的左右极限相同。沿固定 $P_z$ 求导时，设 $\lambda_s=z_s P_z$，对正 $z$ 有
+
+$$
+\lim_{z\to z_s^+}\frac{dH_{\mathrm{hyb}}}{dz}
+-\lim_{z\to z_s^-}\frac{dH_{\mathrm{hyb}}}{dz}
+= \frac{3a_s}{z_s}\,I(\lambda_s).
+$$
+
+斜率若用 $\mathrm{fm}^{-1}$ 表示，右式分母用 $z_{s,\mathrm{fm}}$；若横坐标用 $\lambda$，右式分母改为 $\lambda_s$。六组曲线的数值斜率跳变与公式相符。例如 L32x96、$P=4$ 的 $\lambda_s=2.5335$，拼接值为 $0.864338-0.317429i$，实部斜率由 $-1.1451\,\mathrm{fm}^{-1}$ 变为 $-0.5094\,\mathrm{fm}^{-1}$。因此折角应在同方案的对照图里保留。若要隔离折角来自哪一项，应与纯 $H_{\mathrm{ratio}}$ 比；存档灰虚线画的是未匹配的 $I(\lambda)$，还少了整段 ratio 一圈修正。
+
+**复现与读取。** 从 `BASE` 运行：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 /public/home/donghx/AnaConda/bin/python 07_CT18NLO_to_coordinate_20261127/run.py
+```
+
+脚本按每个 ensemble 的实际 $P_z$ 求值；对 CT18NLO 的 59 个成员分别做归一和变换，再将 29 对 Hessian 结果按不对称规则合为约 $68\%$ CL 误差。格点误差保留 2000 个原有 bootstrap 的标准差。`data/<ensemble>/P{3,4}.npz` 有 `lattice_boot`、`CT18NLO_LC_members`、`CT18NLO_hybrid_NLO_members`，后两者的第 0 行为中心成员；`CT18NLO_in_z_grid_indices` 映射原生格点到曲线网格。`manifest.json` 记录输入和积分核对；`comparison_native.csv` 可逐点核对。
+
+| 已记录的数值检查 | 结果 |
+|---|---:|
+| 归一化前 CT18NLO 中心成员净矢量荷 | $1.0000004$ |
+| 独立 Fourier 动量空间 ratio 核与坐标核的最大测试差 | $7.5\times10^{-10}$ |
+| 积分加密后矩阵元最大变化 | $1.8\times10^{-6}$ 以下 |
+| 将 $x_{\min}$ 从 $10^{-9}$ 升至 $10^{-6}$ 后最大变化 | $7.0\times10^{-4}$ 以下 |
+
+在最接近 $\lambda=4$ 的原生格点，六组实部均比匹配后的 CT18NLO 中心值低约 $0.18$–$0.27$；例如 L32x96 的 $P=4$、$\lambda=3.927$，格点实部 $0.551\pm0.016$，CT18NLO 为 $0.734$。该差异在 $Z_R$ 的拟合范围内已经出现。上游联合 $Z_R$ 拟合未通过质量门（$\chi^2/\mathrm{dof}=19.46$）；图中误差未包含重整化处方、有限动量、有限格距和激发态的系统误差，这一对照仍是诊断。
+
+- [CT18NLO 坐标对照图](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/07_CT18NLO_to_coordinate_20261127/CT18NLO_vs_lattice_coordinate.pdf)
+- [逐点数表](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/07_CT18NLO_to_coordinate_20261127/comparison_native.csv)
+- [运行说明与数据格式](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/07_CT18NLO_to_coordinate_20261127/README.md)
+- CT18：Hou 等 [arXiv:1912.10053](https://arxiv.org/abs/1912.10053)；LHAPDF：Buckley 等 [arXiv:1412.7420](https://arxiv.org/abs/1412.7420)。与光锥 PDF 作同尺度比较时按第 17.1、17.6 节取 $Q=\mu_F$；若用 `xfxQ2` 则传 $Q^2=\mu_F^2$。坐标对照用归一 shape，物理归一化的 $q$ 或 $xq$ 对照使用恢复荷后的 PDF。
+
+### 17.10 AIC 三极化味差的 DGLAP 实现（2026-12-01 至 12-02）
+
+三种通道沿用三个 ensemble 的 adjacent self ratio + 0.60 fm anchor 的 AIC 裸量，按极化独立做 hybrid RGR+LRR。Unpolarized 和 transversity 的有限动量档含每套 ensemble 的 $P=3,4,5$；helicity 的匹配档与三种通道的联合外推均采用 C24P29 的 $P=3,4$ 及其余两套的 $P=3,4,5$。主结果 $\lambda_{\rm FT}=100$、$\mu_F=2\,\mathrm{GeV}$。自然尺度行按第 17.3 节生成 $b_\Gamma$，其中 $\Gamma=V,A,T$。本批次的 LRR 带权 Fourier 分别作用于正负等距 $x$ 网格。[Vector 与 tensor 运行说明](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_RGR_LRR_P345_Lightcone_20261201/README.md) · [Axial 运行说明](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/README.md)
+
+#### 两个非单态组合及其演化核
+
+对 $x_i>0$，先把有符号结果变为 $q_h(x_i)=b_\Gamma(x_i)$、$\bar q_h(x_i)=s_\Gamma b_\Gamma(-x_i)$，再组成 $b_{\pm,i}=q_h(x_i)\pm\bar q_h(x_i)$。这里 $s_V=s_T=-1$、$s_A=+1$，正负 $x$ 的定义见第 18.1 节。正负两点的 $\mu_h$ 相同，因此可在同一自然尺度组成这两个组合。各通道使用自身的 spacelike 非单态核，
+$$
+\begin{aligned}
+\frac{\partial f_{\Gamma,\pm}(x,\mu)}{\partial\ln\mu^2}
+&=\bigl[P_{\Gamma,\pm}(\mu)\otimes f_{\Gamma,\pm}(\mu)\bigr](x),\\
+\bigl[P\otimes f\bigr](x)&=\int_x^1\frac{dy}{y}\,P(x/y)f(y),\\
+P_{\Gamma,\pm}(\mu)&=a_\Gamma(\mu)P^{(0)}_\Gamma+
+a_\Gamma(\mu)^2P^{(1)}_{\Gamma,\pm}.
+\end{aligned}
+$$
+
+| 通道 | 代码中 $a_\Gamma$ 的约定 | 非单态 splitting 核 |
+|---|---|---|
+| Unpolarized | $\alpha_s/(4\pi)$ | Moch–Vermaseren–Vogt 的 vector 核，保留到 $P^{(1)}_{V,\pm}$。 |
+| Helicity | $\alpha_s/(4\pi)$ | 手征恢复的 $\overline{\mathrm{MS}}$，NLO $\Delta P_{\mathrm{NS}}^\pm=P_{\mathrm{NS}}^\mp$。 |
+| Transversity | $\alpha_s/(2\pi)$ | Vogelsang 的 tensor 核，保留到 $P^{(1)}_{T,\pm}$，两种组合的 NLO 核分别计算。 |
+
+两种记法各与表中对应的系数配套。耦合采用固定 $n_f=3$ 的两圈 running，以 $\alpha_s(2\,\mathrm{GeV})=0.296$ 定标。$u-d$ 走 flavor-nonsinglet 演化，演化方程只有各自的 $f_\pm$。Vector 的 $f_{V,-}$ 和 axial 的 $f_{A,+}$ 的第一 Mellin 矩分别为守恒矢量荷和非单态轴荷。Tensor 的 $f_{T,-}$ 的第一 Mellin 矩有反常维数，例如在上述 tensor 约定下 $\int_0^1du\,P_T^{(0)}(u)=-C_F/2$。这也是高低尺度比较中必须标明张量荷尺度的原因。[vector 实现](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/Matched_z1_225_Unpolarized_UD_Lightcone_20261124/rgr.py:35) · [tensor 实现与矩检验](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Transversity_UD_RGR_LRR_P345_JAM_20261130/tensor_evolution.py:16) · [Moch–Vermaseren–Vogt](https://arxiv.org/abs/hep-ph/0403192) · [Vogelsang 式 (43)–(44)](https://arxiv.org/abs/hep-ph/9706511)
+
+#### 从变尺度结果反解统一尺度 PDF
+
+在正 $x$ 网格 $x_i=0.02,0.03,\ldots,0.99$ 上离散 DGLAP 卷积，分段做 Gauss–Legendre 积分，对 $f(x_i/u)$ 线性插值并取 $f(1)=0$，把 plus 处方及虚项写入对角元。记 $D^{(0)}_\Gamma$、$D^{(1)}_{\Gamma,\pm}$ 为离散卷积矩阵，取 $t=\ln(\mu/\mu_F)$。由于 $d\ln\mu^2=2\,dt$，演化生成元为
+$$
+G_{\Gamma,\pm}(t)=2\left[a_\Gamma(\mu)D^{(0)}_\Gamma+
+a_\Gamma(\mu)^2D^{(1)}_{\Gamma,\pm}\right].
+$$
+
+对第 $i$ 行定义 $\boldsymbol r_i(t)=\boldsymbol e_i^\mathsf T U_{\Gamma,\pm}(\mu_{h,i},\mu)$，$\boldsymbol e_i$ 是第 $i$ 个单位向量。用 $\boldsymbol r_i(t_{h,i})=\boldsymbol e_i^\mathsf T$ 作边界，从 $t_{h,i}=\ln(\mu_{h,i}/\mu_F)$ 积分到 $0$，
+$$
+\frac{d\boldsymbol r_i}{dt}=-\boldsymbol r_i G_{\Gamma,\pm}(t),\qquad
+A_{\Gamma,\pm,ij}=[\boldsymbol r_i(0)]_j.
+$$
+$A$ 的第 $i$ 行给出统一尺度 $\mu_F$ 的分布对 $x_i$、$\mu_{h,i}$ 处结果的贡献。积分只涉及 $y\ge x_i$，故 $A_{\Gamma,\pm}$ 上三角。每条 bootstrap 用同一对 $A_{\Gamma,\pm}$，从最大 $x$ 开始反代，
+$$
+b_{\pm,i}=\sum_{j\ge i} A_{\Gamma,\pm,ij}\,f_{\Gamma,\pm}(x_j,\mu_F),
+\qquad
+f_{\Gamma,\pm}(x_i,\mu_F)=
+\frac{b_{\pm,i}-\sum_{j>i}A_{\Gamma,\pm,ij}\,f_{\Gamma,\pm}(x_j,\mu_F)}
+     {A_{\Gamma,\pm,ii}}.
+$$
+最后取 $q=(f_++f_-)/2$、$\bar q=(f_+-f_-)/2$，保存 $q(x_i,\mu_F)$ 和 $s_\Gamma\bar q(x_i,\mu_F)$。这种求法允许 $\mu_{h,i}$ 在 $\mu_F$ 两侧变化，并保留大 $x$ 对小 $x$ 的卷积贡献。[vector 行演化与反解](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/06_renorm_RGR_LRR/Matched_z1_225_Unpolarized_UD_Lightcone_20261124/rgr.py:81) · [tensor 行演化与反解](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Transversity_UD_RGR_LRR_P345_JAM_20261130/tensor_evolution.py:46)
+
+#### 恢复局域荷、比较和校验
+
+三种通道先对 shape 做上述线性求解，再按每条 bootstrap 乘回 $g_\Gamma^R=Z_\Gamma\operatorname{Re}M_B(P_z=0,z=0)$；张量荷取 $2\,\mathrm{GeV}$。在这轮代码中，归一化是一份对全部 $x$ 共用的因子，故可在演化和反解后统一乘回。如果另外定义随 $\mu$ 变化的单位张量荷分布 $f_T(\mu)/g_T(\mu)$，其演化方程还会有 $-d\ln g_T/d\ln\mu^2$ 的对角减项。本轮的逐行匹配和反解没有用逐行运行的 $g_T(\mu_{h,i})$ 重归一化。最终对照在 $Q=\mu_F=2\,\mathrm{GeV}$ 直接读取 CT18NLO、NNPDFpol2.0 NLO 或 JAMDiFF-23。固定阶同尺度逆匹配分支若直接在 $\mu_F$ 求值，相当于所有 $A$ 行都取单位行。[输出说明](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_RGR_LRR_P345_Lightcone_20261201/README.md)
+
+以 F32P30 的 $P=4$ 为例，$P_z=1.999745\,\mathrm{GeV}$。三个通道的 $x=0.20,0.50,0.70$ 分别使用 $\mu_h=1.000000,1.999745,2.799643\,\mathrm{GeV}$。$x=0.20$ 受下限控制，光锥输出三点均为 $2\,\mathrm{GeV}$。新产物的 `scale_mu_h_absx` 按负、正两侧排列，和长度为 196 的有符号 `x` 一一对应。`mu_GeV` 记录最终 $\mu_F$，`unregulated_scale_min_mask` 标记 $2|x|P_z\ge1\,\mathrm{GeV}$，`normalized_boot` 和 `restored_boot` 分别为归一化和恢复荷的样本。[本轮数据目录与格式](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_RGR_LRR_P345_Lightcone_20261201/README.md)
+
+源码核对了当 $\mu_{h,i}=\mu_F$ 时的单位演化，tensor 演化还检查了 splitting 核的 Mellin 矩。将 tensor DGLAP 积分阶数从 24 提高到 48，演化矩阵最大绝对变化为 $1.22\times10^{-12}$。Unpolarized 与 transversity 的 18 组 Fourier 和 LRR 修正与独立 Simpson 积分的最大差分别为 $4.16\times10^{-11}$ 和 $1.97\times10^{-11}$。这些数值检查与 $Z_R$、尾部模型和有限动量的质量诊断分别记录。[运行清单](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_RGR_LRR_P345_Lightcone_20261201/manifest.json) · [拟合质量与截断摘要](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_RGR_LRR_P345_Lightcone_20261201/summary.csv)
+
+Helicity 的 NLO splitting 核交换关系用 HOPPET PolMSbar 卷积交叉检查。演化积分阶数 24 与 48 的矩阵最大差为 $6.22\times10^{-6}$，主结果取 48。其正向坐标参考使用轴矢量固定阶 NLO hybrid 核；格点坐标输入包含 RGR+LRR。[Helicity 匹配与 NNPDF 伪数据](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/README.md)
+
+<a id="quark-pdf-moments"></a>
+
+## 18. 从光锥 PDF 提取 Mellin 矩（2026-12-02）
+
+### 18.1 完整矩、局域算符和 Ioffe-time 导数
+
+本文用 $n$ 表示 $x$ 的幂。设 $F_V=u-d$、$F_A=\Delta u-\Delta d$、$F_T=h_1^u-h_1^d$，均为 $\overline{\mathrm{MS}}$ 光锥 PDF。记 $\bar F_\Gamma$ 为对应反夸克的味差。在 $x>0$ 上，有符号分布的延拓为
+
+$$
+F_\Gamma(-x,\mu_F)=s_\Gamma\,\bar F_\Gamma(x,\mu_F),
+\qquad s_V=s_T=-1,\quad s_A=+1.
+$$
+
+完整 Mellin 矩是下式取 $x_{\min}=0,\ x_{\max}=1$ 的结果；有限网格对应截断矩：
+
+$$
+\begin{aligned}
+M_{n,\Gamma}(x_{\min},x_{\max};\mu_F)
+&=\int_{\{x_{\min}\le |x|\le x_{\max}\}}\! dx\;x^n F_\Gamma(x,\mu_F)\\
+&=\int_{x_{\min}}^{x_{\max}}\! dx\;x^n
+ \big[F_\Gamma(x,\mu_F)+(-1)^n s_\Gamma\bar F_\Gamma(x,\mu_F)\big].
+\end{aligned}
+$$
+
+在正半轴上，令 $q=F_V,\ \Delta q=F_A,\ h=F_T$，各行均表示 $u-d$。表中给出了完整矩的被积函数及其局域物理量。按 $\int dx\,x^{N-1}F$ 编号时，本文的 $M_n$ 对应 $N=n+1$。
+
+| 通道 | $M_0$，局域流 | $M_1$，单导数 twist-2 算符 | $M_2$，双导数 twist-2 算符 |
+|---|---|---|---|
+| Unpolarized | $q-\bar q$，质子的同位旋矢量荷 $g_V^{u-d}=1$ | $x(q+\bar q)$，同位旋动量分数 $\langle x\rangle_{u-d}$ | $x^2(q-\bar q)$，同位旋价组合二阶矩 |
+| Helicity | $\Delta q+\Delta\bar q$，同位旋轴荷 $g_A^{u-d}$ | $x(\Delta q-\Delta\bar q)$，同位旋螺旋度单导数矩 $\langle x\rangle_{\Delta u-\Delta d}$ | $x^2(\Delta q+\Delta\bar q)$，同位旋极化夸克加反夸克二阶矩 |
+| Transversity | $h-\bar h$，同位旋张量荷 $g_T^{u-d}(\mu_F)$ | $x(h+\bar h)$，同位旋横向极化单导数矩 $\langle x\rangle_{\delta u-\delta d}$ | $x^2(h-\bar h)$，同位旋横向极化价组合二阶矩 |
+
+局域算符含 $n$ 个协变导数，取 twist-2 所需的对称化与去迹投影。$M_1$ 的前向约化矩阵元分别为 $A_{20}^{u-d},\widetilde A_{20}^{u-d},A_{T20}^{u-d}$，$M_2$ 对应下标 $30$。非单态矢量荷与轴荷在这里的流定义下不随 $\mu_F$ 跑动；张量荷和高阶矩须注明尺度与方案。在等轻夸克质量的同位旋极限，$u-d$ 的 disconnected 项抵消，因此目前的 connected 味差可用于比较相应的同位旋量。单导数局域算符及静止核子矩阵元的运动学因子见 [arXiv:2201.00067v1 式 (1)–(6)](https://arxiv.org/pdf/2201.00067v1)。负 $x$ 延拓见 [Diehl 式 (21)](https://arxiv.org/pdf/hep-ph/0307382)。
+
+采用本项目的 Fourier 相位，光锥 Ioffe-time 分布满足
+
+$$
+\begin{aligned}
+I_\Gamma(\lambda,\mu_F)&=\int_{-1}^{1}dx\,e^{-ix\lambda}F_\Gamma(x,\mu_F)
+ =\sum_{n=0}^{\infty}\frac{(-i\lambda)^n}{n!}M_{n,\Gamma}(0,1;\mu_F),\\
+M_{n,\Gamma}(0,1;\mu_F)&=i^n\left.\partial_\lambda^n I_\Gamma(\lambda,\mu_F)\right|_{\lambda=0}.
+\end{aligned}
+$$
+
+所以 $M_0=\operatorname{Re}I_\Gamma(0)$、$M_1=-\partial_\lambda\operatorname{Im}I_\Gamma(0)$、$M_2=-\partial_\lambda^2\operatorname{Re}I_\Gamma(0)$。这个导数关系适用于光锥 $I_\Gamma$。有限 $P_z$ 的空间矩阵元还含随 $z$ 变化的短距系数 $C_{n,\Gamma}(z,\mu_F)$ 及幂修正。若从坐标空间直接拟合矩，需要在短距 OPE 中拟合这些系数乘以目标矩，并处理归一化和有限动量。本文下表从匹配后的 PDF 积分得到。
+
+### 18.2 格点输入、外推与逐样本积分
+
+输入为三个 ensemble 的 HYP3D5 connected $u-d$。共同设置为 adjacent self ratio 加 $0.60\,\mathrm{fm}$ anchor 的 AIC 裸量，各通道独立的 hybrid RGR+LRR 重整化，$\mu_{\mathrm{ref}}=\mu_F=2\,\mathrm{GeV}$、$z_1=0.225\,\mathrm{fm}$、$z_s=0.25\,\mathrm{fm}$ 和 $\lambda_{\rm FT}=100$。先在共同因子化尺度逐样本恢复 $g_\Gamma^R=Z_\Gamma\operatorname{Re}M_B(P_z=0,z=0)$。每个极化的联合外推输入为 C24P29 的 $P=3,4$，E32P29 与 F32P30 各 $P=3,4,5$，共八组。各组使用配对的 2,000 条 bootstrap；$m_\pi\simeq0.29$–$0.30\,\mathrm{GeV}$，本轮未做物理轻夸克质量及无限体积外推。[Unpolarized 与 transversity 上游](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_RGR_LRR_P345_Lightcone_20261201/README.md) · [Helicity 上游及 NNPDF 坐标伪数据](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/README.md)
+
+在每个有符号 $x$ 点用八组数据的完整协方差做 GLS。令 $A=(a/0.10\,\mathrm{fm})^2$、$B=(P_z/2\,\mathrm{GeV})^2$，
+
+$$
+F_\Gamma(x;a,P_z)=F_{\Gamma,0}(x)+A f(x)+ABh(x)
++\frac{g_0(x)+Ag_2(x)}{B}.
+$$
+
+取截距 $F_{\Gamma,0}$ 作为连续与无穷动量极限。五参数模型含 $g_2$，四参数模型固定 $g_2=0$。外推未施加积分和规则。读 `restored_full5_parameter_boot[...,0]` 或 `restored_full4_parameter_boot[...,0]` 得到形状为 `(2000,196)` 的 PDF；每条行在同一正向 $|x|$ 网格内折叠正负 $x$，用 Simpson 积分，然后取样本均值和 SD。这样保留各 $x$ 及正负半轴的相关性。输入为 $F$，画图所用的 $xF$ 已含一个 $x$ 权重。局域荷已经乘回，积分时直接使用保存的 `restored` 数据。[外推模型与文件格式](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_Continuum_InfiniteMomentum_P345_20261202/README.md) · [外推形式 arXiv:2208.08008v2](https://arxiv.org/abs/2208.08008v2)
+
+以下示例从 `BASE` 读取截距并复算格点表。对有符号 PDF，$F_\Gamma(-x)$ 已包含 $s_\Gamma$，折叠时只再乘 $(-1)^n$。
+
+~~~python
+from pathlib import Path
+
+import numpy as np
+from scipy.integrate import simpson
+
+base = Path("/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/"
+            "Constant_Anchor075_P34_AllStages_20261122")
+continuum = base / "AIC_Continuum_InfiniteMomentum_P345_20261202"
+paths = {
+    "unpolarized": continuum / "unpolarized_continuum.npz",
+    "helicity": base / ("Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/"
+                        "05_continuum_moments/helicity_continuum.npz"),
+    "transversity": continuum / "transversity_continuum.npz",
+}
+
+for channel, path in paths.items():
+    with np.load(path, allow_pickle=False) as data:
+        x = data["x"]
+        positive = x > 0
+        xp = x[positive]
+        np.testing.assert_allclose(xp, -x[x < 0][::-1])
+        for fit in ("full5", "full4"):
+            f = data[f"restored_{fit}_parameter_boot"][..., 0]
+            q, reflected = f[:, positive], f[:, x < 0][:, ::-1]
+            for upper in (0.99, 0.80):
+                keep = xp <= upper + 1e-10
+                moments = np.column_stack([
+                    simpson(xp[keep]**n * (q[:, keep] + (-1)**n * reflected[:, keep]),
+                            x=xp[keep], axis=-1)
+                    for n in range(3)
+                ])
+                print(channel, fit, upper, moments.mean(0), moments.std(0, ddof=1))
+~~~
+
+三份原始数据与 helicity 的归档数表可直接读取。[Unpolarized NPZ](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_Continuum_InfiniteMomentum_P345_20261202/unpolarized_continuum.npz) · [Helicity NPZ](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/05_continuum_moments/helicity_continuum.npz) · [Transversity NPZ](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_Continuum_InfiniteMomentum_P345_20261202/transversity_continuum.npz) · [Helicity moments.csv](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/05_continuum_moments/moments.csv)
+
+### 18.3 同区间与 phenomenological PDFs 比较
+
+统一取 $Q=\mu_F=2\,\mathrm{GeV}$，在 $0.02\le |x|\le0.99$ 上比较格点恢复荷结果与全球拟合的原始幅度。对每个 LHAPDF 成员，分别用 `xfxQ(2,x,2.0)-xfxQ(1,x,2.0)` 和 `xfxQ(-2,x,2.0)-xfxQ(-1,x,2.0)` 得到夸克及反夸克的 $x$ 加权味差，除以 $x$ 后按第 18.1 节折叠。各成员在与格点相同的 $|x|$ 网格上用 Simpson 独立积分，再传播 PDF 成员不确定度。对照表保留各参考在光锥空间的自有幅度，坐标伪数据为画图进行的局域荷对齐不进入积分。
+
+| 极化 | 来源 | $M_0$ | $M_1$ | $M_2$ |
+|---|---|---:|---:|---:|
+| Unpolarized | 格点，五参数 | $0.9532\pm0.0389$ | $0.2557\pm0.0384$ | $0.0834\pm0.0209$ |
+| | 格点，四参数 | $0.9110\pm0.0181$ | $0.3053\pm0.0167$ | $0.0941\pm0.0079$ |
+| | CT18NLO | $0.8166^{+0.0436}_{-0.0319}$ | $0.1531^{+0.0074}_{-0.0059}$ | $0.0543^{+0.0024}_{-0.0020}$ |
+| Helicity | 格点，五参数 | $1.0572\pm0.0376$ | $0.3344\pm0.0321$ | $0.0771\pm0.0189$ |
+| | 格点，四参数 | $1.0471\pm0.0196$ | $0.3809\pm0.0169$ | $0.1031\pm0.0087$ |
+| | NNPDFpol2.0 NLO | $0.9718\pm0.0433$ | $0.1595\pm0.0101$ | $0.06091\pm0.00234$ |
+| Transversity | 格点，五参数 | $1.1484\pm0.0301$ | $0.4034\pm0.0323$ | $0.0924\pm0.0194$ |
+| | 格点，四参数 | $1.1082\pm0.0214$ | $0.4497\pm0.0140$ | $0.1437\pm0.0068$ |
+| | JAMDiFF-23，含格点张量荷约束 | $0.8141\pm0.0774$ | $0.1942\pm0.0209$ | $0.07029\pm0.00556$ |
+| | JAMDiFF-23，`_nolat` | $0.5225\pm0.1097$ | $0.0989\pm0.0307$ | $0.02984\pm0.00902$ |
+
+CT18NLO 用 59 个成员，按 LHAPDF Hessian 处方把原生 90% CL 转为 68.27% CL。NNPDF 用 `NNPDFpol20_nlo_as_01180` 的 100 个统计副本；JAM 用 `JAMDiFF23-transversity_lo` 和 `JAMDiFF23-transversity_lo_nolat` 的 968、974 个非零编号副本。表中这些 replica 参考报告均值与样本 SD；既有参考图可采用分位数带。JAMDiFF 比较使用其 LO 集合，格点 matching 核为一圈，格点演化固定 $n_f=3$，参考保留各自的微扰设定。含格点荷的 JAM 结果用于对照时应保留其约束来源。[CT18NLO arXiv:1908.11394](https://arxiv.org/abs/1908.11394) · [NNPDFpol2.0 NLO 网格](https://lhapdfsets.web.cern.ch/current/NNPDFpol20_nlo_as_01180.tar.gz) · [JAMDiFF-23 网格](https://github.com/QCDHUB/transversity2025) · [JAM 分析 arXiv:2308.14857](https://arxiv.org/abs/2308.14857)
+
+五参数格点的 $M_1$ 在三个通道分别约为同区间 CT18、NNPDF 和含格点荷约束的 JAM 中心值的 $1.67,\ 2.10,\ 2.08$ 倍。改用四参数后，三个 $M_1$ 分别上移 $0.0496\pm0.0316,\ 0.0465\pm0.0278,\ 0.0462\pm0.0297$，误差取同一 bootstrap 行逐项相减后的 SD。现有误差仅包含抽样涨落。
+
+### 18.4 端点敏感性与完整矩的对照
+
+保持 $x_{\min}=0.02$，将 $x_{\max}$ 从 $0.99$ 降至 $0.80$。下表对五参数格点结果逐样本计算 $\Delta M_2=M_2(0.02,0.80)-M_2(0.02,0.99)$。
+
+| 极化 | 格点 $M_2(0.02,0.80)$ | 格点配对 $\Delta M_2$ | 参考 $M_2(0.02,0.80)$ |
+|---|---:|---:|---:|
+| Unpolarized | $0.1062\pm0.0145$ | $+0.0228\pm0.0109$ | CT18NLO $0.05366^{+0.00237}_{-0.00194}$ |
+| Helicity | $0.1188\pm0.0126$ | $+0.0417\pm0.0102$ | NNPDF $0.06049\pm0.00234$ |
+| Transversity | $0.1438\pm0.0105$ | $+0.0514\pm0.0118$ | JAM 含格点荷 $0.06928\pm0.00532$，`_nolat` $0.02971\pm0.00882$ |
+
+格点五参数外推的 $0.80<|x|\le0.99$ 部分对 $M_2$ 给出净负贡献；同一区段的参考贡献约 $0.0001$–$0.0010$，为正。配对变化量保留两个区间的相关性，表明大 $|x|$ 的处理对当前 $M_2$ 尤其重要。小 $|x|$ 缺口则在 $M_0$ 上影响最直接。下表用分段 Gauss–Legendre 在 $\ln x$ 上积分参考网格，正半轴下限取对应 LHAPDF 网格的 $x_{\min}^{\rm grid}$，上限为 1。每段 12 点，64 和 128 段所得逐成员各矩的最大绝对差小于 $5.1\times10^{-6}$。
+
+| 参考 | $x_{\min}^{\rm grid}$ | 近全域 $M_0$ | 近全域 $M_1$ | 近全域 $M_2$ |
+|---|---:|---:|---:|---:|
+| CT18NLO | $10^{-9}$ | $1.00000^{+0.00002}_{-0.00005}$ | $0.15383^{+0.00794}_{-0.00637}$ | $0.05428^{+0.00240}_{-0.00196}$ |
+| NNPDFpol2.0 NLO | $10^{-9}$ | $1.27532\pm0.00109$ | $0.15906\pm0.01088$ | $0.06093\pm0.00234$ |
+| JAMDiFF-23，含格点张量荷约束 | $10^{-6}$ | $0.91027\pm0.02320$ | $0.19380\pm0.02118$ | $0.07030\pm0.00556$ |
+| JAMDiFF-23，`_nolat` | $10^{-6}$ | $0.52106\pm0.11543$ | $0.09918\pm0.03117$ | $0.02985\pm0.00902$ |
+
+CT18 近全域 $M_0$ 的微小数值离散来自网格表示，价数和规则的物理值为 1。NNPDF 的近全域 $M_0$ 比同区间值高约 0.304，说明用截断积分检验局域轴荷时，小 $x$ 的覆盖至关重要。当前格点数据从 $|x|=0.02$ 开始，近全域表仅对参考求值。格点截断矩与局域荷的闭合仍取决于端点缺口，以及尾部、matching 尺度下限和外推。用参考 PDF 填补格点缺口会引入额外的形状假设，本节将参考近全域积分单独列出。
+
+作为独立的局域算符对照，arXiv:2201.00067v1 表 3 在 $\overline{\mathrm{MS}}$、$2\,\mathrm{GeV}$ 给出下列完整 $M_1$。第一括号为统计误差，第二括号估计残余激发态污染；NME 21 为该文的 preliminary 结果。其手征及有限体积处理与本节重构不同，数值应与完整矩比较。[原文表 3 及 Fig. 4](https://arxiv.org/pdf/2201.00067v1)
+
+| 局域 $M_1$ | PNDME 20 | NME 21 |
+|---|---:|---:|
+| Unpolarized | $0.173(14)(07)$ | $0.156(12)(20)$ |
+| Helicity | $0.213(15)(22)$ | $0.185(12)(20)$ |
+| Transversity | $0.208(19)(24)$ | $0.209(15)(20)$ |
+
+三个通道的上游 $Z_R$ 拟合均未通过质量门。Helicity 的 E32P29、F32P30 $P=3$，以及 transversity 的三个 $P=3$ 和 F32P30 $P=4$ 的尾部 $Q<10^{-6}$，这些输入仍按既定动量组合保留。Transversity 投影相对符号有待独立复核，E32P29 局域 $Z$ 沿用历史值。当前矩用于检验 PDF 重构及系统敏感性。表中格点误差只传播已有 bootstrap，未合并有限动量、尾部、端点、微扰、体积和手征外推等系统误差。[Unpolarized、transversity 外推诊断](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/AIC_Continuum_InfiniteMomentum_P345_20261202/fit_diagnostics.csv) · [Helicity 外推诊断](/public/group/lqcd/donghx/Diagram_GluonPDF/Quark_PDF/Constant_Anchor075_P34_AllStages_20261122/Helicity_UD_AIC_RGR_LRR_NNPDF_20261202/05_continuum_moments/fit_diagnostics.csv)

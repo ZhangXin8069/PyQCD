@@ -10,25 +10,25 @@ from contract_str import NP_indexes
 
 tail = ",np,vx,wu,om,bdf,hjl,gik,ace->rqzy"
 
-# opt_total = 0.0
-# pyqcd_total = 0.0
-
-# for path_id, index in enumerate(NP_indexes):
-#     print(f"path id = {path_id}")
-#     opt_median, pyqcd_median = check_path(index + tail)
-#     opt_total += opt_median
-#     pyqcd_total += pyqcd_median
-
-# # check_path("nmba,rqfe,vuhg,pwdi,xyjk,zolc,np,vx,wu,om,bdf,hjl,gik,ace->rqzy")
-
-# print(f"total opt_einsum median time: {opt_total:.2f} s")
-# print(f"total pyqcd median time: {pyqcd_total:.2f} s")
-# print(f"total speedup (opt_einsum / pyqcd): {opt_total / pyqcd_total:.2f}x")
-# print("job done")
-
+opt_total = 0.0
+pyqcd_total = 0.0
 
 for path_id, index in enumerate(NP_indexes):
     print(f"path id = {path_id}")
-    check_precision(index + tail)
+    opt_median, pyqcd_median = check_path(index + tail)
+    opt_total += opt_median
+    pyqcd_total += pyqcd_median
 
+# check_path("nmba,rqfe,vuhg,pwdi,xyjk,zolc,np,vx,wu,om,bdf,hjl,gik,ace->rqzy")
+
+print(f"total opt_einsum median time: {opt_total:.2f} s")
+print(f"total pyqcd median time: {pyqcd_total:.2f} s")
+print(f"total speedup (opt_einsum / pyqcd): {opt_total / pyqcd_total:.2f}x")
 print("job done")
+
+
+# for path_id, index in enumerate(NP_indexes):
+#     print(f"path id = {path_id}")
+#     check_precision(index + tail)
+
+# print("job done")
