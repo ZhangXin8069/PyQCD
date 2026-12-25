@@ -28,6 +28,22 @@ metadata:
 | 运行、重跑、失败清理、OPE 命中/重算/load-only、发布竞态、基线一致性和归档 | [`references/runbook.md`](references/runbook.md) |
 | 输入/输出守卫、OPE contract 字段/状态/检查顺序、进度和环境快照 | [`references/guards-and-metadata.md`](references/guards-and-metadata.md) |
 
+## 代码地图与阅读顺序
+
+| 文件 | 职责与入口 |
+|---|---|
+| `pyqcd/pipeline/_config.py` | 默认系综/数据路径、`conf_data_dir`、`get_eigen_path/get_peram_*`/`get_gauge_path` |
+| `pyqcd/pipeline/_run_dir.py` | `reserve_unique_run_dir`：tag 校验与原子唯一目录 |
+| `pyqcd/pipeline/_runner.py` | 兼容调度入口 `make_run_dir`、`step_env`、`step_tmd`、`run_pipeline` |
+| `pyqcd/pipeline/_steps.py` | 9 步完整实现（起因为冻结蒸馏基线，自包含调用 `pyqcd` 子包）、缓存、守卫、绘图/报告 |
+| `pyqcd/pipeline/_tmd9.py` | test9 多动量/极化缓存、contract SHA-256、HDF5 持久化与严格 resume |
+| `pyqcd/pipeline/_validate.py` | `check_raw_data`、`check_input_arrays`、`check_files_existence`、`ProgressLog`/`progress_log` |
+| `pyqcd/pipeline/_gradient_flow_gluon.py` | 梯度流胶子 OPE 单步入口 `run_gradient_flow_gluon_ope` |
+
+首次上手先读 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md)；文件头有逐函数参数/异常/
+持久化契约说明。`_runner.run_pipeline` 与 `_steps.run_pipeline` 签名略有不同，实际全量
+编排委托 `_steps.run_pipeline`。
+
 ## 九步管线
 
 ```text
@@ -73,8 +89,9 @@ python -B -m pyqcd.testing._pipeline_persistence_contract
 
 持久化不变量是：最终数组可读、含 `data`、shape/dtype 符合且非空；原子发布、断点完成门
 以及 `size=1` MPI 的 `recompute_2pt` 透传规则见
-[`references/runbook.md`](references/runbook.md)。`pyqcd.parallel --dry-run` 只证明规划与
-collective preflight，不证明输入存在或计算成功；实现细节转 `pyqcd-infra`。
+[`references/runbook.md`](references/runbook.md)。当前 `pyqcd.parallel` 只做只读资源探测
+（`detect_resources` 等），不做任务调度/collective preflight；后端与 I/O 细节转
+`pyqcd-infra`。
 
 ## OPE 复用硬门
 

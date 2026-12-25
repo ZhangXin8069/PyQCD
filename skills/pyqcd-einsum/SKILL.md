@@ -31,6 +31,26 @@ description: Use when implementing, debugging, or benchmarking pyqcd.einsum agai
 - 只做 API/物理缩并语义时，沿用 `pyqcd-distillation` 与
   `pyqcd-infra`，不要复制其完整规则。
 
+## 代码阅读路径（2026-12-25 补充）
+
+首次上手总览见 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md) 与
+`pyqcd-onboarding/references/module-map.md`；本子系统实现参考（冻结契约）是
+[`pyqcd/einsum/AGENTS.md`](../../pyqcd/einsum/AGENTS.md)。按问题定位：
+
+| 要改/查什么 | 先读文件 |
+|---|---|
+| 公共 API/选路/规划缓存 | `pyqcd/einsum/__init__.py`、`_api.py`、`_expr.py`、`paths.py` |
+| 纯 Python 规划 / 解析 / BLAS 判定 | `_plan_py.py`、`parser.py`、`helpers.py`、`blas.py`、`_pathinfo.py` |
+| 执行/BLAS/缓冲与共享缓存 | `_execute.py`、`_sharing.py`、`_cache.py` |
+| 原生计划字节流与 KUPL/CUDA 绑定 | `_native.py`、`_native_plan.py`、`_kernel_kupl.py`、`_kernel_cuda.py`、`cpp/{kupl,cuda}/einsum/` |
+| 混合精度/特化/低精度/等价映射 | `_mixed.py`、`_specialize.py`、`_low.py`、`_equivalence.py`、`_kernel_force.py` |
+| 配置表/tune/自动 tune/超时 | `_profile_cache.py`、`_autotune.py`、`_tune_runner.py`、`_tune_worker.py`、`_tune_axes.py` |
+| 后端分派/设备探测/线程 | `backends/dispatch.py`、`kupl/`、`cuda/`、`_probe.py`、`_threads.py` |
+
+注意：`_dedicated_step_tables.py`、`_wick_tasklist.py`、`topology_steps_gen.py` 等为
+**生成表/生成脚本**，不要手改数值表；修改生成器后按冻结契约验证。`pyqcd/einsum/AGENTS.md`
+是唯一冻结契约源，代码注释只做导览。
+
 ## 单条方程查询：生产包 vs 测试包（2026-11-12）
 
 **两个入口职责不同，不要混用**：

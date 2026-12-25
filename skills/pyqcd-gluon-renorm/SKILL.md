@@ -78,6 +78,27 @@ $$
 对 link-centered `A_mu` 做 Fourier transform 时，方向 `mu` 单独乘
 `exp(-i p_mu/2)`；不能使用依赖 `p_x+p_y+p_z+p_t` 的 common phase。
 
+## 局域短距 OPE、匹配核与 RGR/LRR（2026-12-25 新增）
+
+`pyqcd.renorm` 新增/强化了从短距系数到一圈匹配核的静态工具（独立实现、不 import
+`refer/`），与既有 `_nnlo`/`_matching`/`_tmdextract` 衔接：
+
+| 能力 | 入口 | 说明 |
+|---|---|---|
+| 自旋 2 局域 OPE | `_gluon_short_distance.gluon_local_spin2_coefficients`、`gluon_local_tensor_projections`、`gluon_local_short_distance_ope`、`gluon_local_zms_reference` | `C_g^{(2)},C_Σ^{(2)}` 表格（T/S/T−S）、`D_T/D_S/D_{T−S}/D_{T+S}` 投影关系、`Z_MS^{norm}=h_OPE/D_A` 与绝对 `h_OPE` |
+| 标量 OPE 与局域混合 | `gluon_local_scalar_coefficients`、`gluon_local_mixing_from_projection` | `C_g^{(0)}=1+a_s C_A(9/2−2L_z)`、`C_m^{(0)}=a_s C_F(L_z−2/3)`；`ζ_eff,T/S/T−S` 公式（具体 `j1,j2` 数值需调用方给） |
+| GF 端点/局域归一化 | `gluon_normalized_endpoint_factor`、`gluon_unpolarized_endpoint_inverse` | `K_g=1−2a_s b1+a_s²(3b1²−2b2)` 及 `K_norm` 显式 `j1,j2` 输入；与 `_nnlo.gluon_endpoint_factor` 一致 |
+| 胶子短距 `C_0` | `gluon_short_distance_c0` | 项目 note 口径 `c0=(5/6)L_z+8/3`、`C_0=1+ā c0`；`0.15 fm,2 GeV,0.296` → `1.4482477114698424` |
+| 一圈匹配核 | `_gluon_matching.gluon_momentum_kernel_gg/gq`、`gluon_coordinate_kernel_gg/gq`、`gluon_ratio_kernel`、`gluon_ratio_kernel_coordinate`、`gluon_hybrid_kernel_addition`、`gluon_direct_kernel_delta` | 统一论文全通道坐标/动量核、项目 `unpolar_c` 核及 direct/hybrid 附加项 |
+| OPE 矩/ratio shift | `gluon_ope_moment_coefficients`、`gluon_ratio_moment_shift`、`gluon_ratio_moment_coefficients`、`lo_splitting_function/delta/moment` | leading-twist 矩、ratio-scheme 分母 shift、LO singlet splitting 与 Mellin 矩 |
+| RGR/LRR | `_gluon_matching.gluon_apv_renormalon_sum`、`singlet_rgr_evolution`、`rgr_natural_scale`；`_gluon_short_distance.gluon_t_minus_s_rgr_reference` | `S_APV(α)`、`P̃₂/A_U/J`、T−S 归一化短距 RGR(+LRR) 参照 |
+
+**两个 C_0 口径不要混用**：历史冻结入口 `pyqcd.renorm._tmdextract.scheme_c0_coefficient`
+（及 `quasi_tmd_pdf` 链）使用旧常数 `3/2`；项目 PDF 的 `unpolar_c` 用常数 `8/3`
+（`gluon_short_distance_c0`）。细节、公式与测试见
+[`references/gluon-short-distance.md`](references/gluon-short-distance.md)；数值契约：
+`pyqcd/testing/_gluon_matching_short_distance_contract.py`（15 用例）。
+
 ## 工作流
 
 1. 冻结 ensemble、gauge action、`beta`、格距、体积、边界、链接方向和 trace
@@ -117,6 +138,11 @@ $$
 | `pyqcd-analysis` | 只绘制已标明状态的 bare/gauge-fixed 结果、归约 ownership 和未闭合 blocker，不把 candidate 重命名。 |
 
 ## 来源与证据上限
+
+首次上手先读 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md)。局域短距 OPE/匹配核
+细节见 [`references/gluon-short-distance.md`](references/gluon-short-distance.md)
+（来源为 2026-12-25 吸收的 `matching_formulas.md`/`matching_formulas_all.tex` 与
+`gradient_flow_gluon.md` 新章节，均为独立实现）。
 
 来源技能冻结于
 `90bcbb8739c80b41a3965f41dab50bdfc9841b16`。详细轴序、公式和 blocker 台账见

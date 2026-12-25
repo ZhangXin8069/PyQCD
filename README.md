@@ -173,6 +173,21 @@ The public surface mirrors `opt_einsum`: `contract`, `contract_path`,
 `contract_expression`, `shared_intermediates`, `PathInfo`, `paths`, `backends`,
 `helpers`, `parser`, `blas`.
 
+### Developer and agent quick start
+
+- New maintainers/agents: start with
+  [`skills/pyqcd-onboarding/SKILL.md`](skills/pyqcd-onboarding/SKILL.md) for the
+  repository/subpackage map, reading order, minimal examples, shared conventions,
+  and test/delivery entry points.
+- Locate a task's implementation via
+  [`references/module-map.md`](skills/pyqcd-onboarding/references/module-map.md)
+  and [`references/api-cheatsheet.md`](skills/pyqcd-onboarding/references/api-cheatsheet.md).
+- Every production module header and public docstring documents its purpose,
+  formulas, axis/unit conventions, parameters/returns and data flow; keep them in
+  sync with code changes.
+- Verification: `python -B -m pyqcd.testing`; single contraction:
+  `python -m pyqcd.einsum.test --equation "<eq>" --shape "<shapes>"`.
+
 ## Performance: measure it, then tune
 
 > **Strongly recommended before production use:**

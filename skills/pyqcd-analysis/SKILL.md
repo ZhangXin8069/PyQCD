@@ -24,6 +24,7 @@ metadata:
   [`references/preprocessing.md`](references/preprocessing.md)。
 - `ratio_3pt` 已实现入口、summation 与 C2+C3 联合拟合的真实状态：
   [`references/three-point-methods.md`](references/three-point-methods.md)。
+- 首次上手/模块地图/常用 API：见 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md)。
 
 ## 模块地图
 
@@ -50,6 +51,9 @@ metadata:
 | 有限横距输入审计 | `pyqcd.testing.tmd.audit_finite_b_inputs` | `python -B -m pyqcd.testing._tmd_physical_contract` |
 | 连通 3pt/2pt ratio | `_correlators.run_3pt_ratio`、`_analyse.ratio_3pt` | `pyqcd.pipeline._steps.step_analysis` |
 | 02_ratio 生产链（OPE/2pt） | `_ratio2pt.run_ratio2pt` | `bash data/from-logs/logs/test0_ratio/run-local.sh`（22 项） |
+| 通用裸拟合契约（物理窗/子窗/AIC/anchor/两态） | `_bare_fit`（`physical_t_separation_interval`、`omission_penalized_aic`、`select_aic_candidates`、`anchor_index`、`adjacent_anchor_factors`、`joint_c2_rational_models` 等） | `python -B -m pyqcd.testing._bare_fit_and_blending_contract` |
+| 前向 Sumratio 差分 AIC | `_bare_sumratio.fit_forward_sumratio_difference`、`physical_tmin`、`sumratio_values`、`forward_difference` | `python -B -m pyqcd.testing._bare_sumratio_contract` |
+| 裸 ratio / 常数窗 / 对称两态 | `_ratio_fit.fit_ratio`、`R_model`、`fit_constant_window` | `_fit_identifiability_contract`、`_fit_status_propagation_contract` |
 
 常用三方向数据结构：
 `<root>/<conf>/Pz<Pz>/{x,y,z,ave}_dir/ratio.npy` 与 `corr2_{dir}.npy`。
@@ -93,6 +97,19 @@ metadata:
 - 若窗口内两通道同为负，先定全局 `sgn*C` 再拟合；不能把拟合盆地跳变当物理信号。
 - 已验证参考：P0 质子 `meff≈1.12 GeV`，P2 约 `1.5–1.56 GeV`；不覆盖的新数据必须
   重新验证，不能套用基准。
+
+## 新增裸拟合契约（2026-12-25）
+
+- `pyqcd/analysis/_bare_fit.py`：`physical_t_separation_interval` 严格 `floor+1`/`ceil−1`；
+  `contiguous_t_windows` 枚举全部连续 T 子窗；`omission_penalized_aic`/`aic_weights`；
+  `select_aic_candidates` 逐行 quality 平均与 fallback 顺序；`anchor_index`/
+  `adjacent_anchor_factors`/`reconstruct_adjacent_amplitudes`；`symmetric_two_state_*`、
+  `joint_c2_rational_*` 与能隙换算。契约：
+  `pyqcd/testing/_bare_fit_and_blending_contract.py`（9 用例）。
+- `pyqcd/analysis/_bare_sumratio.py`：固定 `physical_tmin`、多 cut 的 omission-AIC、
+  逐 replica quality/fallback；契约 `pyqcd/testing/_bare_sumratio_contract.py`。
+- 状态表与产物字段的权威口径仍在 `pyqcd-bare-matrix`；模块头注释、`references/AGENTS.md`
+  与 `skills/pyqcd-onboarding/` 提供代码级阅读路线。
 
 ## 验收与交接
 

@@ -38,9 +38,13 @@ quasi-PDF 或原型。
 | 1. 流化 | `renorm/_gradient_flow.py` | `U` → `V_tau`、流能量 | 形状、幺正性、步长稳定性和流定义一致 |
 | 2. 算符 | `operator/_gluon_ope.py`、`renorm/_tmd.py` | `V_tau` → Clover/对偶场强与 `O` | 端点、路径、Lorentz 指派、颜色闭合 |
 | 3. 外态/断连 | `analysis/_tmd_ratio.py` | `C2`、`Lg`、`C2*Lg` → 真空扣除 ratio、`c0` | 共享组态索引、多个 `t_sep`、平台/协方差证据 |
-| 4. 重整化 | `renorm/_zr.py`、`_hybrid.py` | `c0`/`hB`、soft → `Z_R`、`h_R` | 同流时间/表示/几何的方案和误差已写明 |
-| 5. 提取/匹配 | `renorm/_tmdextract.py`、`_matching.py` | `h_R` → cos/sin quasi、CS、matched PDF | 两个 `Pz`、Fourier 偶奇、`α_s→0` 单位核 |
+| 4. 重整化 | `renorm/_zr.py`、`_hybrid.py`、`_nnlo.py`、`_line_mass.py`、`_tail.py`、`_gluon_short_distance.py` | `c0`/`hB`、soft → `Z_R`、`h_R`、端点/局域短距因子 | 同流时间/表示/几何的方案和误差已写明；`K_norm`/C0 口径与冻结默认值核对 |
+| 5. 提取/匹配 | `renorm/_tmdextract.py`、`_matching.py`、`_gluon_matching.py`、`_gluon_short_distance.py` | `h_R` → cos/sin quasi、CS、matched PDF、局域 OPE/RGR-LRR | 两个 `Pz`、Fourier 偶奇、`α_s→0` 单位核；`unpolar_c`/全通道核按通道表取用 |
 | 6. 连续极限 | `renorm/_extrapolate.py` | 多 `a/Pz/tau/ell` → 外推和误差带 | 协方差/系统窗/有限体积与拟合稳定性 |
+
+首次上手/模块地图先读 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md)；
+2026-12-25 新增的胶子匹配核/局域短距 OPE/RGR-LRR 细节见
+[`pyqcd-gluon-renorm/references/gluon-short-distance.md`](../pyqcd-gluon-renorm/references/gluon-short-distance.md)。
 
 令 `i,j` 为 `z_dir` 之外的两个空间方向，常用算符组合为
 
@@ -94,7 +98,7 @@ smoke/demo 只验证链路或形状；`test9_verify.py` 的 A–E 通过也不�
 
 ## 路由
 
-几何/算法/物理门 → `pyqcd-tmd-algorithm`；规范流和涂抹 → `pyqcd-gauge`；核子算符与
+首次上手/找模块 → `pyqcd-onboarding`；几何/算法/物理门 → `pyqcd-tmd-algorithm`；规范流和涂抹 → `pyqcd-gauge`；核子算符与
 缩并 → `pyqcd-physics-correlator`；统计 → `pyqcd-statistics`；批量运行 →
 `pyqcd-pipeline`；结果报告 → `pyqcd-docs`。连通夸克梯度流准 PDF 链 →
 `pyqcd-quark-pdf`；bare/gauge-fixed gluon 交接 → `pyqcd-gluon-renorm`；显式 legacy

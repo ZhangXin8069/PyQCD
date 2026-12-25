@@ -22,6 +22,30 @@ metadata:
 边界，不把单文件校验或发布后检查扩展解释为锁、完整 ABA 或跨文件线性化保证。数据
 取样与下载只处理体积、来源、完整性和传输，不判断 OPE/ratio 等结果的物理含义。
 
+## 代码地图（先看实现再查契约）
+
+| 文件 | 职责与关键 API |
+|---|---|
+| `pyqcd/tools/_backend.py` | 全局后端/精度状态：`set_backend(name, device=None)`、`get_backend()`、`get_backend_name()`、`set_precision()`、`get_precision()` |
+| `pyqcd/tools/_torch_backend.py` | torch 的 numpy-like 适配层（数组创建/`einsum`/`roll`/`take`/复数精度）；仅 `set_backend('torch')` 后由 `get_backend()` 返回 |
+| `pyqcd/tools/_io.py` | HDF5 主路径 `save_tensor_h5`/`load_tensor_h5`、L.Liu ASCII `write_data_ascii`/`read_data_ascii`、蒸馏二进制 `readin_eigvecs*`/`readin_peram*`/`readin_vdv_all`/`readin_vvv*` |
+| `pyqcd/tools/_base.py` | 通用数组/缓存/切片：`np_broadcast_view`、`cached_contract`、`ArraySlicer`、`levi_civita_tensor`、`creat_mom_list` |
+| `pyqcd/tools/_env.py` | 运行环境快照 `dump_env` |
+| `pyqcd/parallel/_resources.py` | 只读资源探测 `detect_resources`、`cpu_threads`、`gpu_info`、`total_memory_mb`、`free_disk_mb`；**不调度任务/不起子进程**（旧 MPI 任务并行已删除） |
+
+最小示例：
+
+```python
+from pyqcd.tools import set_backend, get_backend, get_backend_name, set_precision
+set_backend("numpy")                 # 或 "cupy"/"torch"（需安装 extra）
+xp = get_backend()
+x = xp.asarray([1.0, 2.0])           # numpy 语义；不要绕过适配层直接 import cupy
+print(get_backend_name(), xp)
+```
+
+首次上手/模块地图见 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md)，API 速查见
+[`pyqcd-onboarding/references/api-cheatsheet.md`](../pyqcd-onboarding/references/api-cheatsheet.md)。
+
 ## 按需参考
 
 | 任务信号 | 必读 reference | 交付对象 |

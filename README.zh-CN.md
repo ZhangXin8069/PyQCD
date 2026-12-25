@@ -161,6 +161,18 @@ c = pe.contract("ij,jk->ik", a, b)      # 等价于 a @ b
 公开接口与 `opt_einsum` 对齐：`contract`、`contract_path`、`contract_expression`、
 `shared_intermediates`、`PathInfo`、`paths`、`backends`、`helpers`、`parser`、`blas`。
 
+### 开发者与 Agent 快速上手
+
+- 首次接手先读 [`skills/pyqcd-onboarding/SKILL.md`](skills/pyqcd-onboarding/SKILL.md)：
+  仓库与 `pyqcd/` 子包地图、按角色的阅读顺序、最小示例、共享约定、测试与交付速查。
+- 需要按任务找文件/API 时看
+  [`references/module-map.md`](skills/pyqcd-onboarding/references/module-map.md) 与
+  [`references/api-cheatsheet.md`](skills/pyqcd-onboarding/references/api-cheatsheet.md)。
+- 生产模块文件头与公开函数 docstring 已写有中文的定位、公式、轴序/单位约定、参数/
+  返回值与数据流说明；修改实现时同步维护。
+- 验证入口：`python -B -m pyqcd.testing`；单条收缩方程：
+  `python -m pyqcd.einsum.test --equation "<eq>" --shape "<shapes>"`。
+
 ## 性能：先实测，再 tune
 
 > **正式使用前强烈建议先跑一次 tune：**

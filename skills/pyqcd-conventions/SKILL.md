@@ -12,6 +12,9 @@ metadata:
 
 # pyqcd-conventions — 物理与数据共享契约
 
+> 首次上手/仓库与模块地图见 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md)；
+> 公共 API 速查见 [`pyqcd-onboarding/references/api-cheatsheet.md`](../pyqcd-onboarding/references/api-cheatsheet.md)。
+
 ## 目的与边界
 
 本技能是 PyQCD 各领域技能共用的“先验契约”：统一记号、轴序、单位、边界条件、
@@ -80,6 +83,17 @@ else:
 蒸馏 vertex/perambulator 产物还必须记录 `lattice_shape=(Lz,Ly,Lx)`、展平顺序、
 `p_basis_sink`、`p_basis_source`、独立的 `q_sink`、Fourier 符号、`Nev` 和组态 ID；
 单独的 perambulator 目录名不能替代这些身份字段。
+
+## 代码注释与文档阅读约定
+
+- 生产模块文件头统一给出：模块定位、物理/数学背景与公式、轴/单位/符号约定、公开 API
+  一览、数据流/上下游、最小示例与注意事项；修改实现时同步更新这些说明。
+- 公开函数/类 docstring 写明参数（类型/形状/单位）、返回值、异常与关键公式；复杂分支
+  使用中文 inline 注释。源码注释是阅读入口，测试契约是行为权威；两者不一致时以测试与
+  实际实现为准，并修正注释。
+- 代码注释与文档均用简体中文（标识符/数学符号除外）；新增技能遵循
+  `skills/AGENTS.md` 的统一入口规范，并在 `skills/README.md` 与 `skills/AGENTS.md`
+  注册。
 
 ## 交接格式
 

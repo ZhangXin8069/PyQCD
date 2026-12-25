@@ -57,16 +57,22 @@ zero-dof single-difference。该数字是历史快照；输入或代码变化后
 - `pyqcd.analysis._fitter`：fit、covariance rank、SVD 和 status 传播。
 - `pyqcd.analysis._disconnected.resample` / `cov_mat` / `sem`：统计基元。
 
-这些通用层能承担输入整理、拟合和回归，但当前 PyQCD **没有**以下专用实现：
+2026-12-25 吸收后新增的专用实现（契约见 `pyqcd/testing/`）：
 
-- strict physical `Tmin=floor(threshold/a)+1` 的 bare-matrix contract；
-- forward Sumratio-difference 的 omission-AIC engine；
-- 逐 replica accepted/AIC/min-error/zero-dof fallback envelope；
-- 完整 `M_quality` versus `M_filled` schema 与产品审计器。
+- `pyqcd.analysis._bare_sumratio`：strict `physical_tmin=floor(threshold/a)+1`、
+  `sumratio_values`、`forward_difference`、固定 cut 的 omission-AIC
+  `fit_forward_sumratio_difference` 与逐 replica fallback；
+  契约 `_bare_sumratio_contract.py`。
+- `pyqcd.analysis._bare_fit`：严格开区间 `physical_t_separation_interval`
+  （`floor+1`/`ceil−1`）、全部连续子窗 `contiguous_t_windows`、公共域缺失计数、
+  `omission_penalized_aic`/`aic_weights`、`select_aic_candidates`（quality 平均 +
+  预计算 SD/raw χ²/单点诊断 fallback）、`anchor_index`/`adjacent_anchor_factors`/
+  `reconstruct_adjacent_amplitudes`、`symmetric_two_state_*`、`joint_c2_rational_*`
+  与能隙换算；契约 `_bare_fit_and_blending_contract.py`。
 
-因此不能把通用 `_bare_matrix` 或 `_ratio_fit` 的成功运行写成上述外部产品已迁移。
-若任务要求这些契约，先实现并补 synthetic recovery、fallback-order、rank failure、
-shared-index 和 product audit，再升级状态。
+仍不等价为已迁移的外部产品：逐 observable 的 `M_quality`/`M_filled` 完整产品
+schema、外部产品审计器与真实数据物理验证需要单独接线；本库提供的通用函数可作为
+其计算核心。不能把函数存在或 synthetic 契约通过称为外部 v2 产品已完成迁移。
 
 ## 4. 最小验证命令
 

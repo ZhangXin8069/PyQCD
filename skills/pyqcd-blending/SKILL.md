@@ -149,6 +149,30 @@ momentum-smeared propagator 是不同 artifact。若 blending 内部需要对 ba
 应用 phased-link transformation，该操作属于 basis construction 并必须记录为
 新的 basis ID、参数和 checksum；不能继承 generic source-smearing 的身份。
 
+## BI 异常向量筛选与 Ω 参数（2026-12-25 新增）
+
+HYP 基底在 Blending/BI 区域存在“每 10 向量子块剔除首向量”的修正规则（来源参考
+`blending.md` §5 与 `Blending_fix.py`，本库独立实现于
+`pyqcd.vertex._eigcompress`）：
+
+- 原始 BI 区域 5 大组 × 20 向量，每组 2 个 10 向量子块，各剔除首项共 10 个向量；
+  C24P29（`exact=50`）排除 `50,60,…,140`，保留维数 `650→640`；F32P30
+  （`exact=100`）排除 `100,110,…,190`，保留维数 `400→390`（源汇轴
+  `200→190`、`150→140`）。有效维数 `N_eff=N_exact+90+N_noise`。
+- API：`bi_anomaly_indices(exact)`、`bi_kept_indices(n_total, exact)`、
+  `filter_bi_modes(data, kind, exact)`（`vector` 轴 `-5`/低维 0、`peram` 轴
+  `(-2,-1)`、`gen` 轴 `-1`，返回保留原始顺序的副本）。
+- Ω 权重参数：修正后 `N_sum=[18]*5`、`N_extract=[9]*5`，每子块抽样空间
+  `D_ℓ=N_eigen/2`（C24P29 `[50,100,150,250,400]`；F32P30
+  `[50,50,100,100,200,200,300,300,400,400]`）；`create_omega_accelerate`
+  已有实现支持这些参数（C24P29→`(640,640)`，F32P30→`(390,390)`）。
+- 权重：单指标 `D/9`，同子块对角 `D/9`、非对角 `D(D−1)/(9·8)`；不同子块乘积；
+  noise 空间 `D_noise=3N_L³−N_exact−ΣN_eigen`（C24 39522、F32 96104），
+  对角 `D_noise/N_noise`、非对角 `D_noise(D_noise−1)/(N_noise(N_noise−1))`。
+- 契约：`pyqcd/testing/_bare_fit_and_blending_contract.py`（BI 索引/轴筛选与
+  Ω 形状/权重断言）。详细公式与数据接口见
+  [`references/bi-anomaly-and-omega.md`](references/bi-anomaly-and-omega.md)。
+
 ## 最小工作流
 
 1. 冻结 global $V_3$、$N_{\rm ev}$、$N_{\rm st}$、noise ensemble、dilution
@@ -200,6 +224,9 @@ momentum-smeared propagator 是不同 artifact。若 blending 内部需要对 ba
 | `pyqcd-momentum-smear` | 仅在显式 basis callback 处会合；保持独立 artifact ID，禁止 field 直接传递 |
 
 ## 来源与证据边界
+
+首次上手见 [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md)；BI/Ω 的详细映射见
+[`references/bi-anomaly-and-omega.md`](references/bi-anomaly-and-omega.md)。
 
 改写来源：
 `skills/LQCD_Skills/skills/pyquda_blending/`，来源快照提交

@@ -38,6 +38,8 @@ f_{g/N}^{[\Gamma]}(x,\boldsymbol b_\perp;\mu,\zeta)
 | `C2*Lg`、soft/Z_R、CS、匹配、外推 | [`references/renormalization.md`](references/renormalization.md) | 重整化与提取方案 |
 | 状态升级、门控顺序、失败边界 | [`references/validation.md`](references/validation.md) | 可审计的验收矩阵 |
 | 真实 GPU 生产、CUDA 设备映射、C2/1D/2D OPE 批次与成本 | [`references/gpu-production.md`](references/gpu-production.md) | 可复现运行与资源证据 |
+| 首次上手/模块地图/最小 API | [`pyqcd-onboarding`](../pyqcd-onboarding/SKILL.md) | 代码阅读路径与示例 |
+| 胶子局域短距 OPE/匹配核/RGR-LRR 实现 | [`pyqcd-gluon-renorm/references/gluon-short-distance.md`](../pyqcd-gluon-renorm/references/gluon-short-distance.md) | 短距系数与匹配核映射 |
 
 不涉及对应模式时只读相关 reference；跨层任务依次读取 geometry → renormalization →
 validation。涉及真实 GPU、长批次缓存、断点恢复或本机设备映射时，先读
@@ -96,7 +98,9 @@ P400 晚 `t_sep` 达 5.7σ（unpolarized），P000/P200 小于 0.2σ，跨约定
 4. 软因子：独立计算同表示、同几何、同流时间的真空对象。
 5. 外态：保存逐组态 `C2`、`Lg`、`C2*Lg`，做真空扣除和多个 `t_sep` 平台。
 6. 统计：对 `z/b/ell/tau/±z/Pz` 使用共享索引的 block-jackknife/bootstrap。
-7. 重整化：按明确方案应用 soft、短距比值、Z_R/混合和流到 MS 的系数。
+7. 重整化：按明确方案应用 soft、短距比值、Z_R/混合和流到 MS 的系数
+   （局域短距 OPE/端点/匹配核见 `renorm/_gluon_short_distance.py`、`_gluon_matching.py`；
+   既有冻结入口与 golden 契约不得静默改写）。
 8. 提取：按已证明的偶奇性质做 cos/sin 或复 Fourier，再用两动量提取 CS/匹配。
 9. 外推：检查 `ell`、`tau→0`、`Pz→∞`、`a→0`、体积和拟合窗，分离统计/系统误差。
 10. 归档：HDF5/JSON 保存数组、维度、单位、参数、seed、命令、版本和每个门的结果；
@@ -140,5 +144,5 @@ quasi-PDF 原型”“带 staple 的裸准关联函数”或“接口/测试骨�
   `pyqcd-physics-correlator`；传播子与顺序源 → `pyqcd-propagator`。
 - 重采样、协方差和窗口 → `pyqcd-statistics`；批量运行/IO/后端 → `pyqcd-pipeline` /
   `pyqcd-infra`；结果成文 → `pyqcd-docs`。
-- 六步物理链和现有入口地图 → `pyqcd-tmd-chain`；本技能只在实现契约、几何边界或
-  物理验收需要时被调用。
+- 六步物理链和现有入口地图 → `pyqcd-tmd-chain`；首次上手/代码阅读路线 →
+  `pyqcd-onboarding`；本技能只在实现契约、几何边界或物理验收需要时被调用。

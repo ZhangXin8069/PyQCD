@@ -2,7 +2,7 @@
 
 本文件管理 `/root/PyQCD/skills` 下由当前用户维护的 PyQCD 领域技能。直接技能目录和
 入口链接以 [`README.md`](README.md) 为发现目录；本文件维护职责边界、调用关系和共同
-约定。上层项目运行命令与物理研究背景见 `/root/PyQCD/AGENTS.md`。
+约定。上层项目运行命令与物理研究背景见 `/root/PyQCD/AGENTS.md`；首次上手先读 `pyqcd-onboarding`。
 
 ## 技能注册表
 
@@ -21,6 +21,7 @@
 | `pyqcd-tmd-chain` | 梯度流胶子 TMD-PDF 的端到端导航 | 全链规划、阶段关系、状态判断 |
 | `pyqcd-tmd-algorithm` | TMD 几何、重整化、匹配、外推和物理验证门 | 算法实现、staple、soft、CS、匹配 |
 | `pyqcd-momentum-smear` | link-phased Wuppertal、source/sink/sequential one-smear 与相位链 | momentum smearing、boosted source、S-to-S/S-to-P |
+| `pyqcd-onboarding` | 首次上手导航：仓库/模块地图、阅读顺序、最小示例、约定与测试/交付速查 | 新开发者/agent 上手、找模块、快速示例、路线图 |
 | `pyqcd-blending` | 低模加 stochastic complement 的 blended all-to-all 估计量 | blending、elemental、projected perambulator、n_ev/n_st |
 | `pyqcd-enhanced-interpolator` | boosted-hadron 增强内插、Euclidean conjugation 与局部缩并 | kinematic enhancement、gamma_plus、enhanced diquark |
 | `pyqcd-hisq-recover` | staggered/HISQ 到 naive 四旋量存储的 spin lift | HISQ recover、Omega(x)、full-grid、parity |
@@ -45,6 +46,8 @@
 ## 调用链
 
 ```text
+pyqcd-onboarding（入口导航，路由到下列领域技能）
+
 pyqcd-conventions
   |
   +-- pyqcd-physics-correlator
@@ -114,7 +117,7 @@ pyqcd-analysis / pyqcd-tmd-chain / pyqcd-pipeline -> pyqcd-docs
 
 ## 所有权与只读边界
 
-本文件和根 [`README.md`](README.md) 登记 24 个 `pyqcd-*` 领域技能，并单列 `form`
+本文件和根 [`README.md`](README.md) 登记 25 个 `pyqcd-*` 领域技能，并单列 `form`
 运维技能。`LQCD_Skills/` 是外部 submodule；`donghx/`、`sush/` 及其中的
 `sush/AGENTS.md`、`sush/README.md`、`sush/lqcddb` 均属于对应外部来源。本库只读
 借鉴，不修改、不重命名、不更新创建者或目录条目。外来参考代码同样保持只读；需要

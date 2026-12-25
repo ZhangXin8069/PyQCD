@@ -29,6 +29,8 @@ description: Use when a PyQCD task selects a physical Tmin, builds Ratio, Sumrat
   Ratio/Sumratio/Sumratio-difference、AIC、complete bootstrap 和 fallback 的完整定义。
 - 读 [references/status-and-products.md](references/status-and-products.md) 获取
   外部参考产品、PyQCD 当前覆盖、审计字段和验证命令。
+- 读 [references/implementation-map.md](references/implementation-map.md) 获取
+  `_bare_fit.py`/`_bare_sumratio.py`/`_ratio_fit.py` 的函数级映射、契约测试与边界。
 
 ## 最小工作流
 
@@ -75,9 +77,10 @@ description: Use when a PyQCD task selects a physical Tmin, builds Ratio, Sumrat
 |---|---|---|
 | generic ratio / correlated fit | implemented, tested | `pyqcd.analysis._ratio2pt`、`_bare_matrix`、`_fitter` 已实现并有回归 |
 | shared bootstrap index 纪律 | implemented, tested | `pyqcd-statistics` 和 resample 契约已实现 |
-| strict physical `Tmin` gate | implemented, tested | 没有此专用契约 |
-| Sumratio-difference omission AIC | implemented, tested, v2 product closed | 没有专用实现 |
-| complete per-replica quality/fallback envelope | implemented, audited | 没有专用实现 |
+| strict physical `Tmin` gate | implemented, tested | `_bare_sumratio.physical_tmin`、`_bare_fit.physical_t_separation_interval`；契约 `_bare_sumratio_contract`、`_bare_fit_and_blending_contract` |
+| Sumratio-difference omission AIC | implemented, tested, v2 product closed | `_bare_sumratio.fit_forward_sumratio_difference`（`χ²+2k+2N_omit`、逐 replica）；契约 `_bare_sumratio_contract` |
+| complete per-replica quality/fallback envelope | implemented, audited | `_bare_fit.select_aic_candidates`/`aic_weights`/`omission_penalized_aic` 与 `_bare_sumratio` fallback；契约 `_bare_fit_and_blending_contract` |
+| adjacent self-ratio + physical anchor / two-state models | 公式与模型函数 implemented, tested | `_bare_fit.anchor_index`、`adjacent_anchor_factors`、`reconstruct_adjacent_amplitudes`、`symmetric_two_state_*`、`joint_c2_rational_*`、`gap_*`；生产接线/全产品审计待任务声明 |
 | independent physical validation of extracted bare matrix | no | no |
 
 详细状态和产品字段见
@@ -96,6 +99,7 @@ description: Use when a PyQCD task selects a physical Tmin, builds Ratio, Sumrat
 
 ## 来源清单
 
+- `skills/pyqcd-onboarding/SKILL.md`（首次上手/阅读路线）
 - `skills/donghx/fit_bare/SKILL.md`
 - `skills/donghx/fit_bare/references/default-difference-aic.md`
 - `skills/donghx/fit_bare/references/local-products.md`
