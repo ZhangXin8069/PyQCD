@@ -1,0 +1,90 @@
+[日志元数据]
+日志类型: final
+生成时间: 2026-12-25 09:39:36 +0800
+批次: comments-skills-refer-20261225
+主任务: 为 PyQCD 生产源码补充详细注释、丰富 skills、同步参考子库并 push/tag
+触发原因: 任务完成
+摘要: 140 生产源文件中文导读/注释（AST/词法审计仅注释）、新增 pyqcd-onboarding 并丰富 10 技能+README、更新 4 参考子库 gitlink；全量 162 passed/1 skipped/6 既有失败；push main + tag stab62 并远端核验
+Git 根目录: /home/zhangxin/PyQCD
+
+## 关键日志
+### S1 — 参考子库同步
+- 目标: 更新 refer/git-rep submodule 至上游 HEAD 并同步固定 commit 文档
+- 命令/操作: git ls-remote 查询 9 个子库；git fetch/checkout Einsums/MatX；git update-index --cacheinfo 更新 4 个 gitlink；更新 refer/git-rep/README.md；清理陈旧 .git/index.lock
+- 关键输出: PyQCU→404fc2d9、opt_einsum→7d5959b2、Einsums→57ac8cfb、MatX→0fcd3b71；其余 5 个已是最新；Einsums/MatX worktree clean；tag-chain PASS
+- 退出码: 0
+- 证据与判断: git submodule status / git ls-files --stage / git ls-remote 核对；未修改上游源码
+
+### S2 — 生产代码详细注释
+- 目标: 给本库生产代码附上极详细中文注释解释
+- 命令/操作: 8 个并行子任务覆盖 pyqcd 120 py + cpp 20 源文件；统一六段式模块导读 + 公开/私有函数 docstring + inline 注释
+- 关键输出: 140 源文件，+46,976/-2,202 行；133/133 非测试模块有 module docstring；function/class doc 节点 1643→2160
+- 退出码: 0
+- 证据与判断: AST/词法审计 120/120+20/20 code identical；382 py 编译通过；12 子包导入通过；全量回归 162/1/6 与基线失败集合一致
+
+### S3 — skills 丰富与 README 入口
+- 目标: 新增上手技能并丰富现有技能
+- 命令/操作: 新增 pyqcd-onboarding（SKILL+3 refs+AGENTS）；更新 10 个领域技能与 3 篇参考；更新 skills 注册表与中英 README
+- 关键输出: 24 文件，+1,356/-35；frontmatter/相对链接/注册表检查通过；onboarding 示例脚本全部通过
+- 退出码: 0
+- 证据与判断: PYTHONPATH 指向本仓库运行示例成功；form-audit PASS
+
+### S4 — 提交、推送与标签
+- 命令/操作: git commit 5 笔（子库/吸收/日志/注释/skills）；git push origin main；git tag -a stab62；git push origin stab62；ls-remote/tag-chain 复核
+- 关键输出: commits acabea16/7b3de44d/bd96c934/2dee4508/70b4c7d3；stab62 指向 70b4c7d3（tag object fbdbb495…）；origin main/tag 已更新；tag-chain 165 tags PASS
+- 退出码: 0
+- 证据与判断: 本地与远端 ref 哈希一致；工作树提交后干净（本日志 commit 随后单独提交）
+
+## 验证与证据
+- 测试/检查: AST/词法等价审计；382 Python 编译（-W error::SyntaxWarning）；12 子包 import；onboarding 示例脚本；新契约 15+9；全量 python -B -m pyqcd.testing；form-audit；large-file; git diff --check；tag-chain
+- 结果: 全部通过；全量 162 passed/1 skipped/6 failed（6 项既有/环境基线，与改前一致）
+- 未验证项: 原生 cpp 未重新编译（仅注释改动，审计确认代码 token 一致）；既有 einsum/renorm golden 基线失败按要求未修补
+
+## 变更与产物
+- 文件: pyqcd 生产模块 120 py、cpp 20 源文件、skills/**（onboarding+丰富）、README.md/README.zh-CN.md、refer/git-rep 子库 gitlink+README、上一轮吸收模块与契约/文档/日志
+- 产物: docs/absorb_refer_20261225.md；skills/pyqcd-onboarding/**；日志 logs/v2026122505.txt 及本日志；tag stab62
+- 未改动范围: refer 子库上游源码只读；pyqcd/testing 冻结基线未改；einsum 冻结行为未改
+
+## 风险、限制与下一步
+- 风险: 已在注释中登记若干既有实现边界（einsum paths 连字符别名/kupl multiprocess 常量/rank0 padding），未改代码；生成表与测试脚本未重写
+- 阻塞: 无
+- 下一步: 若需修复已登记实现边界，应在解除冻结或新增纯增量入口后按各自契约进行
+
+## 用户输入指令
+给本库的代码附上极为详细的注释解释并丰富skills,方便其他开发者或agent快速理解并上手本库,完成后push~tag
+同时更新参考子库
+汇报进度
+
+## Agent 全文报告
+--- report begin ---
+已完成「给本库代码附上极为详细注释 + 丰富 skills + 更新参考子库 + push~tag」（终态：finished）。
+
+## 改动内容
+1. **生产代码详细注释**（commit `2dee4508`，134 文件，+46,976/-2,202 行）
+   - 覆盖 `pyqcd/` 全部生产模块共 120 个 Python 文件（lattice/tools/gauge/smear/operator/vertex/contraction/analysis/renorm/pipeline/parallel/einsum 手写核心）及 `cpp/kupl`、`cpp/cuda` 20 个 C/C++/CUDA 核心文件。
+   - 每个 Python 模块顶部补齐六段式中文导读（定位、物理/算法与公式、约定/轴序/单位、公开 API、数据流、最小示例、注意事项）；公开函数/类补齐参数形状/单位、返回值、异常与 Notes，复杂路径加 inline 注释；`pyqcd/AGENTS.md` 增加开发者上手入口。
+   - 保留全部既有行为、签名、默认值、预处理指令与冻结契约；仅新增/扩写 docstring 与注释。
+2. **skills 丰富**（commit `70b4c7d3`，24 文件，+1,356/-35）
+   - 新增 `skills/pyqcd-onboarding`（`SKILL.md` + `AGENTS.md` + `references/{module-map,api-cheatsheet,quickstart}.md`），提供仓库/子包地图、按角色阅读顺序、可运行示例、约定、测试与交付速查；已注册到 `skills/README.md` / `skills/AGENTS.md`。
+   - 丰富 10 个领域技能：`pyqcd-analysis`（新增 `_bare_fit`/`_bare_sumratio`/`_ratio_fit` 入口）、`pyqcd-bare-matrix`（新增 `implementation-map.md` 并更新覆盖状态）、`pyqcd-gluon-renorm`（新增 `gluon-short-distance.md`：局域 OPE/匹配核/RGR-LRR）、`pyqcd-blending`（新增 `bi-anomaly-and-omega.md`）、`pyqcd-tmd-chain`、`pyqcd-tmd-algorithm`、`pyqcd-infra`、`pyqcd-pipeline`、`pyqcd-conventions`、`pyqcd-einsum`（代码阅读路径）。
+   - `README.md` / `README.zh-CN.md` 增加开发者/agent 快速上手入口；`skills/README.md` 补齐运维技能表（pypi-release/readthedocs）。
+3. **参考子库更新**（commit `acabea16`）
+   - 更新 `refer/git-rep` 下 `PyQCU`（→`404fc2d9…`）、`opt_einsum`（→`7d5959b2…`）、`Einsums`（→`57ac8cfb…`）、`MatX`（→`0fcd3b71…`）四个 submodule gitlink；`Einsums`/`MatX` 工作树已 fetch+checkout 且保持干净。
+   - `EasyDistillation`/`LQCD_Skills`/`LQCD_Master`/`PyQUDA`/`lamet-agent` 经 `ls-remote` 确认已在各自上游 HEAD；同步更新 `refer/git-rep/README.md` 固定 commit 表（并修正原 lamet/LQCD_Master 记录不一致）。
+   - 清理此前遗留的 0 字节陈旧 `.git/index.lock` 以恢复 push/tag 所需 Git 写入。
+4. **上一轮吸收内容一并入库**（commit `7b3de44d` + log `bd96c934`）
+   - `refer` 新增胶子匹配核/局域短距 OPE/裸拟合/BI 筛选的 3 个新模块与 2 个契约、absorb 报告与 `logs/v2026122505.txt`。
+
+## 推理与验证依据
+- **注释只增不改**：自定义审计脚本对 140 个源文件与编辑前快照逐文件比较——去 docstring 后 120/120 Python AST 完全一致；去注释/空白后 20/20 C/C++ token 完全一致；`git diff --check` 零问题。
+- **语法与导入**：382 个 `pyqcd` Python 文件在 `-W error::SyntaxWarning` 下全部编译通过；12 个子包 `import` 正常。
+- **文档/示例可用性**：`skills/pyqcd-onboarding` 三类参考链接检查通过；onboarding 示例脚本在 `PYTHONPATH` 指向仓库根时全部执行成功（einsum/backend/IO/lattice/gauge/smear/flow/operator/TMD/renorm 新模块/analysis bare-fit/vertex BI/parallel）。
+- **测试**：新契约 `_gluon_matching_short_distance_contract` 15/15 OK、`_bare_fit_and_blending_contract` 9/9 OK；全量 `python -B -m pyqcd.testing` → **162 passed, 1 skipped, 6 failed**，6 项与改前基线完全一致（5 项 einsum 环境 `KernelUnavailableError` + `test_renorm_default_golden_contracts` 既有数值漂移；skipped 为缺 LaTeX `physics.sty`），均与本次纯注释/文档改动无关。
+- **结构与交付门**：`form-audit.sh --strict --quiet` PASS（registered exceptions=18 unexpected=0）；暂存大文件检查 134/134 与 24/24 通过（上限 10,000,000 字节）；`tag-chain.sh --check --remote origin` PASS（165 managed tags）。
+- **Git/远程**：提交链 `acabea16` → `7b3de44d` → `bd96c934` → `2dee4508` → `70b4c7d3`；已 push `main` 至 `origin`（GitLab），创建并推送注解标签 **`stab62`**（前驱 `stab61`，`follow stab61, …; [claude].`）；`git ls-remote` 验证远端 `main=70b4c7d3…`、`stab62^{}=70b4c7d3…` 一致。
+
+## 遗留/说明
+- 注释补全中发现的既有实现边界（如 `pyqcd/einsum/paths.py` 连字符别名实际未注册、`kupl/multiprocess.py` 部分分支引用未定义常量、`_native_plan` rank=0 标量对齐）已据实写入对应模块 docstring；遵守 einsum 冻结契约，未改可执行代码与行为。
+- `einsum` 生成表/测试/benchmark 脚本（13 个文件）保持原样（已有模块文档），未批量重写生成数据。
+- 旧 `.git/index.lock` 删除为恢复用户要求 push/tag 的必要 Git 清理；无其他删除操作。
+--- report end ---

@@ -1255,3 +1255,12 @@
 - 验证: path, size, required sections, conflict markers
 - 批次状态: complete
 
+## comments-skills-refer-20261225 - final - 2026-12-25 09:39:36 +0800
+- 主任务: 为 PyQCD 生产源码补充详细注释、丰富 skills、同步参考子库并 push/tag
+- 日志文件: logs/v2026122509.txt
+- 文件大小: 9379 bytes
+- 触发原因: 任务完成
+- 关键内容: 140 生产源文件中文导读/注释（AST/词法审计仅注释）、新增 pyqcd-onboarding 并丰富 10 技能+README、更新 4 参考子库 gitlink；全量 162 passed/1 skipped/6 既有失败；push main + tag stab62 并远端核验
+- 验证: path, size, required sections, conflict markers
+- 批次状态: complete
+
