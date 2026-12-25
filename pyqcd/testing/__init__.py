@@ -2973,6 +2973,24 @@ def test_nnlo_line_mass_tail_contracts():
     run()
 
 
+def test_gluon_matching_short_distance_contracts():
+    """胶子一圈匹配核、OPE 矩、RGR/LRR 与局域短距 OPE 契约。"""
+    from ._gluon_matching_short_distance_contract import (
+        test_gluon_matching_short_distance_contracts as run,
+    )
+
+    run()
+
+
+def test_bare_fit_and_blending_contracts():
+    """AIC/anchor/两态模型与 Blending BI 异常向量筛选契约。"""
+    from ._bare_fit_and_blending_contract import (
+        test_bare_fit_and_blending_contracts as run,
+    )
+
+    run()
+
+
 def test_production_branch_wiring_contracts():
     """hR_PDF / tmd_matching_hybrid / hR_x / match_one 的新入口接线契约。"""
     from ._production_branch_wiring_contract import (

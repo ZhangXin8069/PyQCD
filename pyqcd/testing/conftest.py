@@ -116,6 +116,8 @@ from pyqcd.testing import (  # noqa: F401
     test_tmd_physical_contracts,
     test_bare_sumratio_contracts,
     test_nnlo_line_mass_tail_contracts,
+    test_gluon_matching_short_distance_contracts,
+    test_bare_fit_and_blending_contracts,
     test_production_branch_wiring_contracts,
     test_renorm_default_golden_contracts,
     test_analysis_safety_contracts,

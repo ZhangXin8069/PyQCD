@@ -87,3 +87,21 @@ arXiv:2006.12370v3 Eq.(22)–(25)。代码为独立实现，不 import refer。
    （`(A₊±A₋)/2` 会差 1 ULP，已实测破坏逐位复现）；仅复幅度才走双通道。
 3. 本契约失败时只有两条路：撤回改动，或显式升版并重算全部下游产物。
    不允许"看起来差不多"放行。
+
+## 胶子 ratio-scheme 匹配核 / 局域短距 OPE / RGR-LRR（吸收 refer 20261225）
+
+| 模块 | 内容 | 顶层入口 |
+|---|---|---|
+| `_gluon_matching.py` | 统一论文胶子一圈坐标/动量空间匹配核（unpolar/helicity/transversity 及附加投影、gq 对称化）、leading-twist OPE 矩与 ratio 分母 shift、LO 单态 splitting、`unpolar_c` ratio 核与 direct/hybrid 附加项、T−S 单态 APV renormalon 和与 RGR 演化 | `gluon_momentum_kernel_gg/gq`、`gluon_coordinate_kernel_gg/gq`、`gluon_ratio_kernel`、`gluon_ope_moment_coefficients`、`lo_splitting_moment`、`gluon_apv_renormalon_sum`、`singlet_rgr_evolution` |
+| `_gluon_short_distance.py` | 局域短距自旋 2 / 标量 OPE 系数与 T/S/T−S 投影关系、`Z_MS` norm/abs、`ζ_eff` 局域混合、归一化 GF 端点因子、胶子短距 `C_0`（含 hybrid 冻结）与 T−S RGR(+LRR) 短距参照 | `gluon_local_spin2_coefficients`、`gluon_local_zms_reference`、`gluon_local_mixing_from_projection`、`gluon_normalized_endpoint_factor`、`gluon_short_distance_c0`、`gluon_t_minus_s_rgr_reference` |
+
+关键不变量（`pyqcd/testing/_gluon_matching_short_distance_contract.py` 15 个用例）：
+- `unpolar_c` 新 ratio 核 `K` 与统一论文 `unpolar_c` 核精确差因子 2，且比旧
+  arXiv:2510.26425v2 式(14) 在 `0<ξ<1` 多 `2(1−ξ)(1+ξ²)`；与旧 `_matching.C_gluon_ratio`
+  的差被契约逐区锁定；
+- 胶子 `C_0` 在 `z_fm=0.15, μ=2 GeV, α_s=0.296` 为 `1.4482477114698424`（项目 PDF 引用
+  的 `1.44825`），旧常数 `3/2` 已被新常数 `8/3` 取代；
+- 局域 OPE `D_T±D_S` 恒等式、`C_{T-S}=(C_T+C_S)/2`、`Z_MS^{norm}=Z_MS^{abs}/D_A`；
+- LO splitting 动量守恒 `P_gg(1)+2 n_f P_qg(1)=0`、`P_gq(1)+P_qq(1)=0`、`P_qq(0)=0`；
+- APV 和 `S_APV` 用收敛级数实现 `Re E_ν(−s)`，与高精度值相差 `<1e-12`。
+默认路径冻结规则不涉及本次新增函数（只加不改既有入口）。

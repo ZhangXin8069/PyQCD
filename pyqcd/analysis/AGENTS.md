@@ -33,3 +33,13 @@ FH 前向差分必须显式零填充（`S(−1)=0`），不能用 `np.roll`：`S
 不是周期量，回绕会把最大 `tsep` 的累加搬到第 0 行（`FH(0)` 从 `R(0,0)` 变成
 `−S(t_max)`，量级差一个 `t_max`）。契约 `_fh_window_contract.FHForwardDifferenceContractTests`
 锁定 `nex=0` 的 `FH(0)=R(0,0)`、`nex>0` 前导行归零、内点等于显式差分。
+
+`_bare_fit.py`（吸收 refer 20261225 的 fit_bare 契约）：与数据无关的拟合构件——
+严格物理时间窗 `physical_t_separation_interval`（`floor+1`/`ceil−1`）、全部连续 T 子窗
+`contiguous_t_windows`、省略惩罚 AIC `omission_penalized_aic`/`aic_weights`、
+逐行 fallback 选择 `select_aic_candidates`（质量平均 + 预计算统计误差 / raw chi2 /
+单点诊断降级）、adjacent+physical anchor 商与重建 `anchor_index` /
+`adjacent_anchor_factors` / `reconstruct_adjacent_amplitudes`、对称展开两态模型与
+联合 C2 有理两态模型及参数计数/能隙换算。契约
+`pyqcd/testing/_bare_fit_and_blending_contract.py`。既有 `_bare_sumratio` 仍专用于
+Sumratio 差分，不改。
