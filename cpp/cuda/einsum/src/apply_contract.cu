@@ -1,3 +1,75 @@
+/*
+ * ============================================================================
+ * apply_contract.cu — CUDA 库的 version-2 执行运行时、compiled context、
+ *                     拓扑描述符/编译期步表入口与 stream/workspace 调度
+ * ============================================================================
+ *
+ * 一、文件职责
+ *   实现冻结 ABI 的数值/编译入口以及扩展拓扑入口：
+ *     * `applyContractQcd`：解析 version-2 计划 -> 解析活表步骤 -> 准备执行
+ *       计划 -> 分派到设备 provider 执行；
+ *     * `applyCompileQcd` / `applyCompiledQcd` / `applyDestroyQcd`：解析一次
+ *       计划并缓存 `ExecutionPlan`/`PreparedStep`/workspace；
+ *     * `qcd_cuda_topology_apply`：接受 version-2 计划或**拓扑描述符**
+ *       （魔数 0x51435444），后者按拓扑摘要与 FNV 指纹查询
+ *       `topology_steps.h` 的编译期步表展开成步骤序列（不做 path 搜索）；
+ *     * `applyContractMpiQcd`：显式 fail-closed stub（返回 1，尚未实现 MPI）；
+ *   数值搬运/归约/GEMM kernel 本身由 `dedicated_apply.cu` 提供的四个内部
+ *   provider 完成（`qcd_cuda_permute/hadamard/reduce/batched_gemm`），本文件
+ *   负责参数校验、布局规划、设备 workspace 管理、stream 并行和结果写回。
+ *
+ * 二、在原生收缩栈中的位置与 Python 对应
+ *   - 共享核心：`plan_core.cpp`（规划）与 `runtime.cpp`（version-2 计划解析）
+ *     直接编译进 CUDA 库；`apply_plan.cu` 提供 `applyPlanQcd`。
+ *   - 扩展入口：`qcd_cuda_dedicated_apply` 在 `dedicated_apply.cu`；四个
+ *     provider 声明于 `einsum_cuda.h`（weak，缺实现时本文件返回 3）。
+ *   - Python 绑定：
+ *       * `pyqcd/einsum/cuda/einsum.pyx`（Cython，`applyPlanQcd` /
+ *         `applyContractQcd` / compiled 三入口 / `contract_plan`）；
+ *       * `pyqcd/einsum/cuda/_program.py::TopologyBinding`（ctypes 绑定
+ *         `qcd_cuda_topology_apply`，流式为默认流 nullptr）；
+ *       * `pyqcd/einsum/_native.py::execute/compile` 与 `_native_plan.py`
+ *         （version-2 计划编解码）；
+ *       * `pyqcd/einsum/_kernel_cuda.py::try_topology_apply` 生成描述符或计划
+ *         并下发；`_kernel_cuda.try_dedicated` 走独立步表入口。
+ *
+ * 三、数据布局 / ABI / 错误码
+ *   - 所有张量指针（`tensors`/`out` 地址表里的值、拓扑入口 `operands`）都是
+ *     **设备指针**；本库不做 host↔device 隐式拷贝（仅最后一步用
+ *     `cudaMemcpyAsync` D2D 写入调用方 out，并在返回前同步）。
+ *   - version-2 计划格式与 KUPL 相同；拓扑描述符布局：8×int32 头
+ *     （magic=0x51435444, version=1, total_bytes, dtype_id, num_inputs,
+ *     num_labels, num_output, reserved=0）、16 字节签名摘要（4×int32 原样
+ *     搬运）、每个操作数的 rank/labels/shape、输出标签；解析要求恰好读完。
+ *   - dtype_id 支持 0..3 四类 IEEE 精度，复数按交错实虚对存放；mixed 伪 dtype
+ *     在此不解释（由 dedicated 入口处理）。`params` 在数值/编译入口只要求
+ *     非空，当前不消费内容。
+ *   - 状态码：0 成功；1 参数/格式/校验失败；2 显存不足；3 内部错误（含 provider
+ *     缺失、CUDA/cuBLAS 非内存错误）；拓扑扩展另用 4
+ *     `QCD_TOPOLOGY_UNSUPPORTED`（描述符/计划超出入口能力、步表缺失或路径
+ *     病态）。任何非 0 返回不保证 out 完整（fail-closed）。
+ *   - 环境变量：`PYQCD_EINSUM_TRACE` 非空打印 trace（值 >=2 开启逐步 CUDA
+ *     event 计时）；`PYQCD_EINSUM_CUDA_STREAMS` 控制 stream pool 上限
+ *     （1..32，实际受 batch/M 可切分单元数与并发上限约束）。
+ *
+ * 四、关键机制与注意事项
+ *   - `CudaWorkspace`：一次性分配单块设备 arena，按“所有步骤输出 + 最大左/
+ *     右 pack + 最大 GEMM 输出”布局；`layout_signature_` 相同且容量足够则
+ *     复用（换拓扑只失效布局签名，不立即 free）；stream/cublasHandle/event
+ *     池只增不减。stream 并行只在单一当前 CUDA device 内（多设备未实现）。
+ *   - `execute_prepared`：按步骤种类调用 provider；GEMM 步骤支持 `batch` 或
+ *     `M` 维切分到多 stream（pack 完成后 event 同步，完成后默认流 wait）；
+ *     pack 恒等时跳过拷贝；输出 permute 单独调用 `qcd_cuda_permute`；最后
+ *     D2D 拷贝到用户 out 并 `cudaDeviceSynchronize`。
+ *   - 拓扑执行本文件内有两层缓存：`TopologyProgram`（静态最近一次字节流）与
+ *     `CudaWorkspace`（布局复用）；`compile_entry` 的 context 则把计划缓存到
+ *     堆对象。所有执行路径都先完成全量校验再启动 kernel。
+ *   - 本文件使用 cuBLAS/cuBLASLt/CUDA runtime API；在 ROCm/DCU（HIP）上的
+ *     兼容由编译工具链提供同名接口，代码里没有 `__HIP__` 条件编译分支；
+ *     对 `cublas*StridedBatched` 返回 NOT_SUPPORTED 的情况由 provider 内的
+ *     cublasLt 回退处理（见 dedicated_apply.cu）。
+ */
+
 #include "einsum_cuda.h"
 #include "einsum_runtime.h"
 
@@ -36,6 +108,10 @@ int32_t position_of(const std::vector<int32_t>& labels, int32_t label) {
     return found == labels.end() ? -1 : static_cast<int32_t>(found - labels.begin());
 }
 
+/* 解析 version-2 字节流（调用共享 `runtime.cpp::parse_execution_plan`），
+ * 并额外要求：至少 1 个输入、至少 1 个步骤、最后一步输出标签必须等于计划
+ * 最终 `output_labels`。空计划/不一致在此即被拒绝（返回 false）。成功时整体
+ * move 到 `*plan`。 */
 bool decode_execution_plan(const void* data, pyqcd_einsum::ExecutionPlan* plan) {
     if (data == nullptr || plan == nullptr) {
         return false;
@@ -51,6 +127,8 @@ bool decode_execution_plan(const void* data, pyqcd_einsum::ExecutionPlan* plan) 
     return true;
 }
 
+/* 把 ABI 的 int64 地址还原为指针：<=0 视为空，避免把非法负值强转；
+ * 注意设备指针对齐/合法性由后续校验与 runtime 错误处理。 */
 template <typename Type>
 Type* pointer_from_address(long long address) {
     if (address <= 0) {
@@ -90,6 +168,10 @@ bool checked_product(const int64_t* shape, int32_t rank, int64_t* product) {
     return true;
 }
 
+/* 元素字节数（CUDA 侧固定值，不依赖 sizeof 运行期类型）：complex128=16、
+ * complex64=8、float64=8、float32=4；未知 dtype 返回 0（上层据此拒绝）。
+ * `allocation_bytes` 在乘法/尺寸越界时失败并保证空分配至少 1 字节（使
+ * cudaMalloc 参数非零，并由调用方单独判断元素数）。 */
 int64_t dtype_size(int dtype_id) {
     switch (dtype_id) {
         case QCD_DTYPE_COMPLEX128:
@@ -139,6 +221,10 @@ bool target_shape(
     return true;
 }
 
+/* 构造 copy/permute 描述符：输出（目的）轴序为 `destination_labels`，
+ * 源侧按 label 查物理轴。若目的轴在源中不存在或源 extent=1 而目的>1 则
+ * `src_stride=0`（广播）；若两侧 extent 相等则使用连续源步长；其它不等长
+ * 组合拒绝。`spec.elements` 为目标形状元素数（已溢出检查）。 */
 bool make_copy_spec(
     const std::vector<int32_t>& source_labels,
     const std::vector<int64_t>& source_shape,
@@ -178,6 +264,9 @@ bool make_copy_spec(
     return true;
 }
 
+/* 构造逐元素乘描述符：输出形状决定枚举空间；左右分别按输出 label 找源轴，
+ * 轴长相等用连续 stride，源 extent=1（或该侧没有此 label）置 stride=0 广播；
+ * 其它长度冲突返回 false。rank 上限 QCD_CUDA_MAX_RANK。 */
 bool make_hadamard_spec(
     const std::vector<int32_t>& left_labels,
     const std::vector<int64_t>& left_shape,
@@ -232,6 +321,10 @@ bool make_hadamard_spec(
     return true;
 }
 
+/* 构造一元归约描述符：输出的每个 label 必须存在于输入（支持输入 extent=1
+ * -> 输出>1 的广播 stride=0）；输入中不在输出里的轴按输入轴顺序收集为
+ * reduction 轴。最后同时计算 output_elements 与 reduction_elements（溢出
+ * 安全）；任一不合法返回 false。 */
 bool make_reduce_spec(
     const std::vector<int32_t>& input_labels,
     const std::vector<int64_t>& input_shape,
@@ -274,17 +367,25 @@ bool make_reduce_spec(
                            &spec->reduction_elements);
 }
 
+/* 节点元数据（节点编号 0..num_inputs-1 是输入，num_inputs+step 是中间结果）：
+ * `labels` 在输入节点上通常为空，只有 `fixed_labels=true`（步骤输出）才强制
+ * 比较；`shape` 为 CUDA 侧已校验的实际/期望形状。 */
 struct NodeMeta {
     std::vector<int32_t> labels;
     std::vector<int64_t> shape;
     bool fixed_labels = false;
 };
 
+/* 解析后的步骤：`operands` 是节点编号（而非活表位置），`output` 是本步在
+ * node 表中的编号；由 `resolve_plan` 按活表 pop/append 规则映射得到。 */
 struct ResolvedStep {
     std::vector<int32_t> operands;
     int32_t output = -1;
 };
 
+/* 节点形状/标签校验：节点 rank 必须等于期望 labels 数；若节点已固定标签
+ * （中间结果）必须与期望 labels 逐项一致；每个期望 label 在 plan.sizes 中
+ * 合法，节点 extent 必须等于 size 或“节点为 1 且目标>1”的广播情形。 */
 bool validate_operand(
     const pyqcd_einsum::ExecutionPlan& plan,
     const std::vector<NodeMeta>& nodes,
@@ -314,6 +415,13 @@ bool validate_operand(
     return true;
 }
 
+/* 把 ExecutionPlan 的活表位置解析为稳定节点编号：
+ *   - 初始活表 slots[i]=i（输入节点），中间结果节点 id = num_inputs+step；
+ *   - 每步校验 positions 非负/不重复/在活表内，映射成 node id 并逐个
+ *     `validate_operand`；输出节点必须有固定标签与按 sizes 构造的形状；
+ *   - 按降序删除被消费位置，再把新输出节点压入活表；结束时活表必须只剩
+ *     1 个节点。
+ * 返回 false 表示计划结构非法（上层转 INVALID/UNSUPPORTED）。 */
 bool resolve_plan(
     const pyqcd_einsum::ExecutionPlan& plan,
     std::vector<ResolvedStep>* resolved) {
@@ -380,6 +488,9 @@ bool resolve_plan(
     return true;
 }
 
+/* 步骤数值种类：一元纯轴重排（kCopy，仍走 permute provider）、一元归约
+ * （kReduce）、无归约轴的二元逐元素乘（kHadamard）、含归约轴的二元 GEMM。
+ * 注意 kCopy 与 kReduce 都对应 arity=1，区别由输出标签是否消去输入轴决定。 */
 enum class OperationKind {
     kCopy,
     kReduce,
@@ -387,6 +498,16 @@ enum class OperationKind {
     kGemm,
 };
 
+/* 已准备好的设备执行步骤：把高层的标签/形状预先编译成 provider 描述符与
+ * GEMM 尺寸，执行期只按节点数组取指针调用 provider。
+ *   - kCopy: `copy` + output_elements；
+ *   - kReduce: `reduce` + output_elements；
+ *   - kHadamard: `hadamard` + output_elements；
+ *   - kGemm: `left_pack`/`right_pack` 为规范序打包描述符（batch/M/K 与
+ *     batch/N/K），`m/n/k/batch` 为尺寸；`output_permute` 在结果物理轴序
+ *     非规范序时启用；`left_pack_identity`/`right_pack_identity` 表示操作数
+ *     本身已经是所需连续布局，可跳过 pack；
+ *   - `left/right/output` 为节点编号（用于 workspace 输出偏移与依赖）。 */
 struct PreparedStep {
     OperationKind kind = OperationKind::kCopy;
     int32_t left = -1;
@@ -414,6 +535,21 @@ bool same_labels(const std::vector<int32_t>& left, const std::vector<int32_t>& r
     return left == right;
 }
 
+/* 准备一个二元步骤：
+ *   1. 按两侧与输出标签划分：
+ *        batch         = 左右共有且出现在输出中；
+ *        reduction     = 左右共有但不在输出中，**以及**仅出现在一侧且不在
+ *                        输出中的 label（左遍历时加入，右遍历时同样加入）；
+ *        left_free     = 仅左且出现在输出中；
+ *        right_free    = 仅右且出现在输出中；
+ *      随后校验输出每个 label 至少存在于一侧，并构造两侧/输出形状；
+ *   2. 无归约轴 -> kHadamard，只需 left/right/output 描述符；
+ *   3. 有归约轴 -> kGemm：规范 pack 标签 left=[batch,left_free,reduction]，
+ *      right=[batch,right_free,reduction]，canonical 输出=[batch,left_free,
+ *      right_free]；生成 left_pack/right_pack 描述符与 batch/m/n/k；M/N/K/
+ *      batch 必须 <=INT_MAX；
+ *   4. 若 canonical 标签序与输出标签序不同，生成 output_permute 并置
+ *      `permute_output`；最后判定两侧 pack 是否恒等（标签与形状都逐位一致）。 */
 bool prepare_binary(
     const pyqcd_einsum::ExecutionPlan& plan,
     const std::vector<NodeMeta>& nodes,
@@ -536,6 +672,10 @@ bool prepare_binary(
     return true;
 }
 
+/* 逐步骤准备：一元（arity=1）判断是无归约的 kCopy 还是 kReduce（收集输入
+ * 中不在输出里的 label），二元转 `prepare_binary`；同时维护 node 形状表
+ * （输出节点按 plan.sizes 生成形状）。成功返回 true 且 `*prepared` 与步骤
+ * 一一对应；任何布局/尺寸不合法返回 false。 */
 bool prepare_execution(
     const pyqcd_einsum::ExecutionPlan& plan,
     const std::vector<ResolvedStep>& resolved,
@@ -651,6 +791,9 @@ struct TopologyDescriptor {
     std::vector<int32_t> output_labels;
 };
 
+/* FNV-1a 64 位参数与流式哈希器：拓扑描述符指纹与生成端
+ * `pyqcd/einsum/topology_steps_gen.py` 使用同一常数/算法，用于在摘要 key
+ * 基础上二次核对标签结构，防止摘要碰撞或表/代码漂移。 */
 constexpr uint64_t kFnvOffsetBasis = 0xCBF29CE484222325ULL;
 constexpr uint64_t kFnvPrime = 0x100000001B3ULL;
 
@@ -661,6 +804,8 @@ struct FnvHasher {
     }
 };
 
+/* 取 16 字节摘要的前 8 字节按大端解释为 uint64 查找键（与生成端 `table_key`
+ * 读取方式一致）；剩余 8 字节仅用于描述符完整性，不进入 key。 */
 uint64_t topology_key_from_digest(const uint8_t* digest) {
     uint64_t value = 0;
     for (int32_t index = 0; index < 8; ++index) {
@@ -670,7 +815,9 @@ uint64_t topology_key_from_digest(const uint8_t* digest) {
 }
 
 /* 与 `pyqcd/testing` 侧生成脚本同一口径：每个操作数 rank 字节 + 标签字节，
- * 0xFF 分隔后接输出标签。 */
+ * 0xFF 分隔后接输出标签。
+ * 中文：结构指纹（FNV-1a 64），描述符解析后现场重算，与二进制步表记录里的
+ * `fnv` 比对；同时作为 `find_topology_entry` 的匹配条件之一。 */
 uint64_t topology_structure_fingerprint(
     const std::vector<std::vector<int32_t>>& inputs,
     const std::vector<int32_t>& output) {
@@ -688,6 +835,8 @@ uint64_t topology_structure_fingerprint(
     return hasher.state;
 }
 
+/* 在 `kQcdTopoEntries`（按 key 升序）中二分查找；命中 key 后还要求 `fnv`
+ * 指纹相等，否则返回 nullptr（fail closed，防止摘要撞车/表版本不匹配）。 */
 const qcd_topology_entry* find_topology_entry(uint64_t key, uint64_t fingerprint) {
     int32_t low = 0;
     int32_t high = kQcdTopoEntryCount - 1;
@@ -707,6 +856,9 @@ const qcd_topology_entry* find_topology_entry(uint64_t key, uint64_t fingerprint
     return nullptr;
 }
 
+/* 形状判断：data 非空、长度至少 8 个 int32，且首字等于 `0x51435444`
+ * ("DTCQ")。用于与 version-2 计划（magic 0x51434532）区分；注意错误 magic
+ * 一律按“非法计划”处理（随后 decode 失败返回 4）。 */
 bool is_topology_descriptor(const void* data, long long bytes) {
     if (data == nullptr ||
         bytes < static_cast<long long>(kTopologyDescriptorHeaderWords * sizeof(int32_t))) {
@@ -717,6 +869,8 @@ bool is_topology_descriptor(const void* data, long long bytes) {
     return magic == static_cast<int32_t>(kTopologyDescriptorMagic);
 }
 
+/* 拓扑描述符的受限顺序读取器：只读 int32（描述符字段全是 int32 字，
+ * 包括形状 extent），越界返回 false；`at_end()` 要求恰好消费整段字节流。 */
 class DescriptorReader {
   public:
     DescriptorReader(const void* data, long long bytes)
@@ -738,6 +892,17 @@ class DescriptorReader {
     long long offset_ = 0;
 };
 
+/* 解析拓扑描述符（格式见文件头及 `einsum_topology.h`）：
+ *   - 头部 8×int32 校验：version==1、total_bytes==bytes、dtype 在 0..3、
+ *     num_inputs∈[1,64]、num_labels∈[0,200]、num_output∈[0,num_labels]；
+ *     随后 4×int32 摘要原样拷贝为 16 字节 digest，前 8 字节形成查找 key；
+ *   - 每个输入：rank∈[1,QCD_CUDA_MAX_RANK]、labels 合法且该输入内不重复、
+ *     rank 个 extent 均为正（int32）；
+ *   - 标签尺寸推断：同标签在不同操作数中可相等或一侧为 1（1↔N 广播），
+ *     否则冲突失败；解析后所有 label 都必须有 >0 的 size；
+ *   - 输出：num_output 个合法且互异的 label；
+ *   - `DescriptorReader::at_end()` 必须为真（拒绝尾随字节）。
+ * 成功时整体 move 到 `*descriptor`。 */
 bool parse_topology_descriptor(
     const void* data, long long bytes, TopologyDescriptor* descriptor) {
     if (!is_topology_descriptor(data, bytes) || descriptor == nullptr) {
@@ -847,10 +1012,17 @@ bool parse_topology_descriptor(
     return true;
 }
 
+/* 拓扑展开期间的活操作数：只保留标签序列（形状由 descriptor.sizes 推得）。
+ * 位置对 `pairs` 指向 `live` 向量下标，每步先删较大位置再删较小位置，再把
+ * 合并结果追加到末尾（与执行器活表约定一致）。 */
 struct LiveOperand {
     std::vector<int32_t> labels;
 };
 
+/* 计算一步收缩的输出标签（中间体）：保留“最终输出标签”或仍存在于其它活
+ * 操作数的标签；顺序固定为“两侧共有 batch 标签（按左侧顺序）→ 左侧独有 →
+ * 右侧独有”，去重。与 `prepare_binary` 构造规范 pack 序一致，使后续步骤
+ * 更易命中 pack 恒等。最后一步直接用 descriptor.output_labels（由调用方取）。 */
 bool topology_step_output_labels(
     const std::vector<int32_t>& left,
     const std::vector<int32_t>& right,
@@ -919,6 +1091,8 @@ constexpr int64_t kTopologyCostSaturation = int64_t(1) << 62;
  * 被拒条数完全相同（1540/2582），因此判据对阈值取值不敏感。 */
 constexpr int64_t kTopologyOrderTolerance = 8;
 
+/* 拓扑体检用的饱和乘积：对 `labels` 的轴长逐步乘并饱和到
+ * `kTopologyCostSaturation`；任一 extent<=0 返回 0。 */
 int64_t topology_saturating_product(const TopologyDescriptor& descriptor,
                                     const std::vector<int32_t>& labels) {
     int64_t value = 1;
@@ -937,6 +1111,8 @@ int64_t topology_saturating_product(const TopologyDescriptor& descriptor,
 
 /*: 一步二元收缩的乘加数：`prod(左 ∪ 右)`。执行器把它拆成 batch/M/K/N 后正是
  * 这一步的 GEMM 乘加数，因此两条序之间只有「谁和谁先缩」的差异。 */
+/* 单步乘加数：prod(左标签并集 ∪ 右标签并集)，饱和到 cap。对应执行器
+ * batch/M/K/N 拆分后的 GEMM MAC 数（含只在一侧的标签）。 */
 int64_t topology_step_cost(const TopologyDescriptor& descriptor,
                            const std::vector<int32_t>& left,
                            const std::vector<int32_t>& right) {
@@ -958,7 +1134,9 @@ int64_t topology_step_cost(const TopologyDescriptor& descriptor,
 }
 
 /*: 一条位置对序列在**本描述符尺寸**下的总乘加数。标签存活规则与
- * `topology_step_output_labels` 完全一致（最后一步取描述符的输出标签）。 */
+ * `topology_step_output_labels` 完全一致（最后一步取描述符的输出标签）。
+ * 中文：同时校验每步位置范围/不重复；只有最后一步用最终输出标签，其余
+ * 中间输出由 `topology_step_output_labels` 生成。总代价饱和到 cap。 */
 bool topology_order_cost(const TopologyDescriptor& descriptor,
                          const int8_t* pairs, int32_t steps, int64_t* cost) {
     if (pairs == nullptr || steps <= 0 || cost == nullptr) {
@@ -1012,6 +1190,9 @@ bool topology_order_cost(const TopologyDescriptor& descriptor,
 }
 
 /*: 贪心参考序：每步挑「省下内存最多」的一对 —— 判据与 ``opt_einsum`` greedy 的
+ * （中文补充：仅作 topology 表内序的体检尺子，不用于生成生产路径；
+ * 每步选 `size12 - (size1+size2)` 最小者，平局按 size12 较小、再按下标
+ * 顺序；位置对按 Int8 存储，最多支持 127 个活操作数。）
  * ``memory-removed`` 同口径 ``size12 - size1 - size2``（越小越省），并列时先比
  * 并集元素数、再比位置下标。全程只用描述符尺寸，不做任何路径空间搜索。
  *
@@ -1098,6 +1279,9 @@ bool topology_greedy_order(const TopologyDescriptor& descriptor,
 
 /*: 表内序是否还值得执行。无法判定时一律返回 true（保持原行为，由
  * `topology_plan_from_table` 自己的越界/尺寸检查去兜底）。 */
+/* 表内序体检：若表内序代价 <= `kTopologyOrderTolerance(8)` × 引用 greedy 序
+ * 代价则接受；无法计算/饱和/形状不完整时保守返回 true（交由后续检查）。
+ * 病态序返回 false，上层回落通用 version-2 路径（带真实 path 搜索）。 */
 bool topology_order_acceptable(const TopologyDescriptor& descriptor,
                                const qcd_topology_order& order) {
     if (order.pairs == nullptr || order.steps <= 0 ||
@@ -1125,6 +1309,12 @@ bool topology_order_acceptable(const TopologyDescriptor& descriptor,
     return table_cost <= kTopologyOrderTolerance * greedy_cost;
 }
 
+/* 把拓扑步表展开成标准 ExecutionPlan：按 `order.pairs` 的活表位置对逐步
+ * 生成 ExecutionStep（positions、两侧/输出标签及按 sizes 构造的 shape），
+ * 最后一步输出标签强制为 descriptor.output_labels；每步输出元素数不得超过
+ * `kTopologyMaxIntermediateElements(2^31)`，否则失败（UNSUPPORTED）。展开后
+ * 的 plan 走与 version-2 完全相同的 `resolve_plan`/`prepare_execution`/
+ * `execute_prepared`，因此数值口径一致。 */
 bool topology_plan_from_table(
     const TopologyDescriptor& descriptor,
     const qcd_topology_order& order,
@@ -1215,7 +1405,10 @@ bool topology_plan_from_table(
 }
 
 /* 不在语料步表里的拓扑只接受极小的链式收缩（左到右），其余一律 UNSUPPORTED
- * 让上层回落到带真实 path 搜索的通用路径。 */
+ * 让上层回落到带真实 path 搜索的通用路径。
+ * 中文：num_inputs==1 时生成单步一元步骤（positions={0}，输出标签取
+ * descriptor.output_labels）；2..6 输入时生成 `(0,1)` 重复链式位置对，经
+ * `topology_plan_from_table` 展开；超过 6 个输入返回 false。 */
 bool topology_plan_chain(
     const TopologyDescriptor& descriptor, pyqcd_einsum::ExecutionPlan* plan) {
     if (descriptor.num_inputs < 1 || descriptor.num_inputs > 6) {
@@ -1255,6 +1448,10 @@ bool topology_plan_chain(
     return topology_plan_from_table(descriptor, order, plan);
 }
 
+/* 拓扑描述符 -> 执行计划：先由结构指纹查表（`find_topology_entry`）；
+ * 查不到则走 `topology_plan_chain`；查到后检查 order 索引范围、执行
+ * `topology_order_acceptable` 病态体检（失败 reason="order-pathological"），
+ * 再 `topology_plan_from_table`。`reason` 仅用于 trace 诊断。 */
 bool build_topology_plan(
     const TopologyDescriptor& descriptor, pyqcd_einsum::ExecutionPlan* plan,
     const char** reason = nullptr) {
@@ -1288,6 +1485,8 @@ bool build_topology_plan(
     return topology_plan_from_table(descriptor, order, plan);
 }
 
+/* CUDA/cuBLAS 错误映射：成功 0；显存分配失败 2；其他（参数/执行/初始化等）
+ * 统一为内部错误 3。上层入口不在返回值里细分具体 CUDA 错误码。 */
 int map_cuda_error(cudaError_t error) {
     if (error == cudaSuccess) {
         return QCD_STATUS_OK;
@@ -1302,16 +1501,24 @@ int map_cublas_status(cublasStatus_t status) {
     return status == CUBLAS_STATUS_ALLOC_FAILED ? QCD_STATUS_MEMORY : QCD_STATUS_INTERNAL;
 }
 
+/* compiled context 魔数 "QCECONTX"（与 KUPL 的 "QCEKUPLX" 不同，防止跨库
+ * 误解释）；stream 池上限 32（`PYQCD_EINSUM_CUDA_STREAMS` 只能调低/在此范围
+ * 内限制）。`context_lifecycle_mutex` 保护 compile/destroy 与 execute 的并发
+ * 生命周期（execute 持 shared lock，destroy 持 unique lock）。 */
 constexpr uint64_t kCompiledContextMagic = 0x514345434f4e5458ULL;
 constexpr int32_t kMaxCudaStreams = 32;
 std::shared_mutex context_lifecycle_mutex;
 
 // TODO: streams are scoped to one CUDA device; multi-device scheduling is not implemented.
+/* 诊断：`PYQCD_EINSUM_TRACE` 存在即打印基础 trace（首次读取缓存为 static）。 */
 bool trace_enabled() {
     static const bool enabled = std::getenv("PYQCD_EINSUM_TRACE") != nullptr;
     return enabled;
 }
 
+/* 解析 `PYQCD_EINSUM_CUDA_STREAMS`：未设/空/非法/<=0 返回 1；合法值截断到
+ * `kMaxCudaStreams(32)`。实际使用数还要受可切分并行单元数（batch 或 m）
+ * 限制，见 CudaWorkspace::prepare 与 execute_prepared。 */
 int requested_stream_count() {
     const char* value = std::getenv("PYQCD_EINSUM_CUDA_STREAMS");
     if (value == nullptr || *value == '\0') {
@@ -1325,6 +1532,8 @@ int requested_stream_count() {
     return static_cast<int>(std::min<long>(parsed, kMaxCudaStreams));
 }
 
+/* 是否至少有一个 GEMM 步骤（用于决定是否创建 cuBLAS handle；纯 copy/
+ * reduce/hadamard 计划不需要 cuBLAS）。 */
 bool needs_gemm(const std::vector<PreparedStep>& steps) {
     for (const PreparedStep& step : steps) {
         if (step.kind == OperationKind::kGemm) {
@@ -1334,6 +1543,8 @@ bool needs_gemm(const std::vector<PreparedStep>& steps) {
     return false;
 }
 
+/* 在设备 arena 基址上按“元素数 × dtype 字节数”偏移指针；调用前溢出与
+ * 容量由 prepare/调用方保证（不在此处检查 null）。 */
 void* offset_pointer(void* base, int64_t elements, int dtype_id) {
     const int64_t size = dtype_size(dtype_id);
     return static_cast<uint8_t*>(base) + elements * size;
@@ -1342,8 +1553,9 @@ void* offset_pointer(void* base, int64_t elements, int dtype_id) {
 constexpr uint64_t kLayoutFnvOffset = 0xCBF29CE484222325ULL;
 constexpr uint64_t kLayoutFnvPrime = 0x100000001B3ULL;
 
-/* 步骤布局指纹：只覆盖决定 arena 尺寸与偏移的字段。布局相同即可直接复用上一次
- * 的 arena 与偏移表；布局不同但容量够时只重算偏移，不重新分配。 */
+/* 步骤布局指纹：只覆盖决定 arena 尺寸与偏移的字段（步骤种类、output_elements、
+ * m/n/k/batch、是否输出 permute、两侧 pack 恒等标志）。布局相同即可直接
+ * 复用上一次的 arena 与偏移表；布局不同但容量够时只重算偏移，不重新分配。 */
 uint64_t layout_signature_of(const std::vector<PreparedStep>& steps) {
     uint64_t hash = kLayoutFnvOffset;
     const auto mix = [&hash](uint64_t value) {
@@ -1364,6 +1576,17 @@ uint64_t layout_signature_of(const std::vector<PreparedStep>& steps) {
     return hash;
 }
 
+/* 设备 workspace：把一次计划所需的所有显存合并为一块 arena：
+ *   [各步骤输出区（按 PreparedStep 顺序累计 output_elements）]
+ *   [最大 left_pack（batch*m*k）]
+ *   [最大 right_pack（batch*k*n）]
+ *   [最大 gemm_output（batch*m*n，仅输出 permute 时需要）]
+ * 外加最多 32 个非阻塞 stream、每 worker 一个 cuBLAS handle（PointerMode=HOST）、
+ * 记录 pack 完成与各 worker 完成的 event。`prepare` 以
+ * `(initialized_, device, dtype, layout_signature)` 判断复用：签名相同直接
+ * 返回；布局变化但总元素数不超容量时只更新偏移/worker；容量不足才释放并
+ * 重新 cudaMalloc。`invalidate_layout()` 在换计划时让签名失配但保留 arena。
+ * 当前实现未处理跨设备迁移：释放时会切回创建时设备再销毁资源。 */
 class CudaWorkspace {
   public:
     CudaWorkspace() = default;
@@ -1375,7 +1598,15 @@ class CudaWorkspace {
     /* 换一条拓扑只换布局，不换池子：arena 仅在容量不够时才重新 cudaMalloc。
      * `layout_signature_` 是步骤布局的指纹（步种类 + 各步 m/n/k/batch + 中间体
      * 元素数 + pack 恒等标志），布局变了就必须重算偏移；容量不足才扩容。
-     * 这样同一进程里连续跑多条拓扑不再反复 free/alloc，也不再重建 cuBLAS 句柄。 */
+     * 这样同一进程里连续跑多条拓扑不再反复 free/alloc，也不再重建 cuBLAS 句柄。
+     * 中文流程：
+     *   1. 读取当前 device；若 device/dtype 变化或尚未初始化则不可复用；
+     *   2. 汇总 output 前缀偏移、三段 pack 最大元素数、最大并行单元
+     *      `max_batch=max(batch>1?batch:m)`；
+     *   3. 依据环境变量与并发单元决定 wanted_streams，若复用且容量够则只
+     *      调用 ensure_workers 并更新元数据，返回（mallocs=0）；
+     *   4. 否则 release 旧资源、按新布局分配 arena、cudaMalloc、建立 worker，
+     *      失败回滚 release；trace 时打印 elements/streams/mallocs 证据。 */
     int prepare(const std::vector<PreparedStep>& prepared, int dtype_id) {
         int device = -1;
         int status = map_cuda_error(cudaGetDevice(&device));
@@ -1580,7 +1811,11 @@ class CudaWorkspace {
         return QCD_STATUS_OK;
     }
 
-    /* 让流/句柄池至少容纳 wanted 个 worker；只增不减，复用时不重建。 */
+    /* 让流/句柄池至少容纳 wanted 个 worker；只增不减，复用时不重建。
+     * wanted>1 时按槽位补建非阻塞 stream 与 disable-timing event；with_gemm
+     * 时补建 cuBLAS handle 并设 `CUBLAS_POINTER_MODE_HOST`（alpha/beta 是
+     * 主机标量）；wanted==1 不创建额外 stream/event（使用默认流）。
+     * stream_count_ 记录上次需要的 worker 数。 */
     int ensure_workers(int wanted, bool with_gemm) {
         if (wanted < 1) {
             wanted = 1;
@@ -1640,6 +1875,9 @@ class CudaWorkspace {
     /* 计划换了：偏移表作废，但 arena 留着（下一次 prepare 按新布局决定复用或扩容）。 */
     void invalidate_layout() { layout_signature_ = 0; }
 
+    /* 释放全部设备资源：先切回创建时设备（若当前不同）、synchronize，再销毁
+     * event/handle/stream 并 cudaFree arena，最后恢复调用方原设备。析构与
+     * 扩容/报错路径共用；可重复调用（字段清零）。 */
     void release() {
         if (device_ >= 0) {
             int current_device = -1;
@@ -1724,6 +1962,8 @@ class CudaWorkspace {
 };
 
 // ``PYQCD_EINSUM_TRACE=2`` adds per-step CUDA-event timing to the trace output.
+/* 中文：`PYQCD_EINSUM_TRACE` 数值 >=2 时启用逐步 CUDA event 计时（注意会
+ * 插入同步/event 记录，只用于诊断；默认 TRACE=1 只有轻量日志）。 */
 bool step_timing_enabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("PYQCD_EINSUM_TRACE");
@@ -1735,6 +1975,7 @@ bool step_timing_enabled() {
     return enabled;
 }
 
+/* trace 打印用的步骤种类名（copy/reduce/hadamard/gemm；未知返回 "?"）。 */
 const char* operation_kind_name(OperationKind kind) {
     switch (kind) {
         case OperationKind::kCopy:
@@ -1749,6 +1990,27 @@ const char* operation_kind_name(OperationKind kind) {
     return "?";
 }
 
+/* 执行已准备的步骤序列（所有入口的公共内核）：
+ *   1. 校验 workspace/prepared/output，调用 `workspace->prepare` 分配或复用
+ *      arena；建立按节点编号索引的 `nodes` 指针表，输入节点来自 input_data；
+ *   2. 若开启 step timing，为每步创建 start/stop CUDA event；
+ *   3. 逐步分派：
+ *        - kCopy/kReduce/kHadamard：直接调对应 provider（stream=nullptr），
+ *          provider 缺失返回 INTERNAL；
+ *        - kGemm：按 `left_pack_identity/right_pack_identity` 决定是否跳过
+ *          左侧/右侧 `qcd_cuda_permute`；确定 GEMM 输出位置（需要输出
+ *          permute 时写 workspace->gemm_output()，否则直接写步骤输出）；
+ *          若 batch>1 则按 batch 维切分到 workers 个 stream，否则按 m 维
+ *          切分（每 worker 处理一段 m），用 `begin_batch_split`/`end_batch_split`
+ *          通过 pack_event/done_events 与默认流同步；每个 worker 使用自己的
+ *          handle 与 stream 调 `qcd_cuda_batched_gemm`；之后若
+ *          `permute_output` 调 `qcd_cuda_permute` 写到步骤输出；
+ *   4. 任一步失败：同步设备、销毁计时 event 并返回错误（fail-closed）；
+ *   5. 全部完成：把最终节点结果 `cudaMemcpyAsync` D2D 到调用方 output_data，
+ *      然后 `cudaDeviceSynchronize`；trace=2 时打印每步 event 毫秒数（含跳过
+ *      pack 的计数）；销毁 event 返回同步状态。
+ * 注意：当前所有 provider 调用在默认流上用 nullptr；多 stream 只用于 GEMM
+ * 分片，并通过 event 保证 pack 数据可见性与最终汇合。 */
 int execute_prepared(
     const pyqcd_einsum::ExecutionPlan& plan,
     const std::vector<PreparedStep>& prepared,
@@ -1980,6 +2242,11 @@ int execute_prepared(
     return map_cuda_error(sync_error);
 }
 
+/* compiled context 对象（`applyCompileQcd` 返回其堆指针的 int64 表示）：
+ * 缓存解析后的 `ExecutionPlan`、节点解析结果 `resolved`、已准备步骤
+ * `prepared`、复用中的 `CudaWorkspace`，以及串行化执行/释放的互斥量。
+ * 注意 `applyCompileQcd` 只做解析/准备，不分配设备显存；首次 execute 才在
+ * `execute_prepared` 中 prepare workspace。析构时释放 workspace 并清 magic。 */
 struct CompiledContext {
     uint64_t magic = kCompiledContextMagic;
     pyqcd_einsum::ExecutionPlan plan;
@@ -1994,6 +2261,9 @@ struct CompiledContext {
     }
 };
 
+/* 解析并准备一个 context：decode（含最后一步输出标签==output_labels 检查）、
+ * resolve（活表位置->节点 id）、prepare（描述符/GEMM 尺寸/permute）。任一
+ * 失败返回 false，不分配设备内存。 */
 bool initialize_context(const void* plan_data, CompiledContext* context) {
     if (plan_data == nullptr || context == nullptr ||
         !decode_execution_plan(plan_data, &context->plan)) {
@@ -2010,6 +2280,10 @@ bool initialize_context(const void* plan_data, CompiledContext* context) {
     return true;
 }
 
+/* 用 context 执行一次：校验 magic；把 `tensors_address` 指向的 int64 设备地址
+ * 数组（长度 num_inputs）还原成 input_data，`out_address` 指向 int64[1]（设备
+ * 输出地址）；任一指针为空返回 INVALID。持有 context->mutex 串行执行（同一
+ * context 不并发；不同 context 可并行，但共享当前 device）。 */
 int execute_context(
     CompiledContext* context,
     long long tensors_address,
@@ -2042,6 +2316,9 @@ int execute_context(
         context->plan, context->prepared, &context->workspace, input_data, output_data);
 }
 
+/* `applyCompileQcd` 内部：要求 plan/params/out_context 地址非空；解析并准备
+ * context 后把 `unique_ptr::release()` 的堆地址写入 `*out_context`。任何失败
+ * 由 unique_ptr 自动释放，不触碰 destination。`params` 不消费。 */
 int compile_entry(long long plan_address, long long params_address, long long out_context) {
     const void* plan_data = pointer_from_address<const void>(plan_address);
     const int32_t* params = pointer_from_address<const int32_t>(params_address);
@@ -2058,6 +2335,10 @@ int compile_entry(long long plan_address, long long params_address, long long ou
     return QCD_STATUS_OK;
 }
 
+/* `applyContractQcd` 内部：每次建立临时栈上 context，解析/准备后执行；
+ * 与 `applyCompiledQcd` 相比不复用解析结果/workspace——栈上 `CudaWorkspace`
+ * 在函数返回时析构释放 arena/stream/handle（需要跨调用复用请走 compiled
+ * context）。 */
 int contract_entry(long long plan_address, long long tensors_address, long long out_address,
                    long long params_address) {
     const void* plan_data = pointer_from_address<const void>(plan_address);
@@ -2073,6 +2354,9 @@ int contract_entry(long long plan_address, long long tensors_address, long long 
     return execute_context(&context, tensors_address, out_address);
 }
 
+/* `applyCompiledQcd` 内部：shared_lock 保护 context 生命周期，校验 magic 与
+ * params 非空后交给 execute_context；注意 `execute_context` 内部再取
+ * context->mutex（与全局生命周期锁为两把锁）。 */
 int compiled_entry(long long context_address, long long tensors_address, long long out_address,
                    long long params_address) {
     std::shared_lock<std::shared_mutex> lifecycle(context_lifecycle_mutex);
@@ -2085,6 +2369,8 @@ int compiled_entry(long long context_address, long long tensors_address, long lo
     return execute_context(context, tensors_address, out_address);
 }
 
+/* `applyDestroyQcd` 内部：唯一锁下校验 magic、清 magic 并 delete（析构会
+ * 释放 workspace 的设备资源）。空/非法句柄静默返回。 */
 void destroy_entry(long long context_address) {
     std::unique_lock<std::shared_mutex> lifecycle(context_lifecycle_mutex);
     CompiledContext* context = pointer_from_address<CompiledContext>(context_address);
@@ -2095,6 +2381,10 @@ void destroy_entry(long long context_address) {
     delete context;
 }
 
+/* 检查执行所需 provider 是否全部链接可见（它们以 weak 声明在 einsum_cuda.h；
+ * 缺实现时函数指针为 nullptr）。按步骤类型只要求实际会用到的 provider：
+ * copy -> permute；reduce -> reduce；hadamard -> hadamard；gemm -> permute +
+ * batched_gemm。返回 false 时入口返回 INTERNAL(3)，不伪造成功。 */
 bool providers_available(const std::vector<PreparedStep>& prepared) {
     bool needs_permute = false;
     bool needs_reduce = false;
@@ -2123,6 +2413,11 @@ bool providers_available(const std::vector<PreparedStep>& prepared) {
            (!needs_gemm || qcd_cuda_batched_gemm != nullptr);
 }
 
+/* 拓扑入口的进程级缓存：仅保存**最近一次**字节流（原始 plan 或 descriptor
+ * 字节副本）、dtype、解析/准备结果和 workspace；`matches` 用 dtype+长度+
+ * `memcmp` 判断完全命中，未命中的新计划会替换它，但 workspace 只
+ * `invalidate_layout`（arena/stream/handle 复用）。`mutex` 串行化整个
+ * 拓扑调用（load/执行共用），避免缓存在并发调用中被替换。 */
 struct TopologyProgram {
     std::mutex mutex;
     std::vector<uint8_t> bytes;
@@ -2140,6 +2435,11 @@ struct TopologyProgram {
         return std::memcmp(bytes.data(), plan_data, bytes.size()) == 0;
     }
 
+    /* 加载新字节流：若为拓扑描述符，parse -> build_topology_plan（表未命中
+     * 且 arity<=6 时走链式回落）-> ExecutionPlan；否则 decode version-2 计划。
+     * 随后统一 resolve_plan -> prepare_execution -> providers_available；全部
+     * 通过才替换缓存并保存字节副本（供后续 byte-compare），同时使 workspace
+     * 布局签名失效。返回值 0/1/3/4，描述符解析失败/结构不支持为 4。 */
     int load(const void* plan_data, long long plan_len, int requested_dtype) {
         pyqcd_einsum::ExecutionPlan parsed;
         if (is_topology_descriptor(plan_data, plan_len)) {
@@ -2202,6 +2502,8 @@ TopologyProgram& topology_program() {
     return program;
 }
 
+/* 对设备地址 base 加字节偏移 offset（允许 0），检查负偏移与 uintptr 上溢；
+ * 与 `topology_entry` 的 operand_offsets 配套，成功写 `*result`。 */
 bool offset_pointer_checked(
     void* base, long long offset, void** result) {
     const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(base);
@@ -2214,6 +2516,16 @@ bool offset_pointer_checked(
     return true;
 }
 
+/* `qcd_cuda_topology_apply` 内部：
+ *   - 校验 plan/operands/output 非空、plan_len>0、stream==nullptr（不支持
+ *     外部流）、n_operands>0、dtype 0..3；要求头部第 3 个字等于 plan_len
+ *     （version-2 与描述符都在该位置存 total_bytes）；
+ *   - 锁定 `TopologyProgram`；字节流完全命中则直接复用，否则 `load` 并
+ *     处理返回码（1/3/4）；
+ *   - 校验 n_operands == plan.num_inputs，把每个操作数基址 + 可选 offsets
+ *     转为设备指针（空地址/溢出返回 1）；
+ *   - 调 `execute_prepared`（workspace 复用；输出 D2D 拷贝并同步）。
+ * 注意 `dtype_id` 与计划/描述符头 dtype 不一致由 load 返回 1。 */
 int topology_entry(
     const void* plan_data,
     long long plan_len,
@@ -2266,6 +2578,11 @@ int topology_entry(
 
 }  // namespace
 
+/* 冻结导出入口（数值/编译/销毁）：
+ *   - `applyContractQcd`：每次解析+准备，执行后释放临时 workspace；
+ *   - `applyContractMpiQcd`：显式 fail-closed 桩，当前未实现 MPI 分片/collective；
+ *   - `applyCompileQcd` / `applyCompiledQcd` / `applyDestroyQcd`：compiled
+ *     context 生命周期；bad_alloc 映射 2，其它异常映射 3（destroy 吞异常）。 */
 extern "C" QCD_EINSUM_API int applyContractQcd(
     long long plan, long long tensors, long long out, long long params) {
     try {
@@ -2277,6 +2594,9 @@ extern "C" QCD_EINSUM_API int applyContractQcd(
     }
 }
 
+/* MPI 入口占位：与 KUPL 侧不同，CUDA 侧尚未实现 MPI rank 分片/Allreduce；
+ * 按“不假装支持”原则始终返回 QCD_STATUS_INVALID(1)，参数不触碰。上层不得
+ * 把本符号视为可用 MPI 能力；Python 侧也没有绑定它。 */
 extern "C" QCD_EINSUM_API int applyContractMpiQcd(
     long long plan, long long tensors, long long out, long long params) {
     (void)plan;
@@ -2315,6 +2635,9 @@ extern "C" QCD_EINSUM_API void applyDestroyQcd(long long context) {
     }
 }
 
+/* 扩展拓扑入口（`QCD_CUDA_TOPOLOGY_API` = default visibility，由
+ * `libpyqcdeinsum_cuda.so` 导出；Cython 扩展并不绑定它，`cuda/_program.py`
+ * 用 ctypes 按名加载）。异常边界同其他入口；任何非 0 不保证 out 完整。 */
 extern "C" QCD_CUDA_TOPOLOGY_API int qcd_cuda_topology_apply(
     const void* plan,
     long long plan_len,

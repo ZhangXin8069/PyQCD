@@ -54,6 +54,34 @@ kernel_force 强制走 <kernel>"，没强制的写"仅形态匹配，按 generic
 也可用 ``python -m pyqcd.einsum._specialize``，但 runpy 会额外打印一条
 ``found in sys.modules`` 的 RuntimeWarning（``pyqcd.einsum`` 包已先行导入本模块），
 不影响结论与退出码。
+
+API / 数据流速览
+----------------
+* :func:`normalize` 去掉方程中全部空白；:func:`canonical_signature` 把方程压成
+  字母无关的拓扑签名（元组 ``(操作数0, …, 输出)``，广播位恒为 ``-1``），非法输入
+  返回 ``None`` 不抛异常。
+* :func:`match` 先归一化并算签名，再用 :func:`_topology_hit` 以
+  ``(元数, 槽位总数)`` 与摘要查 ``_topology_registry``（wick_12cases 的 8638 条
+  语料）；命中返回拓扑条目（``name="topology:<digest[:8]>"``），未命中返回
+  ``None``。结果（含负结果）缓存在 ``_MATCH_CACHE``，统计读
+  ``_cache.stats()['caches']['specialize.match']``。
+* :func:`announce` / :func:`announce_generic` 负责单语提示输出；执行语义由
+  :func:`_execution_semantics` 结合 ``_api._LAST_KERNEL`` 现场判定，路线名由
+  :func:`executed_path` 从内核模块 ``LAST_INFO['path']`` 读取（模块未加载时不
+  主动 import，退回标签本身）。
+* :func:`describe` 列出语料路径；:func:`_selfcheck` 为人工自检入口（不参与测试
+  注册）。开关 :func:`enabled` 由 ``specialize=`` 参数优先、其次
+  ``PYQCD_EINSUM_SPECIALIZE``、缺省开启。
+
+最小示例::
+
+    from pyqcd.einsum import _specialize
+    _specialize.normalize("ij, jk -> ik")            # 'ij,jk->ik'
+    _specialize.canonical_signature("ij,jk->ik")     # ((0, 1), (1, 2), (0, 2))
+    entry = _specialize.match("ij,jk->ik")           # 命中语料时返回字典，否则 None
+
+边界：匹配只在拓扑签名口径内成立；改字母、空白、等价省略输出不影响命中，
+操作数/轴顺序变化不改变签名定义时按同形处理（等价重排由 ``_equivalence`` 负责）。
 """
 
 from __future__ import annotations
@@ -120,11 +148,41 @@ _CACHE_MISS = object()
 
 
 def normalize(subscripts: str) -> str:
+    """去掉方程字符串中的全部空白（含空格、换行、制表符）。
+
+    参数
+    ----
+    subscripts:
+        原始 einsum 方程文本；调用方保证是 ``str``（内部热路径已先类型判定）。
+
+    返回
+    ----
+    str
+        移除所有空白后的紧凑方程；不改变字符顺序、不解析语法。
+
+    说明
+    ----
+    这是签名与缓存匹配前的统一口径：``"ij, jk -> ik"`` 与 ``"ij,jk->ik"`` 归一化
+    后逐字相同。归一化本身不校验方程合法性，非法输入交给
+    :func:`_signature_of_normalized` 返回 ``None``。
+    """
     return "".join(subscripts.split())
 
 
 def kernel_labels(name: str) -> tuple[str, ...]:
-    """该形态名可用的专用 kernel 标签（按名称里的形态关键词判定）。"""
+    """该形态名可用的专用 kernel 标签（按名称里的形态关键词判定）。
+
+    参数
+    ----
+    name:
+        形态名（例如 ``"kupl_dedicated"`` 或带关键词的拓扑条目名）。
+
+    返回
+    ----
+    tuple[str, ...]
+        按 :data:`_KERNEL_LABELS` 顺序第一个命中的标签元组；当前该表为空，
+        因此总是返回空元组（旧核子专用内核已删除）。
+    """
     for keyword, labels in _KERNEL_LABELS:
         if keyword in name:
             return labels
@@ -214,6 +272,23 @@ def canonical_signature(subscripts: Any) -> tuple | None:
 
     无法解析的方程（类型不对、多重 ``->``、空操作数、非法字符、输出含输入之外或
     重复的指标）返回 ``None``，**不抛异常** —— 调用方据此保持旧的未命中行为。
+
+    参数
+    ----
+    subscripts:
+        任意方程对象；仅 ``str`` 会被解析（其它类型按非法返回 ``None``）。
+
+    返回
+    ----
+    tuple | None
+        成功时为 ``(operand0_ids, operand1_ids, ..., output_ids)`` 的整数元组元组，
+        其中广播省略号统一编码为 ``-1``；非法返回 ``None``。
+
+    说明
+    ----
+    结果经 ``@lru_cache`` 按去空白后的方程缓存（容量 ``_SIGNATURE_CACHE_LIMIT``）；
+    本函数是匹配口径的冻结入口，改动重编号规则会改变生产方程走哪条 specialised
+    路径（见 ``AGENTS.md`` §0）。
     """
     if not isinstance(subscripts, str):
         return None
@@ -294,7 +369,25 @@ _lock = threading.Lock()
 
 
 def enabled(specialize: bool | None = None) -> bool:
-    """判定本次调用是否启用专用路径。"""
+    """判定本次调用是否启用专用路径。
+
+    参数
+    ----
+    specialize:
+        单次调用的显式开关（来自 ``contract(..., specialize=...)``）；
+        ``None`` 表示未指定，按环境变量口径判定。
+
+    返回
+    ----
+    bool
+        显式给定时返回其布尔值；否则读取 ``PYQCD_EINSUM_SPECIALIZE``，去空白
+        小写后属于 ``0/false/off/no`` 时返回 ``False``，缺省开启。
+
+    说明
+    ----
+    优先级为：显式参数 > 环境变量 > 缺省开启。环境变量在**调用时**读取，
+    同进程内修改即时生效；不读写任何模块级开关缓存。
+    """
     if specialize is not None:
         return bool(specialize)
     return os.environ.get(DISABLE_ENV, "1").strip().lower() not in (
@@ -316,6 +409,25 @@ def match(subscripts: str, *, use: bool | None = None) -> Entry | None:
     ``hits/misses/stores/size``。``use`` 为 ``None`` 时跟随总开关
     ``PYQCD_EINSUM_CACHE``；显式 ``use=False`` 表示这一次**既不读也不写**缓存
     （返回值与缓存开启时相同）。非字符串入参直接返回 ``None``，不进缓存。
+
+    参数
+    ----
+    subscripts:
+        待匹配的方程（原始字符串，含空白也可；内部先归一化）。
+    use:
+        缓存总开关三态覆盖；``None`` 跟随环境变量 ``PYQCD_EINSUM_CACHE``，
+        ``False`` 表示本次不读不写 ``_MATCH_CACHE``。
+
+    返回
+    ----
+    Entry | None
+        命中语料时为形态条目字典（含 ``name`` / ``kind`` / ``note`` /
+        ``kernels`` 等），未命中或非法输入返回 ``None``。
+
+    说明
+    ----
+    纯查询，不执行收缩、不修改 ``LAST_INFO``；缓存命中/未命中统计按缓存名
+    ``specialize.match`` 查看。
     """
     if not isinstance(subscripts, str):
         return None
@@ -337,6 +449,18 @@ def executed_path(kernel: str) -> str:
     ——不要再按 ``_kernel_kupl._TOPOLOGY_ROUTE_PATHS`` 去找（该符号已删除）。
     模块不在 ``sys.modules`` 里说明本次没有内核能留下记录（专用内核才 import 它），
     此时直接退回标签，绝不为了读一个提示去 import 原生模块。
+
+    参数
+    ----
+    kernel:
+        attempt 标签（如 ``kupl_topology`` / ``cuda_dedicated``）；空串表示
+        本次没有专用内核尝试。
+
+    返回
+    ----
+    str
+        执行侧真实路线名（``LAST_INFO['path']``，若模块已加载且记录了非空
+        字符串）；否则退回 ``kernel`` 本身（空串仍为空串）。
     """
     if not kernel:
         return ""
@@ -421,6 +545,23 @@ def announce(entry: Entry, kernel: str = "") -> None:
     三个机器段是**稳定部分**，两种语言逐字相同（``_einsum_notice_kernel_label_contract``
     逐字比对这三段）。原先英文标签后面直接拼中文 ``note``，一行里两种语言
     （2026-11-17 用户实测）。
+
+    参数
+    ----
+    entry:
+        :func:`match` 返回的形态条目（需含 ``name`` 及可选 ``note`` /
+        ``note_en`` 文案字段）。
+    kernel:
+        本次实际跑成的 attempt 标签；空串表示未跑成任何专用内核。
+
+    返回
+    ----
+    None（直接向 stdout 打印一行提示；去重状态在模块级 ``_announced``）。
+
+    说明
+    ----
+    受 ``PYQCD_EINSUM_NOTICE`` 总开关控制；``PYQCD_EINSUM_SPECIALIZE_VERBOSE=1``
+    或 :func:`set_detail` 可解除"每形态一次"去重。只做输出，不影响执行结果。
     """
     name = entry.get("name", "unknown")
     # 下面两个 return 都是**抑制**：总开关关闭（``NOTICE_ENV``）/ 同一形态本进程已打过
@@ -471,6 +612,17 @@ def set_language(language: str | None) -> str | None:
     ``PYQCD_EINSUM_LANG``：写环境变量会让同进程后续调用（以及调用方自己的子进程）
     被悄悄改掉语言，而调用方无法预期。传入无法识别的取值（含 ``auto``/``None``）
     即回到"按环境变量"的口径。
+
+    参数
+    ----
+    language:
+        显式语言取值；``zh*`` → 中文、``en*`` → 英文，其它/``None`` 回到
+        环境变量与 locale 判定。
+
+    返回
+    ----
+    str | None
+        设置**之前**的覆盖值（原样返回给调用方以便恢复）。
     """
     global _LANGUAGE_OVERRIDE
     previous = _LANGUAGE_OVERRIDE
@@ -490,6 +642,17 @@ def set_detail(enabled: bool | None) -> bool | None:
     CLI 的 ``--explain true`` / ``--verbose true`` 用它恢复完整提示（包括画像命中时
     那唯一一行之外的解释）；不传或传 ``None`` 时回到环境变量口径，所以调用方不必
     猜"库现在的默认值是什么"。
+
+    参数
+    ----
+    enabled:
+        ``None`` 清除覆盖（回到环境变量口径）；其它值经 ``bool`` 存为显式
+        详解开关。
+
+    返回
+    ----
+    bool | None
+        设置**之前**的覆盖值（``None`` 表示当时未显式设置）。
     """
     global _DETAIL_OVERRIDE
     previous = _DETAIL_OVERRIDE
@@ -498,7 +661,19 @@ def set_detail(enabled: bool | None) -> bool | None:
 
 
 def verbose_enabled() -> bool:
-    """是否**每次**命中都打提示（``VERBOSE_ENV`` 或显式的 :func:`set_detail`）。"""
+    """是否**每次**命中都打提示（``VERBOSE_ENV`` 或显式的 :func:`set_detail`）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        若 :func:`set_detail` 设过显式覆盖，返回该布尔值；否则读
+        ``PYQCD_EINSUM_SPECIALIZE_VERBOSE``，值为 ``1/true/on/yes``（去空白
+        小写）时为 ``True``，缺省关闭。
+    """
     if _DETAIL_OVERRIDE is not None:
         return _DETAIL_OVERRIDE
     return os.environ.get(VERBOSE_ENV, "").strip().lower() in (
@@ -506,7 +681,22 @@ def verbose_enabled() -> bool:
 
 
 def notice_enabled() -> bool:
-    """首次命中提示是否开启（默认开启，``PYQCD_EINSUM_NOTICE=0`` 关闭）。"""
+    """首次命中提示是否开启（默认开启，``PYQCD_EINSUM_NOTICE=0`` 关闭）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        ``PYQCD_EINSUM_NOTICE`` 去空白小写后属于 ``0/false/off/no`` 时为
+        ``False``，缺省 ``"1"`` 时为 ``True``。
+
+    说明
+    ----
+    关闭后会静音 :func:`announce` / :func:`announce_generic`（包括 verbose）。
+    """
     # 关掉提示等于删掉诊断。任何新增的抑制条件都必须同时配一条**反向断言**"该打的
     # 仍然打"：只验"它能沉默"，沉默本身就会把诊断能力一起砍掉（本轮就出现过"默认
     # 路径的通用提示不见了"的疑点，靠反向实测才排除，而不是靠读代码相信它）。
@@ -521,6 +711,18 @@ def notice_language() -> str:
     正文是同一语言**；显式设成 ``en``/``zh`` 时一直用它。都没设时，环境 locale 是
     中文（``zh*``）就说中文，其余（含 ``C``/``C.UTF-8``/``en_US``）说英文——英文
     环境的用户不该在日志里看到中文。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    str
+        ``"zh"`` 或 ``"en"``。优先级：``set_language`` 覆盖 >
+        ``PYQCD_EINSUM_LANG``（``zh*``/``en*``）> ``LC_ALL`` / ``LC_MESSAGES`` /
+        ``LANG`` 中首个非空值（``zh*`` 判中文，其它判英文）；都为空时默认
+        ``"en"``。
     """
     if _LANGUAGE_OVERRIDE is not None:
         return _LANGUAGE_OVERRIDE
@@ -543,6 +745,22 @@ def announce_generic(subscripts: str = "", backend: str = "") -> None:
     走的是通用分步收缩"，并提示可用的加速开关——用户据此能判断自己是否漏掉了
     专用路径。与 :func:`announce` 同口径：整句只用一种语言，``[pyqcd.einsum]``
     前缀与方程/命令名是两种语言共有的稳定部分。
+
+    参数
+    ----
+    subscripts:
+        当前方程字符串（可空；非空时附在提示中便于定位）。
+    backend:
+        当前后端名（可空；非空时附 ``backend=...``）。
+
+    返回
+    ----
+    None（直接打印一行提示到 stdout）。
+
+    说明
+    ----
+    每个进程只打一次（去重键 ``__generic__``，受 :func:`verbose_enabled` 解除
+    去重）；总开关关闭或同一进程已打过时静默返回。
     """
     if not notice_enabled():
         return
@@ -579,6 +797,18 @@ def describe(limit: int | None = None) -> list[tuple[str, str, str]]:
     数据源是 wick_12cases 语料本身（8638 条），每条给出真实方程写法；
     名字用该路径的拓扑摘要前 8 位，与运行时提示里打印的完全一致。
     ``limit`` 只截断返回条数，不影响索引。
+
+    参数
+    ----
+    limit:
+        最多返回的条目数；``None`` 表示返回全部语料条目。
+
+    返回
+    ----
+    list[tuple[str, str, str]]
+        每项 ``(name, kind, subscripts)``，``name`` 形如
+        ``"topology:<摘要前8位>"``，``kind`` 恒为 ``"kernel(topology)"``；
+        按语料任务顺序排列。非法签名的语料条目被跳过。
     """
     from . import _wick_tasklist as tasklist
 
@@ -602,6 +832,19 @@ def _selfcheck() -> int:
     failures: list[str] = []
 
     def check(label: str, condition: bool) -> None:
+        """打印单项自检结果；条件不成立时记录到 ``failures``。
+
+        参数
+        ----
+        label:
+            自检项描述文本（打印在 ok/FAIL 后）。
+        condition:
+            断言是否为真；假时追加到外层 ``failures`` 列表。
+
+        返回
+        ----
+        None（仅打印并记账，不抛出）。
+        """
         print(f"  {'ok  ' if condition else 'FAIL'} {label}")
         if not condition:
             failures.append(label)
@@ -658,6 +901,21 @@ def _selfcheck() -> int:
     letters = string.ascii_letters
 
     def renamed(subscripts: str, shift: int = 7) -> str:
+        """把方程中所有合法指标字母按字母表循环平移 ``shift`` 位（生成改名变体）。
+
+        参数
+        ----
+        subscripts:
+            原方程字符串。
+        shift:
+            字母表 ``a-zA-Z`` 上的循环偏移量（默认 7）。
+
+        返回
+        ----
+        str
+            仅替换 ``_LABELS`` 内字母、其余字符（标点）原样保留的改名方程；
+            用于验证拓扑签名与字母名无关。
+        """
         table = str.maketrans({
             label: letters[(letters.index(label) + shift) % len(letters)]
             for label in set(subscripts) if label in _LABELS})

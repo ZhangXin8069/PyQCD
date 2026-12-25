@@ -132,6 +132,24 @@
  * 可多线程并发调用。GEMM 线程数由 BLAS 运行时决定。
  */
 
+/*
+ * 补充（原生栈位置 / Python 对应 / 注意事项）：
+ *   - 实现位于 `src/dedicated_apply.cpp`（KUPL）与
+ *     `cpp/cuda/einsum/src/dedicated_apply.cu`（CUDA）；两者消费同一份 v1
+ *     步表字节流，格式与校验口径逐项对齐，故 Python 侧只需要一份编码器
+ *     `pyqcd/einsum/_kernel_kupl.py::_dedicated_plan`。
+ *   - Python 调用侧：`_kernel_kupl.py::try_dedicated` 经
+ *     `kupl/einsum.py` ctypes 加载 `qcd_kupl_dedicated_apply`；CUDA 侧
+ *     `_kernel_cuda.py::try_dedicated` 加载 `qcd_cuda_dedicated_apply`。
+ *     混合精度（`_mixed.py`）用其 `convert_to` 上下文把 ABI dtype 设为
+ *     `QCD_DTYPE_COMPLEX128_TO_COMPLEX64(4)` / `FLOAT64_TO_FLOAT32(5)`，原生在
+ *     pack 时逐元素窄化，不产生 Python 侧整份 cast。
+ *   - `QCD_DEDICATED_UNSUPPORTED(4)` 不是错误重试信号：上层据此回落到通用
+ *     version-2 执行器（fail open）；其余非 0 一律 fail closed。
+ *   - 本入口只支持实数/复数四类 IEEE dtype；混合精度伪 dtype 按计算精度解析
+ *     步表并强制 pack 外部操作数。
+ */
+
 enum {
     /* 本入口专有的补充状态码：步表本身超出可执行范围。不写进冻结的
      * einsum_define.h，避免改动与 CUDA 侧逐字节镜像的 ABI。 */
@@ -153,6 +171,10 @@ enum {
 extern "C" {
 #endif
 
+/* 导出入口：`steps` 为 v1 步表字节流（见上方格式），`operands`/`out` 为主机
+ * 指针且必须 C 行主序连续；`dtype_id` 可为 0..3 或 mixed 伪 id 4/5。成功返回
+ * 0；参数/校验错误 1；内存不足 2；内部错误 3；步表超出能力或复数缺 BLAS 符号
+ * 返回 4（上层 fail-open 回落通用路径）。 */
 QCD_EINSUM_API int qcd_kupl_dedicated_apply(const void* steps, long long steps_len,
                                             void* const* operands, int n_operands,
                                             void* out, int dtype_id);

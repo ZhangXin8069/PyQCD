@@ -41,6 +41,28 @@
   载入不是 ``contract()``，不该占它的额度（各自另有上界，超了如实报 ``error``）。
 * ``result.json``：子进程 → 父进程的观察结果。父进程读不到就按 ``timeout``/``error``
   记账，**不回退成"再看一眼耗时"**。
+
+API / 数据流速览
+----------------
+* :func:`main` 是 ``python -m pyqcd.einsum._tune_worker <job.json>`` 入口：读任务
+  单，调 :func:`run_job`，最后用 :func:`_write` 原子写 ``result.json``；被剪枝
+  记 ``status=pruned``，其它异常记 ``status=error``。
+* :func:`run_job` 完成一组：按后端载回操作数（:func:`_load_operands`）、清空上次
+  选路记录、立内存基线、第一次调用前调 ``mark_ready()``、跑 warmup（不剪枝）与
+  计时样本（每次含 :func:`_sync.synchronize`，超 ``min_wall_ms`` 抛 :class:`Pruned`）、
+  汇总 samples/shape/dtype/峰值内存/最近内核信息，组末释放内存。
+* :class:`Pruned` 继承 ``RuntimeError`` 以便穿透内部 ``except Exception`` 回退层，
+  携带 ``wall_ms`` 与 ``min_wall_ms`` 供父进程原样记账。
+* 调试开关 :data:`SLEEP_ENV`（模拟卡死）与 :data:`EXIT_ENV`（模拟崩溃）只在契约
+  测试中设置；生产路径不设时零开销。
+
+最小示例（父进程侧）::
+
+    # 由 _tune_runner.run_group 生成 job.json / operands/ 后：
+    # python -m pyqcd.einsum._tune_worker /tmp/.../job.json
+    # 子进程写出 result.json，父进程读取并记账。
+
+边界：本模块**不写配置表、不选优、不打印报告**；它只观察并回传事实。
 """
 from __future__ import annotations
 
@@ -73,9 +95,31 @@ class Pruned(RuntimeError):
     "丢掉这次尝试、回退再跑一遍"，否则被终止的那一组会以通用路径重跑一遍，
     "终止"就成了空话。父进程据此记 ``status=pruned``（不是 ``timeout``：这一组
     并没有跑到时间上限，它只是比当前最快的那一组慢）。
+
+    属性
+    ----
+    wall_ms:
+        触发剪枝的单次调用实测墙钟（毫秒）。
+    min_wall_ms:
+        当时使用的截止上界（毫秒，父进程已按倍率乘过）；正常不为 ``None``。
     """
 
     def __init__(self, wall_ms: float, min_wall_ms: float | None) -> None:
+        """记录被剪枝那一次调用的实测耗时与当时的截止上界。
+
+        参数
+        ----
+        wall_ms:
+            刚测到的单次 ``contract()`` 墙钟（毫秒）。
+        min_wall_ms:
+            触发剪枝的截止值（毫秒，父进程已按 ``MIN_WALL_FACTOR`` 乘过）；
+            ``None`` 保留为 ``None``（正常路径不会在 ``None`` 时抛出）。
+
+        说明
+        ----
+        异常消息只含耗时；两个原始数值另存为实例属性 ``wall_ms`` /
+        ``min_wall_ms``，供 :func:`main` 写入结果文件。
+        """
         super().__init__(f"pruned at {float(wall_ms):.6f}ms")
         self.wall_ms = float(wall_ms)
         self.min_wall_ms = None if min_wall_ms is None else float(min_wall_ms)
@@ -134,7 +178,19 @@ def _filter_profile_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sample_minimum(samples: Sequence[float]) -> float:
-    """Return the fastest observed call time."""
+    """返回一组计时样本中的最小值（秒，最快的单次调用耗时）。
+
+    参数
+    ----
+    samples:
+        非空的耗时样本序列（秒，正数）。
+
+    返回
+    ----
+    float
+        ``min(samples)``；样本为空会抛 ``ValueError``（调用方保证 ``rounds >= 1``
+        且每次都写入样本，因此正常路径不会为空）。
+    """
     return min(float(item) for item in samples)
 
 
@@ -150,6 +206,33 @@ def run_job(job: dict[str, Any], mark_ready) -> dict[str, Any]:
     当前最快最小值）：**每一次**调用测到的墙钟超过它就抛
     :class:`Pruned`，不再跑完这一组。用户规则说的就是这个，只是执行位置在子进程里
     ——父进程没有办法打断正在进行的那一次调用。
+
+    参数
+    ----
+    job:
+        父进程生成的任务单字典：至少含 ``equation`` / ``operands_dir`` /
+        ``ready_path`` / ``result_path``；可含 ``device`` / ``backend`` /
+        ``warmup`` / ``rounds`` / ``min_wall_ms`` / ``contract_kwargs`` /
+        ``profile_kwargs`` / ``kernel_force`` / ``as_equivalence`` /
+        ``optimize`` / ``profile_off`` / ``output_operand`` /
+        ``output_max_bytes``。
+    mark_ready:
+        无参回调，在第一次 ``contract()`` 之前调用（创建 ``ready`` 文件）。
+
+    返回
+    ----
+    dict[str, Any]
+        观察结果：``status="ok"``、``minimum_s`` / ``samples`` / ``wall_s``、
+        结果 ``shape`` / ``dtype``、峰值内存字段、``last_kernel`` / ``kernel_info``、
+        输出落盘标记与 ``release_s``。任何 ``contract()`` 异常不在此捕获（由
+        :func:`main` 记入 ``status=error``）；剪枝抛 :class:`Pruned`。
+
+    说明
+    ----
+    * warmup 不参与剪枝（全新解释器冷启动开销不属于稳态耗时）；
+    * ``profile_off`` 为真时显式传 ``profile=False``，确保量到的是被测配置本身；
+    * 峰值内存组内立基线、组末释放，并扣掉操作数自身常驻字节数；
+    * 结果落盘失败只记 ``output_error``，不改变 ``status="ok"``。
     """
     import numpy as np
 
@@ -340,7 +423,26 @@ def _to_host(value):
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``python -m pyqcd.einsum._tune_worker <job.json>`` 的入口。"""
+    """``python -m pyqcd.einsum._tune_worker <job.json>`` 的入口。
+
+    参数
+    ----
+    argv:
+        命令行参数列表（缺省用 ``sys.argv[1:]``）；必须恰好一个：``job.json``
+        路径。
+
+    返回
+    ----
+    int
+        进程退出码：``0`` 表示正常写回结果（含 ``status=pruned`` 的判定结果），
+        ``1`` 表示运行期异常已作为 ``status=error`` 写回，``2`` 表示用法错误
+        （参数个数不是 1）。
+
+    说明
+    ----
+    结果一律经 :func:`_write` 原子写到 ``job["result_path"]``；连异常都尝试
+    写回（写失败会直接抛出，由父进程按"读不到结果"处理）。
+    """
     items = list(sys.argv[1:] if argv is None else argv)
     if len(items) != 1:
         print("usage: python -m pyqcd.einsum._tune_worker <job.json>",
@@ -352,6 +454,21 @@ def main(argv: list[str] | None = None) -> int:
     result_path = str(job["result_path"])
 
     def mark_ready() -> None:
+        """创建父进程正在等待的 ``ready`` 文件（内容为当前 epoch 秒字符串）。
+
+        参数
+        ----
+        无。
+
+        返回
+        ----
+        None
+
+        说明
+        ----
+        必须由 :func:`run_job` 在第一次 ``contract()`` **之前**调用一次：
+        父进程看到该文件才开始计组级超时，进程启动/载入时间不占额度。
+        """
         with open(ready_path, "w", encoding="utf-8") as handle:
             handle.write(str(time.time()))
 

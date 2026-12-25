@@ -133,6 +133,45 @@ KUPL/CUDA 的 ``convert_to``：读双精度、写单精度，不产生整份低�
 主导时选 ``dedicated``（题面缺省）。dedicated 不可用时**降为同后端的通用单精度路径**
 并记进 :data:`LAST_MIXED` —— ``mixed`` 本身确实跑了，只是低精度引擎换了实现；这与
 ``mixed`` 的强制语义不冲突。
+
+API / 数据流 / 阅读路线
+-----------------------
+* 入口：:func:`contract_mixed` 接收与 ``contract`` 相同的方程/操作数；仅支持
+  字符串方程与至少两个操作数，要求双精度输入（单精度调用按"同精度直跑"记账
+  ``applicable=False``）。它解析方程、选切分/分块/低精度引擎，再执行两段收缩。
+* 切分：:func:`split_equation` 生成 outsider（``pick`` 留到最后）的
+  ``rest_eq`` / ``final_eq``；:func:`split_prefix` 生成 prefix（``pick`` 先跑）的
+  ``first_eq`` / ``second_eq``。:func:`choose_split` / :func:`plan_mixed` 用代价
+  模型（低精度比 ``ratio`` + cast flops + 转置拷贝流量）选最优候选，结果按
+  ``(方程, 形状, optimize, ratio)`` 缓存；估计不优于双精度全式时返回
+  ``split=None``（``mode="declined"``，按双精度通用路径直跑）。
+* 低精度引擎：:func:`resolve_low_kernel` 按``mode``/内存主导判据在 ``dedicated``
+  与 ``generic`` 间选择，并把决定记进 ``LAST_MIXED['low_kernel']``；
+  分块由 :func:`block_plan` 处理（把若干标签固定为标量，降低峰值内存），
+  输入主导的 GPU/CPU 特例见 ``_fused_gpu_first_step`` / ``_chunked_low_fallback``。
+* 数据流：``_parse_equation`` → 形状/标签尺寸（:func:`_label_sizes`）→
+  ``plan_mixed``（含 :func:`_best_stage_planner` / ``_planned_cost`` /
+  ``_plan_copy_traffic``）→ 低精度段执行（原生 pack 期转换或 ``astype``）→
+  双精度收尾（``_double_stage_contract`` / ``_final_contract`` 等）→ 写
+  ``LAST_MIXED`` 记账字典（只读视图 :func:`last_mixed`）。
+* dtype：:func:`low_dtype_for` 把 ``float64/complex128`` 映射到同族低精度；
+  :func:`mixed_precision_mode` 读到 ``PYQCD_EINSUM_MIXED_PRECISION=double`` 时
+  低精度段不降档（仅保留切分/分块/执行器收益）。:func:`_dtype_name` /
+  :func:`_cast` 统一 numpy/cupy/torch 的 dtype 名称与转换。
+* 后端：低精度段优先走 :func:`_native_convert_backend` 选出的 KUPL/CUDA
+  ``convert_to``（读双精度写单精度），不可用时退回 ``astype`` 后通用路径；
+  GPU 小形状的表达式/内积特例统一在 ``DECLINED`` 路径内处理。
+
+最小示例::
+
+    from pyqcd.einsum import contract_mixed
+    out = contract_mixed("ij,jk->ik", a, b)     # a,b 为 complex128/float64
+    from pyqcd.einsum._mixed import last_mixed
+    info = last_mixed()                         # 本次切分/低精度引擎/精度记账
+
+边界：精度下限由单精度中间量决定（rel ~5e-7 量级）；需要机器精度请设
+``PYQCD_EINSUM_MIXED_PRECISION=double`` 或显式 ``kernel_force='high'``。
+``mixed`` 不修改调用方的操作数数组；衰减/分块只改变求和与舍入顺序。
 """
 
 from __future__ import annotations
@@ -289,6 +328,24 @@ def low_dtype_for(dtype: Any) -> Any:
     返回的是**同族**的 numpy dtype（cupy/torch 的 ``astype`` 接受它）。故意不做
     "float64 → complex64" 这类跨族映射：``mixed`` 只在双精度上调，语义是"降一档"，
     不是"换数域"。
+
+    参数
+    ----
+    dtype:
+        numpy/torch dtype 对象或可被 ``np.dtype`` 解析的字符串（支持 torch 的
+        ``torch.float64`` 前缀名）。
+
+    返回
+    ----
+    Any
+        同族低精度 numpy dtype：``float64 → float32``、
+        ``complex128 → complex64``。
+
+    异常
+    ----
+    ValueError
+        输入不是 ``float64`` / ``complex128`` 时抛出，消息说明单精度再降档
+        无收益并建议 ``kernel_force='dedicated'`` 或 ``'generic'``。
     """
     import numpy as np
 
@@ -302,6 +359,24 @@ def low_dtype_for(dtype: Any) -> Any:
 
 
 def _is_torch_dtype(dtype: Any) -> bool:
+    """判断 ``dtype`` 是否 torch 的 dtype 对象（不 import torch）。
+
+    参数
+    ----
+    dtype:
+        任意 dtype 对象（numpy dtype、torch dtype、或其它类型的值）。
+
+    返回
+    ----
+    bool
+        当 ``type(dtype)`` 的模块名以 ``torch`` 开头且类型名包含 ``torch`` 时
+        为 ``True``；据此决定走 :func:`_torch_dtype_name` 而非 ``np.dtype``。
+
+    说明
+    ----
+    只按类型判断，不看 ``is_floating_point``：``torch.complex128`` 的该属性是
+    ``False``，用它会把这个 dtype 误送进 ``np.dtype(...)`` 并抛错。
+    """
     # 只按类型判断，不看 ``is_floating_point``：``torch.complex128`` 的该属性是 False，
     # 用它会把这个 dtype 误送进 ``np.dtype(...)`` 并抛错。
     return type(dtype).__module__.startswith("torch") and "torch" in str(type(dtype))
@@ -316,6 +391,15 @@ def mixed_precision_mode() -> str:
     production 0.597 s = 3.15× / 105 MB = 0.026× / rel 1.19e-15）。只影响双精度输入；
     单精度输入本来就是同精度直跑。大小写不敏感；``double/high/fp64/machine`` → double，
     其余 → single。
+
+    参数
+    ----
+    无（读环境变量 ``PYQCD_EINSUM_MIXED_PRECISION``，每次调用时求值）。
+
+    返回
+    ----
+    str
+        ``"double"``（不降精度模式）或 ``"single"``（缺省，降一档）。
     """
     import os
     text = os.environ.get(PRECISION_ENV, "").strip().lower()
@@ -325,6 +409,24 @@ def mixed_precision_mode() -> str:
 
 
 def _torch_dtype_name(dtype: Any) -> str:
+    """把 torch dtype 转成与 numpy 同名的 dtype 字符串（如 ``"complex64"``）。
+
+    参数
+    ----
+    dtype:
+        torch dtype 对象（或任何 ``str()`` 后含 ``torch.`` 前缀的对象）。
+
+    返回
+    ----
+    str
+        去掉 ``"torch."`` 前缀后的名称；供 ``_LOW_DTYPE`` 查表与 ``np.dtype`` 构造。
+
+    说明
+    ----
+    ``str(torch.complex64)`` → ``"torch.complex64"``；去掉前缀得到与 numpy 同名的
+    ``"complex64"``（``_LOW_DTYPE`` / ``np.dtype(...)`` 都按这个名字查）。
+    不做 dtype 合法性校验，调用方假定入参确为 torch dtype。
+    """
     # ``str(torch.complex64)`` → ``"torch.complex64"``；去掉前缀得到与 numpy 同名的
     # ``"complex64"``（``_HIGH_FOR_LOW`` / ``np.dtype(...)`` 都按这个名字查）。
     return str(dtype).replace("torch.", "")
@@ -344,6 +446,25 @@ def split_equation(subscripts: str, shapes: Sequence[Sequence[int]],
 
     返回 ``{"rest_eq", "final_eq", "mid", "rest_index", "pick_terms", "mid_shape"}``。
     ``pick`` 必须非空且不含重复下标；``section`` 非法时抛 :class:`ValueError`。
+
+    参数
+    ----
+    subscripts:
+        方程字符串（需可被 :func:`_parse_equation` 解析）。
+    shapes:
+        各操作数的形状序列（与项数/秩一致，标签尺寸一致）。
+    pick:
+        留给最后双精度收尾的操作数下标序列（非空、不重复、不越界）。
+
+    返回
+    ----
+    dict[str, Any]
+        除上述键外还含 ``mid_elements``（中间体元素数，用于代价预筛）。
+
+    异常
+    ----
+    ValueError
+        ``pick`` 为空/越界/重复，或方程/形状非法时抛出。
     """
     terms, out = _parse_equation(subscripts)
     n = len(terms)
@@ -381,6 +502,26 @@ def split_prefix(subscripts: str, shapes: Sequence[Sequence[int]],
     与 :func:`split_equation` 对称：那边 ``pick`` 留到最后与中间体收尾，这边
     ``pick`` 先吃掉大头。**关键收益**：``pick`` 里的双精度输入**不需要 cast**，
     只有中间体 ``T`` 和其余操作数要降精度——输入主导的实例因此不再付那份流量。
+
+    参数
+    ----
+    subscripts:
+        方程字符串。
+    shapes:
+        各操作数形状序列（与项数/秩及标签尺寸一致）。
+    pick:
+        先在双精度执行的操作数下标序列（与 rest 都必须非空）。
+
+    返回
+    ----
+    dict[str, Any]
+        含 ``first_eq`` / ``second_eq`` / ``mid`` / ``mid_shape`` /
+        ``mid_elements`` / ``pick_index`` / ``rest_index``。
+
+    异常
+    ----
+    ValueError
+        ``pick`` 或 rest 为空、中间体为空，或方程/形状非法时抛出。
     """
     terms, out = _parse_equation(subscripts)
     n = len(terms)
@@ -431,6 +572,32 @@ def choose_split(subscripts: str, shapes: Sequence[Sequence[int]], *,
     计划要拷 4.1 GB ×2，避开它的切分实测快 ~1.8×）。不建这个模型时，FLOP-only
     会永远选 outsider，从而在输入主导的实例上白付一份 cast（实测 4.1 GB 输入上
     约占总时的 40%）。
+
+    参数
+    ----
+    subscripts:
+        方程字符串。
+    shapes:
+        各操作数形状序列。
+    optimize:
+        规划器取值；内部各段按 :data:`PLAN_ORDER` 口径规划。
+    ratio:
+        低/双精度代价比，默认 :data:`DEFAULT_RATIO`。
+    cache:
+        规划缓存三态（``None`` 跟随环境变量、``False`` 不读不写）。
+
+    返回
+    ----
+    dict[str, Any]
+        最优候选记录（``mode`` 为 ``"outsider"``/``"prefix"``，含 ``split`` /
+        ``estimate`` / ``gain`` / ``memory_proxy`` / ``full_cost`` 等）；无收益
+        时返回 ``{"split": None, "reason": ..., ...}``。
+
+    说明
+    ----
+    代价估计与规划异常按候选逐个捕获（坏候选只淘汰，不影响其余候选）；
+    ``MIN_GAIN`` 与 ``MEMORY_NEIGHBOURHOOD`` 决定收益门槛与"估计相近时取更省内存"
+    的重排；该函数不做任何数组运算。
     """
     from . import _api
 
@@ -475,6 +642,19 @@ def choose_split(subscripts: str, shapes: Sequence[Sequence[int]], *,
                 candidates.append(single)
 
     def cast_flops(elements: int) -> float:
+        """把 ``elements`` 个元素的 cast 读写流量折算成 FLOPs 当量。
+
+        参数
+        ----
+        elements:
+            需要转换精度/拷贝的元素总数（各相关操作数元素数之和或中间体元素数）。
+
+        返回
+        ----
+        float
+            ``elements * (16+8) * FLOP_PER_BYTE``：按双精度输入 16 B 读 + 低精度
+            输出 8 B 写计，再乘带宽/算力换算常数。
+        """
         return float(elements) * (16 + 8) * FLOP_PER_BYTE
 
     records: list[dict[str, Any]] = []
@@ -581,7 +761,27 @@ def choose_split(subscripts: str, shapes: Sequence[Sequence[int]], *,
 def plan_mixed(subscripts: str, shapes: Sequence[Sequence[int]], *,
                optimize: Any = "auto", ratio: float = DEFAULT_RATIO,
                cache: bool | None = None) -> dict[str, Any]:
-    """带缓存的 :func:`choose_split`：同一方程/形状/优化器只规划一次。"""
+    """带缓存的 :func:`choose_split`：同一方程/形状/优化器只规划一次。
+
+    参数
+    ----
+    subscripts:
+        方程字符串；缓存键用其原样 ``str``。
+    shapes:
+        各操作数形状序列（整数化后进缓存键）。
+    optimize:
+        规划器取值（字符串化进缓存键）。
+    ratio:
+        代价比（按 6 位小数进缓存键，避免浮点尾差造成重复键）。
+    cache:
+        规划缓存三态；只影响 ``choose_split`` 内部的规划缓存查询。
+
+    返回
+    ----
+    dict[str, Any]
+        计划字典的浅拷贝；缓存满（``_PLAN_CACHE_LIMIT``）时整体清空。
+        缓存键由模块级字典 ``_PLAN_CACHE`` 持有，本函数不处理线程锁。
+    """
     key = (str(subscripts), tuple(tuple(int(x) for x in s) for s in shapes),
            str(optimize), round(float(ratio), 6))
     hit = _PLAN_CACHE.get(key)
@@ -840,6 +1040,34 @@ def resolve_low_kernel(equation: str, operands: Sequence[Any],
     ``PYQCD_EINSUM_MIXED_LOW``（``dedicated`` / ``generic``）始终覆盖 ``auto``。dedicated
     不可用（原生库缺失 / dtype 探测未过）时由 :func:`_split_run` / :func:`_prefix_run`
     降为 ``"generic"`` 并记账，不静默换语义。
+
+    参数
+    ----
+    equation:
+        低精度段方程（决定规划与内存/算力判据）。
+    operands:
+        操作数序列；只用于兜底提取形状与判定是否在 GPU 上。
+    requested:
+        调用方请求：``"auto"``（缺省）/ ``"dedicated"`` / ``"generic"``；其它值抛
+        ``ValueError``。
+    shapes:
+        低精度段输入形状；``None`` 时由 ``operands`` 的 ``shape`` 推出。
+    itemsize:
+        低精度 dtype 单元素字节数（默认 :data:`_LOW_ITEMSIZE`）。
+    prefix:
+        是否 prefix 模式（GPU prefix 有额外 auto 判据）。
+    cache:
+        规划缓存三态，转发给内存/算力判据的规划查询。
+
+    返回
+    ----
+    str
+        选定的引擎名 ``"dedicated"`` 或 ``"generic"``。
+
+    异常
+    ----
+    ValueError
+        ``requested`` 既非 ``auto`` 也非 ``dedicated``/``generic`` 时抛出。
     """
     global _LAST_ENGINE_NOTE
     import os
@@ -889,7 +1117,21 @@ def resolve_low_kernel(equation: str, operands: Sequence[Any],
 
 
 def last_mixed() -> dict[str, Any] | None:
-    """最近一次 ``mixed`` 调用的记账快照（未跑过时 ``None``）。"""
+    """最近一次 ``mixed`` 调用的记账快照（未跑过时 ``None``）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, Any] | None
+        :data:`LAST_MIXED` 的浅拷贝；含 ``mode`` / ``split`` / ``low_dtype`` /
+        ``high_dtype`` / ``low_kernel`` / ``low_kernel_note`` / ``native_convert`` /
+        ``low_engine_impl`` / ``block`` / ``fused_convert_gemm`` / ``chunked_cast`` /
+        ``precision`` / ``applicable`` / ``estimate`` / ``gain`` 等字段。调用方
+        修改返回值不会影响模块记账。
+    """
     return dict(LAST_MIXED) if LAST_MIXED else None
 
 
@@ -925,6 +1167,18 @@ def _native_convert_backend(operands: Sequence[Any], low_dtype: Any) -> Any:
     from . import _kernel_cuda as cuda
 
     def _torch_op(op: Any) -> bool:
+        """判定是否 torch 张量样对象（带 ``data_ptr`` 且无 numpy/cupy 的 ``ctypes``）。
+
+        参数
+        ----
+        op:
+            待判定的单个操作数。
+
+        返回
+        ----
+        bool
+            满足 torch 张量特征时为 ``True``；不 import torch，仅做属性存在性判定。
+        """
         return hasattr(op, "data_ptr") and not hasattr(op, "ctypes")
 
     torch_ops = [_torch_op(op) for op in operands]
@@ -953,6 +1207,15 @@ def block_mode() -> str:
 
     大小写不敏感、去空白；``0/false/off/no`` → ``off``，``1/true/on/yes`` → ``on``，
     其余（含未设）→ ``auto``。与库内其它开关一样"调用时读"，不写环境变量。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    str
+        ``"off"`` / ``"on"`` / ``"auto"`` 三档之一。
     """
     import os
     text = os.environ.get(BLOCK_ENV, "").strip().lower()
@@ -1001,12 +1264,47 @@ def _chunk_form(terms: Sequence[str], shapes: Sequence[Sequence[int]],
 
 
 def _record_block_cache(key: tuple[Any, ...], value: dict[str, Any] | None) -> None:
+    """把一次分块规划结果（可为 ``None``，即"不值得分块"）记入 ``_BLOCK_CACHE``。
+
+    参数
+    ----
+    key:
+        分块规划缓存键（含方程、形状、dtype、optimize、mode、块数目标、
+        plan_score 等）。
+    value:
+        规划结果字典，或 ``None`` 表示该键不值得分块（负结果同样缓存）。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    缓存达到 ``_PLAN_CACHE_LIMIT`` 时直接清空（简单 LRU 近似，避免无界增长）；
+    调用方负责在 ``cache is not False`` 时才调用本函数。
+    """
     if len(_BLOCK_CACHE) >= _PLAN_CACHE_LIMIT:
         _BLOCK_CACHE.clear()
     _BLOCK_CACHE[key] = value
 
 
 def _block_itemsize(low_dtype: Any) -> float:
+    """低精度 dtype 的单元素字节数（用于分块触发阈值与 plan_score 估算）。
+
+    参数
+    ----
+    low_dtype:
+        低精度 dtype 对象（numpy/torch 等）。
+
+    返回
+    ----
+    float
+        dtype 的 ``itemsize``；无法识别时退回 :data:`_LOW_ITEMSIZE`（8 字节）。
+
+    说明
+    ----
+    这里只影响触发阈值/评分估计，不参与数值计算；未知 dtype 不应让规划抛错。
+    """
     import numpy as np
     try:
         return float(np.dtype(_dtype_name(low_dtype)).itemsize)
@@ -1030,6 +1328,36 @@ def block_plan(equation: str, shapes: Sequence[Sequence[int]], low_dtype: Any, *
     中间体 ≤ 原来的 1/:data:`BLOCK_MIN_REDUCTION`；③ 块数 ≤ :data:`BLOCK_MAX_CHUNKS`，
     达到 :data:`BLOCK_TARGET_CHUNKS` 即停止细分；④ 每块代价 × 块数 ≤ 整段代价 ×
     :data:`BLOCK_MAX_COST_INFLATION`。
+
+    参数
+    ----
+    equation:
+        低精度段方程字符串（需可解析且形状秩一致）。
+    shapes:
+        各操作数形状序列。
+    low_dtype:
+        低精度 dtype（用于 itemsize 与触发元素数）。
+    optimize:
+        规划器取值；传给内部分块评分。
+    cache:
+        分块缓存三态（``None`` 跟随环境变量、``False`` 不读不写）。
+    target_chunks:
+        目标块数上限；``None`` 用 :data:`BLOCK_TARGET_CHUNKS`。
+    plan_score:
+        为真时在候选评分里计入计划代价/流量（更保守），用于实际执行规划；
+        为假时只看最大中间体缩小。
+
+    返回
+    ----
+    dict[str, Any] | None
+        可执行分块方案（含 ``fixed_labels`` / ``chunks`` / ``equation`` /
+        ``shapes`` 等，具体字段见执行侧）；不值得/不能分块时返回 ``None``。
+
+    说明
+    ----
+    开关由 :func:`block_mode` 读取：``off`` 直接返回 ``None``，``on`` 跳过
+    "整段中间体 ≥ 阈值且 ≥ 输入元素比例"的触发条件；负结果同样写入
+    ``_BLOCK_CACHE``（若启用缓存）。
     """
     from . import _api
 
@@ -1533,6 +1861,24 @@ def _chunked_low_fallback(equation: str, operands: Sequence[Any], low_dtype: Any
             pre[idx] = _cast(op, low_dtype)
 
     def _build_sub_ops(start: int, end: int) -> list[Any]:
+        """为分块 ``[start, end)`` 生成低精度子操作数列表（在 worker 线程里执行）。
+
+        参数
+        ----
+        start / end:
+            沿被分块轴切出的半开区间，传给各含该标签操作数的切片选择器。
+
+        返回
+        ----
+        list[Any]
+            与 ``operands`` 等长的列表：不含分块标签的操作数复用预转换的 ``pre``
+            元素（低精度），含标签的操作数按切片取视图后 ``_cast`` 到低精度。
+
+        说明
+        ----
+        用视图切片避免整块复制；每个线程只读共享输入，返回的子数组由调用方
+        合并/收缩，不修改原操作数。
+        """
         sub_ops: list[Any] = list(pre)
         for idx, axis in split_specs:
             selector = [slice(None)] * len(terms[idx])
@@ -1783,6 +2129,14 @@ def _double_stage_contract(equation: str, operands: Sequence[Any], *,
     from . import _api
 
     def _generic() -> Any:
+        """回落到强制 ``generic`` 的通用收缩（禁止画像/等价改写/内核强试）。
+
+        返回
+        ----
+        Any
+            ``_api.contract(..., kernel_force="generic", profile=False,
+            as_equivalence=False)`` 的结果；失败时按该调用自身语义抛出。
+        """
         return _api.contract(equation, *operands, optimize=optimize,
                              kernel_force="generic", profile=False,
                              cache=cache, as_equivalence=False)
@@ -1839,6 +2193,26 @@ def default_route_supported(subscripts: Any,
     只接受两操作数以上、字符串方程、同一种 float/complex dtype（float32/64、
     complex64/128）、无省略号/重复标签且每个 term 长度匹配形状的表达式；其余
     （单算子、``out=``、非字符串、``specialize=False`` 等）由调用方回落旧 generic。
+
+    参数
+    ----
+    subscripts:
+        原始方程对象（仅字符串可进入默认 mixed 路由）。
+    operands:
+        操作数序列；只读取 ``.shape`` / ``.dtype``，不消费数值。
+
+    返回
+    ----
+    bool
+        满足"至少两个操作数、可解析、四类同族同 dtype、各 term 秩匹配形状、
+        且存在被至少两个项共享并收缩掉的标签"时返回 ``True``；任何检查失败
+        都返回 ``False``（回退通用路径），不抛异常。
+
+    说明
+    ----
+    本函数是纯判定：不规划、不分配、不修改全局状态。dtype 一致性以第一个
+    操作数为基准，支持的四类是 ``complex128`` / ``float64`` / ``complex64`` /
+    ``float32``。
     """
     if not isinstance(subscripts, str) or len(operands) < 2:
         return False
@@ -1911,6 +2285,21 @@ def _batched_basis_contract_plan(subscripts: str,
             return None
 
         def orient(ta: str, tb: str) -> tuple[str, str, str, str] | None:
+            """检查 ``ta``/``tb`` 能否排成批处理色基收缩的规范轴序。
+
+            参数
+            ----
+            ta / tb:
+                分别为 A、B 的指标串（需覆盖同一批 batch/contracted 集合）。
+
+            返回
+            ----
+            tuple[str, str, str, str] | None
+                成功返回 ``(batch_seq, free_a, free_b, contracted_seq)``，
+                可直接代入 ``A[batch,freeA,k] * B[freeB,batch,k] ->
+                C[freeB,batch,freeA]``；不满足规范轴序/共享集合不一致/缺自由
+                标签时返回 ``None``（调用方尝试交换 A/B 或放弃）。
+            """
             bseq = "".join(lab for lab in ta if lab in batch)
             if "".join(lab for lab in tb if lab in batch) != bseq:
                 return None
@@ -2261,6 +2650,38 @@ def _prefix_run(plan: dict[str, Any], operands: Sequence[Any], low_dtype: Any,
 def _split_run(plan: dict[str, Any], operands: Sequence[Any], low_dtype: Any,
                high_dtype: Any, *, optimize: Any, cache: bool | None,
                low_kernel: str) -> tuple[Any, dict[str, Any]]:
+    """执行 outsider 模式切分：``rest`` 在低精度算中间体，再与 ``pick`` 双精度收尾。
+
+    参数
+    ----
+    plan:
+        :func:`choose_split` / :func:`plan_mixed` 选出的 outsider 计划（含
+        ``split`` / ``rest_index`` / ``rest_eq`` / ``final_eq`` / ``mid`` 等）。
+    operands:
+        原始操作数序列（双精度）。
+    low_dtype / high_dtype:
+        低精度与高精度 dtype（:func:`_cast` 会按 family 转换）。
+    optimize:
+        规划器取值（传给两段的 ``_low_contract`` / ``_double_stage_contract``）。
+    cache:
+        缓存总开关三态（``None`` 跟随环境变量）。
+    low_kernel:
+        低精度引擎名（``"generic"`` / ``"dedicated"``，由 :func:`resolve_low_kernel`
+        决定）。
+
+    返回
+    ----
+    tuple[Any, dict[str, Any]]
+        ``(result_high, record)``；``record`` 记录模式、切分、低精度引擎、原生
+        转换是否生效、分块/融合信息与代价估计。``dedicated`` 抛
+        :class:`_kernel_force.KernelUnavailableError` 时回退 generic 并把原因
+        写进 ``record['low_kernel_note']``。
+
+    说明
+    ----
+    低精度段优先用原生 pack 期转换（``_native_convert_backend`` 判可用且未分块）；
+    分块生效时强制关闭原生转换（分块按标签逐块 cast，不走整块转换）。
+    """
     from . import _api
 
     pick = tuple(plan["split"])
@@ -2360,6 +2781,26 @@ def _parse_equation(subscripts: str) -> tuple[list[str], str]:
 
 
 def _label_sizes(terms: Sequence[str], shapes: Sequence[Sequence[int]]) -> dict[str, int]:
+    """从操作数项与形状提取每个指标的尺寸，并校验一致性。
+
+    参数
+    ----
+    terms:
+        各操作数的指标字符串序列（每项长度即该操作数秩）。
+    shapes:
+        与 ``terms`` 等长的形状序列（每项为各轴长度）。
+
+    返回
+    ----
+    dict[str, int]
+        ``{标签: 轴长}``；同一标签在多个操作数中出现时必须一致。
+
+    异常
+    ----
+    ValueError
+        项数与形状数不等、某项秩与形状不符、或同一标签出现矛盾尺寸时抛出。
+        这些属于"方程/形状非法"，调用方按不可切分或非法输入处理。
+    """
     if len(terms) != len(shapes):
         raise ValueError(f"操作数项数 {len(terms)} 与形状数 {len(shapes)} 不一致")
     size: dict[str, int] = {}
@@ -2503,6 +2944,18 @@ def _plan_copy_traffic(equation: str, shapes: Sequence[Sequence[int]], *,
 
 
 def _prod(values: Iterable[int]) -> int:
+    """整数序列连乘（空序列返回 1），用于计算张量元素数。
+
+    参数
+    ----
+    values:
+        非负整数（或可 ``int()`` 化的值）的可迭代对象，通常为形状元组。
+
+    返回
+    ----
+    int
+        各值之积；空序列按乘法单位元返回 ``1``（标量张量 1 个元素）。
+    """
     total = 1
     for value in values:
         total *= int(value)
@@ -2538,6 +2991,24 @@ def _cast(array: Any, dtype: Any) -> Any:
 
 
 def _dtype_of(array: Any) -> Any:
+    """取数组对象的 dtype；非数组标量/序列退回 ``np.asarray(...).dtype``。
+
+    参数
+    ----
+    array:
+        任意数组样对象（numpy/cupy/torch 数组或标量）。
+
+    返回
+    ----
+    Any
+        对象的 ``dtype`` 属性；没有该属性时返回 ``np.asarray(array).dtype``
+        （只做 dtype 推断，不复制大数组的数值语义）。
+
+    说明
+    ----
+    torch/cupy 的 dtype 对象原样返回，由调用方经 :func:`_dtype_name` /
+    ``_is_torch_dtype`` 统一命名；不 import 后端模块。
+    """
     dtype = getattr(array, "dtype", None)
     if dtype is None:
         import numpy as np

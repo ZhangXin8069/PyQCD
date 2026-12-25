@@ -1,4 +1,118 @@
-"""Primary contraction routines: :func:`contract_path` and :func:`contract`."""
+"""Primary contraction routines: :func:`contract_path` and :func:`contract`.
+
+定位与职责
+----------
+本模块是 ``pyqcd.einsum`` 的公共入口与**选路编排中心**：
+
+* :func:`contract_path` 解析方程/形状，调用规划器（或查缓存）给出 contraction
+  list 与 :class:`._pathinfo.PathInfo` 摘要（不执行数值收缩）；
+* :func:`contract` 在 :func:`contract_path` 之上完成一次完整 einsum：先按
+  ``kernel_force`` / 配置表 / tune 默认路由选择执行路线，再执行数值收缩并写
+  ``LAST_KERNEL`` / ``LAST_PROFILE`` 客户观察记录；
+* 配套查询入口：:func:`last_kernel`、:func:`last_profile`、:func:`cache_stats`、
+  :func:`cache_clear`。
+
+核心执行链（高优先级 → 低优先级）
+---------------------------------
+1. **elementwise / 单步快路径**：方程是逐元素或单次收缩时直接走轻量路径
+   （包含广播、显式输出、无 ``->`` 的隐式输出归一化与原位输出支持）。
+2. **cupy / torch 委派**：输入在 GPU 且后端提供原生 ``einsum`` 时优先委派；
+   具体条件见 :func:`_cupy_operands` / :func:`_opt_einsum_backend_name` 与
+   后端分派函数。
+3. **原生执行器（native）**：``_try_native_contract`` 在满足批处理形状、布局
+   与 dtype 契约时把计划交给 KUPL/CUDA 的 compiled-context 入口（失败按
+   ``_NATIVE_DISABLED`` / 负缓存记录，回落 Python 路径）。
+4. **专用/强制内核**：``_attempt_kernel`` / ``_run_forced_kernel`` 按
+   ``kernel_force`` 逻辑标签解析出具体内核（如 ``kupl_dedicated`` /
+   ``cuda_topology`` / ``mixed``）并尝试执行；强制失败抛
+   :class:`._kernel_force.KernelUnavailableError`，不静默改写用户意图。
+5. **Python 分步路径（最后兜底）**：按 contraction list 逐步调用
+   :func:`_run_step` / 后端 ``einsum`` / BLAS 直派，逐位对齐
+   ``numpy.einsum`` 语义。
+
+配置表、默认路由与自动 tune
+---------------------------
+* ``profile=True``（缺省跟随环境变量）时，:func:`_profile_begin` 用
+  ``(shape, dtype, device, equation, backend)`` 键查
+  :mod:`._profile_cache`：命中行可提供 ``kernel`` / ``optimize`` /
+  ``as_equivalence`` 以及等价改写载荷；显式参数与命中行冲突抛
+  ``ProfileConflict``，由调用方决定展示或修正。
+* 默认（未传 ``kernel_force`` 且 tune 关闭）路由是 ``mixed + dp``
+  （:func:`_default_route_allowed` / :func:`_announce_default_mixed_notice`），
+  首次调用输出精度损失警告；可用 ``kernel_force='high'`` 或
+  ``PYQCD_EINSUM_MIXED_PRECISION=double`` 要机器精度。
+* 配置表未命中时 :mod:`._autotune` 可自动跑一轮 ``--tune`` 再重读表。
+* 等价改写：:mod:`._equivalence` 给出 ``operand_order`` /
+  ``operand_permutations`` / ``output_permutation``，由
+  :func:`_apply_equivalence` 在调用前重排张量、调用后转回输出轴序，并做
+  结果一致性校验（:func:`_results_agree`）。
+
+缓存与数据流（全部进程内）
+--------------------------
+* :data:`_PLAN_PATH_CACHE`：规划路径/步骤缓存（键含方程、形状、size_dict、
+  memory_limit、optimize、use_blas、输入/输出集合）；
+* :data:`_CONTRACT_PLAN_CACHE`：contraction list 缓存（规划在中小型通用方程上
+  占比高，见其上方注释）；
+* :data:`_CONTRACT_PROGRAM_CACHE` / :data:`_NATIVE_PLAN_CACHE` /
+  :data:`_NATIVE_CONTEXT_CACHE`：编译后的原生程序、计划字节与可复用上下文；
+* :data:`_LAST_CONTRACT`：最近一次成功调用（签名 + 程序）的单次赋值快照，
+  避免多线程下签名与程序撕裂；:data:`_LAST_KERNEL` / :data:`_LAST_PROFILE`
+  为对外可读的最近一次选路/配置命中记账。
+
+公开 API 与数据结构
+-------------------
+* :func:`contract_path(subscripts, *operands, use_blas=True, optimize="auto",
+  memory_limit=None, shapes=False, cache=None, **kwargs)` →
+  ``(list[Step], PathInfo)``；``Step`` 为
+  ``(inds, idx_removed, einsum_str, remaining, do_blas)`` 五元组，与
+  ``opt_einsum`` contraction_list 口径一致（见包内 ``AGENTS.md`` §2/§3）。
+* :func:`contract(subscripts, *operands, out=None, use_blas=True,
+  optimize="auto", memory_limit=None, backend="auto", specialize=None,
+  kernel_force=None, **kwargs)` → 结果数组/张量；支持 ``out=``、``backend=``、
+  ``profile=``、``as_equivalence=``、``cache=``、``language=`` 等扩展关键字。
+* :func:`last_kernel() -> dict | None`：最近一次调用的内核选择/尝试记录；
+  :func:`last_profile() -> dict | None`：最近一次配置表命中与合并决策。
+* :func:`cache_stats() -> dict` / :func:`cache_clear() -> None`：缓存命中统计
+  与清空（统一委托 :mod:`._cache`）。
+
+模块关系
+--------
+* 解析/规划：:mod:`parser`、:mod:`helpers`、:mod:`blas`、:mod:`paths`、
+  :mod:`_plan_py`（通过 :func:`_sibling` 惰性 import 并缓存于 ``_MODULES``）。
+* 特殊路径：:mod:`._specialize`（语料拓扑）、:mod:`._mixed`（混合精度）、
+  :mod:`._equivalence`（等价改写）、:mod:`._kernel_force`（强制标签）、
+  :mod:`._kernel_kupl` / :mod:`._kernel_cuda`（原生专用内核）。
+* 配置/观测：:mod:`._profile_cache`、:mod:`._autotune`、:mod:`._threads`、
+  :mod:`._memory`、:mod:`._probe`、:mod:`._sync`。
+* 结果容器与表达式：:mod:`._pathinfo`（PathInfo）、:mod:`._expr`
+  （ContractExpression / contract_expression）、:mod:`._sharing`。
+
+最小使用示例（仅文档说明）::
+
+    import numpy as np
+    from pyqcd import einsum
+
+    a = np.ones((2, 3))
+    b = np.ones((3, 4))
+    path, info = einsum.contract_path("ij,jk->ik", a, b)
+    out = einsum.contract("ij,jk->ik", a, b)
+    out = einsum.contract("ij,jk->ik", a, b, out=np.empty((2, 4)))
+    out = einsum.contract("ij,jk->ik", a, b, kernel_force="high")
+    print(einsum.last_kernel(), einsum.cache_stats())
+
+边界 / 冻结 / 性能约定
+----------------------
+* 稳定线自 ``stab31``（0.4.1，当前补丁 0.4.2）冻结：公共签名、分派链、缓存与
+  精度语义不得随意改动；见 ``pyqcd/einsum/AGENTS.md`` §0。
+* 精度：四类 dtype（complex128/complex64/float64/float32）平权，混合精度 fail
+  closed，不得静默把一类 dtype 转成另一类精度；数值验收与 ``numpy.einsum``
+  rel ≤ 1e-12（双精度）/ ≤ 1e-4（单精度）。
+* 性能证据只认生产尺寸（``distill`` 口径为主），小尺寸/超立方体扫描只能用于
+  正确性与路径证据；配置表 ``wall_ms`` 口径是**整个** ``contract()`` 墙钟。
+* 生产代码不得 import ``refer/`` 或 ``pyqcd.testing``；本模块通过惰性导入
+  保持导入轻量。
+
+"""
 
 from __future__ import annotations
 
@@ -150,26 +264,72 @@ def _sibling(name: str) -> Any:
 
 
 def _parser() -> Any:
+    """取得并缓存同包的 :mod:`parser` 模块（方程解析、隐式输出补全）。
+
+    返回
+    ----
+    module
+        已 import 并缓存在 ``_MODULES`` 里的 ``pyqcd.einsum.parser`` 模块；
+        首次调用才真正 import，避免顶层导入循环与启动开销。
+    """
     return _sibling("parser")
 
 
 def _helpers() -> Any:
+    """取得并缓存同包的 :mod:`helpers` 模块（FLOPs/中间体大小/指标归约）。
+
+    返回
+    ----
+    module
+        ``pyqcd.einsum.helpers`` 模块；用于 ``compute_size_by_dict`` /
+        ``flop_count`` / ``find_contraction``。
+    """
     return _sibling("helpers")
 
 
 def _blas() -> Any:
+    """取得并缓存同包的 :mod:`blas` 模块（``can_blas`` 判定）。
+
+    返回
+    ----
+    module
+        ``pyqcd.einsum.blas`` 模块；``use_blas`` 为真时用于标记可走 BLAS
+        的收缩步骤。
+    """
     return _sibling("blas")
 
 
 def _planner() -> Any:
+    """取得并缓存同包的纯 Python 规划器 :mod:`_plan_py`。
+
+    返回
+    ----
+    module
+        ``pyqcd.einsum._plan_py`` 模块；其 ``optimize(eq, shapes, ...)`` 返回
+        contraction steps（五元组序列）。
+    """
     return _sibling("_plan_py")
 
 
 def _executor() -> Any:
+    """取得并缓存同包的执行层 :mod:`_execute`（BLAS 直派与缓冲池）。
+
+    返回
+    ----
+    module
+        ``pyqcd.einsum._execute`` 模块；Python 分步路径用它执行单步收缩。
+    """
     return _sibling("_execute")
 
 
 def _native_executor() -> Any:
+    """取得并缓存同包的 :mod:`_native` 模块（CUDA 驱动/原生绑定与探测）。
+
+    返回
+    ----
+    module
+        ``pyqcd.einsum._native`` 模块；原生执行器与指针/设备查询的薄封装。
+    """
     return _sibling("_native")
 
 
@@ -184,19 +344,40 @@ def __getattr__(name: str) -> Any:
 
 
 def _choose_memory_arg(memory_limit: Any, size_list: Sequence[int]) -> int | None:
-    """Turn the public ``memory_limit`` value into a number of elements."""
+    """Turn the public ``memory_limit`` value into a number of elements.
+
+    参数
+    ----
+    memory_limit:
+        调用方给的公共值：``None`` / ``-1`` 表示不限；``"max_input"`` 表示以
+        输入张量中最大的元素数为上限；正整数表示显式元素数上限。
+    size_list:
+        各输入张量与输出张量的元素数序列（用于求 ``"max_input"``）。
+
+    返回
+    ----
+    int | None
+        传给规划器的内存上限（元素数）；不限时返回 ``None``。
+
+    异常
+    ----
+    ValueError
+        字符串不是 ``"max_input"``，或数值小于 1 且不等于 -1 时抛出；消息与
+        历史 ``opt_einsum`` 口径一致。
+    """
     if memory_limit == "max_input":
+        # 字符串字面量：取所有输入/输出里最大者作为上限，而不是字节数
         return max(size_list)
 
     if isinstance(memory_limit, str):
         raise ValueError("memory_limit must be None, int, or the string Literal['max_input'].")
 
     if memory_limit is None:
-        return None
+        return None                        # 未给 = 不限（规划器用 None 表示）
 
     if memory_limit < 1:
         if memory_limit == -1:
-            return None
+            return None                    # 兼容写法：-1 与 None 同为不限
         raise ValueError("Memory limit must be larger than 0, or -1")
 
     return int(memory_limit)
@@ -218,6 +399,8 @@ def _normalize_optimize(optimize: Any) -> Any:
     for the topology kernel too: that one is handed its order by the kernel and
     never consults ``optimize`` for planning. See :func:`_resolve_optimize`.
     """
+    # 只归一 "none" → False；其它取值（含未知名字/调用器/路径列表）原样交给
+    # _find_path，保持"未知规划器必须显式报错"的口径。
     if isinstance(optimize, str) and optimize.strip().lower() == "none":
         return False
     return optimize
@@ -314,15 +497,70 @@ def _get_shape(x: Any) -> tuple[int, ...]:
 
 
 def _has_valid_einsum_chars_only(einsum_str: str) -> bool:
+    """方程字符串是否只含合法 einsum 字符（字母/数字/标点集合内）。
+
+    参数
+    ----
+    einsum_str:
+        待检查的方程文本（已由调用方保证为字符串）。
+
+    返回
+    ----
+    bool
+        每个字符都在 ``_EINSUM_SYMBOLS``（大小写字母）或
+        ``_EINSUM_PUNCTUATION``（``,`` / ``-`` / ``>`` / ``.``）中时为 ``True``；
+        出现空白之外的非法字符返回 ``False``。
+
+    说明
+    ----
+    这是解析前的快速字符集闸门；它不校验语法结构（如逗号数量、输出合法性），
+    结构校验交给 :mod:`parser` 的完整解析。
+    """
     return all((c in _EINSUM_SYMBOLS) or (c in _EINSUM_PUNCTUATION) for c in einsum_str)
 
 
 def _find_output_str(subscripts: str) -> str:
+    """按 numpy 隐式输出规则推断省略 ``->`` 时的输出下标串。
+
+    参数
+    ----
+    subscripts:
+        不含 ``->`` 的输入侧方程文本（例如 ``"ij,jk"``）。
+
+    返回
+    ----
+    str
+        只出现一次的标签按字典序排列后的输出串（``"ik"``）；不处理省略号
+        （调用方在进入本函数前已处理 ``...`` 情形）。
+
+    说明
+    ----
+    先去掉逗号把全部输入标签拼成一串，再统计每个字符出现次数；恰好出现一次的
+    标签保留。重复标签（对角/迹）不会出现在隐式输出中。
+    """
     tmp_subscripts = subscripts.replace(",", "")
     return "".join(s for s in sorted(set(tmp_subscripts)) if tmp_subscripts.count(s) == 1)
 
 
 def _convert_to_valid_einsum_chars(einsum_str: str) -> str:
+    """把方程里的非标准指标字符映射成合法字母（保留 ``, -> .`` 不变）。
+
+    参数
+    ----
+    einsum_str:
+        原方程字符串（可能含超出 ASCII 引号的指标字符/Unicode 等）。
+
+    返回
+    ----
+    str
+        逐字符替换后的合法方程：非标点字符按首次出现排序后依次映射到
+        :func:`parser.get_symbol` 生成的可用符号；``,`` / ``-`` / ``>`` 原样保留。
+
+    说明
+    ----
+    替换是确定性的（按排序后的字符集合分配符号），与 :mod:`parser` 的符号表
+    一致；用于把调用方给出的特殊指标名归一为规划器可处理的字母。
+    """
     get_symbol = _parser().get_symbol
     symbols = sorted(set(einsum_str) - set(",->"))
     replacer = {x: get_symbol(i) for i, x in enumerate(symbols)}
@@ -355,15 +593,66 @@ def _signature_of(fn: Any) -> tuple[frozenset[str], bool]:
 
 
 def _accepts_param(fn: Any, name: str) -> bool:
+    """判断可调用对象 ``fn`` 是否接受名为 ``name`` 的关键字参数（含 ``**kwargs``）。
+
+    参数
+    ----
+    fn:
+        目标函数/可调用对象；签名结果按 ``id(fn)`` 缓存在 ``_PARAM_CACHE``。
+    name:
+        待查询的参数名（例如 ``use_blas`` / ``optimize``）。
+
+    返回
+    ----
+    bool
+        显式形参里含 ``name``，或函数带 ``**kwargs`` 时为 ``True``；无法取得
+        签名（某些内建函数）时按 ``(空集合, True)`` 处理，返回 ``True``。
+
+    说明
+    ----
+    用于跨版本兼容：不同版本规划器/后端入口可能多一个可选参数，调用方借此
+    决定是否传该关键字，而不是吞掉 ``TypeError``。
+    """
     names, has_kwargs = _signature_of(fn)
     return has_kwargs or name in names
 
 
 def _accepts_var_kwargs(fn: Any) -> bool:
+    """判断 ``fn`` 是否带 ``**kwargs`` 可变关键字参数。
+
+    参数
+    ----
+    fn:
+        目标函数/可调用对象。
+
+    返回
+    ----
+    bool
+        签名含 ``inspect.Parameter.VAR_KEYWORD`` 时为 ``True``；取不到签名
+        （``TypeError``/``ValueError``）时保守返回 ``True``（调用方按"可透传"处理）。
+    """
     return _signature_of(fn)[1]
 
 
 def _normalize_path(path: Any) -> list[tuple[int, ...]]:
+    """把调用方/规划器给出的路径规范成 ``list[tuple[int, ...]]``。
+
+    参数
+    ----
+    path:
+        路径序列，每步是操作数下标序列（list/tuple/generator 均可，元素可
+        为任意可 ``int()`` 化的值）。
+
+    返回
+    ----
+    list[tuple[int, ...]]
+        逐步转换为整型元组的路径；空路径返回空列表。
+
+    说明
+    ----
+    仅做类型归一化，不校验下标范围/重复性，也不改变步内顺序（后续
+    ``_build_contraction_list`` 会按降序剔除下标）。
+    """
     return [tuple(int(i) for i in step) for step in path]
 
 
@@ -401,13 +690,17 @@ def _find_path(
     """Resolve ``optimize`` into a path, or into planner supplied steps."""
     single_step = _normalize_path([tuple(range(num_ops))])
 
+    # False / "none"（已由 _normalize_optimize 归一）：整条 n 元 einsum 一步算完，
+    # 不生成中间步，也不交给规划器。
     if optimize is False:
         return single_step, None
 
     if isinstance(optimize, str):
         if num_ops <= 2:
-            return single_step, None
+            return single_step, None       # 一两步没有规划收益，省掉规划器调用
         if paths.is_builtin_path_name(optimize):
+            # 内建名字优先走纯 Python 规划器（返回 steps 供低成本执行器复用）；
+            # 规划器不认识该名字时回落注册路径表（兼容外部注册的 PathOptimizer）。
             try:
                 steps = _plan_steps(eq, input_shapes, optimize, memory_limit, use_blas)
             except KeyError:
@@ -421,6 +714,8 @@ def _find_path(
         return _normalize_path(path_fn(input_sets, output_set, size_dict, memory_limit)), None
 
     if callable(optimize):
+        # 自定义规划器/PathOptimizer：由对象自己从集合视角给路径；不缓存结果
+        # （调用方可能持有状态，见 _find_path_cached）。
         if num_ops <= 2:
             return single_step, None
         return (
@@ -428,6 +723,7 @@ def _find_path(
             None,
         )
 
+    # 其余（显式路径 list/tuple 等）：原样转成规范的整型元组列表。
     return _normalize_path(optimize), None
 
 
@@ -445,6 +741,8 @@ def _find_path_cached(optimize: Any, num_ops: int,
     if not isinstance(optimize, (str, bool)) and optimize is not None:
         return _find_path(optimize, num_ops, input_sets, output_set, size_dict,
                           memory_limit, eq, input_shapes, use_blas)
+    # 键覆盖全部会影响规划结果的输入（optimize、操作数集合/输出集合、标签尺寸、
+    # memory_limit、方程、形状、use_blas），任一不同都不能复用同一路径结果。
     key = (optimize, int(num_ops), tuple(input_sets), output_set,
            tuple(sorted(size_dict.items())), memory_limit, eq,
            tuple(tuple(int(dim) for dim in shape) for shape in input_shapes),
@@ -459,12 +757,38 @@ def _find_path_cached(optimize: Any, num_ops: int,
 
 
 def cache_stats() -> dict[str, Any]:
-    """所有 einsum 缓存的命中统计：``{"enabled": bool, "caches": {名字: info}}``。"""
+    """所有 einsum 缓存的命中统计：``{"enabled": bool, "caches": {名字: info}}``。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, Any]
+        ``enabled`` 为缓存总开关状态；``caches`` 按缓存名给出
+        ``hits`` / ``misses`` / ``stores`` / ``evictions`` / ``size`` 等计数
+        （由 :mod:`._cache` 汇总，本函数不读表、不改变统计）。
+    """
     return _cache.stats()
 
 
 def cache_clear() -> None:
-    """清空所有 einsum 缓存并归零统计。"""
+    """清空所有 einsum 缓存并归零统计。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    覆盖规划路径缓存、规划/程序缓存、特化/等价匹配缓存及 :mod:`._cache`
+    登记的全部 LRU 缓存；只影响进程内记忆化，不触碰配置表或数值结果。
+    """
     _cache.clear()
 
 
@@ -1452,6 +1776,16 @@ def last_profile() -> dict[str, Any] | None:
     ``wall_ms`` 是**整个** :func:`contract` 调用的墙钟：含等价改写（若有）、读表
     （若有）与未命中时的规划-匹配——就是配置表 ``wall_ms`` 那一列的口径（§4），
     tune 据此选最优。``profile=False`` 的调用不更新它。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, Any] | None
+        ``_LAST_PROFILE`` 的浅拷贝；尚未发生画像调用时为 ``None``。调用方修改
+        返回值不会影响模块内部记录。
     """
     return None if _LAST_PROFILE is None else dict(_LAST_PROFILE)
 
@@ -1771,7 +2105,8 @@ def _profile_begin(profile: bool | None, profile_dir: str | None, subscripts: An
     """画像入口：返回本次调用的记录槽，``None`` 表示本次不画像（零副作用）。
 
     开关与目录的解析**完全**交给 :mod:`._profile_cache`（显式参数 >
-    ``PYQCD_EINSUM_PROFILE[_DIR]`` > 默认 ``./.cache``）。``profile=False`` 在第一个
+    ``PYQCD_EINSUM_PROFILE[_DIR]`` > 默认 :data:`._profile_cache.DEFAULT_DIR`
+    （家目录缓存））。``profile=False`` 在第一个
     判断就返回：不 ``configure``、不读表、不建目录——**零 IO**。
 
     读表只有三种结局（见 :func:`_profile_read`）：命中 1 行、同键多行（报错并输出
@@ -1878,6 +2213,8 @@ def _profile_end(info: dict[str, Any] | None, result: Any) -> Any:
         return result
     started = info.get("started")
     if started is not None:
+        # 墙钟口径覆盖整个 contract()：起点由 contract 第一行记录，此处算总耗时；
+        # 结果只写进本次调用自己的 info，不落盘配置表（只有 tune 能写）。
         info["wall_ms"] = (time.perf_counter() - started) * 1000.0
     _LAST_PROFILE = info
     return result
@@ -1890,6 +2227,8 @@ def _profile_retry(info: dict[str, Any], subscripts: Any, operands: Sequence[Any
     只在 ``KernelUnavailableError`` 由画像强制引起时调用（用户自己强制的标签
     仍然照旧抛出）。重试带 ``profile=False``：本次观测由外层统一收尾，不重复。
     """
+    # 标记 fallback 后清掉本次强制的 force，避免重试再次套用同一失效建议导致递归；
+    # 保留外层 info（含 started），重试返回后仍由同一墙钟范围收尾。
     info["fallback"] = True
     info["force"] = None
     info["note"] = "profile 建议不可用，已回退自动分派"
@@ -2758,6 +3097,30 @@ def _fused_disabled() -> bool:
 def _native_plan_key(
     operands: Sequence[Any], contraction_list: Sequence[tuple[Any, ...]], backend: str
 ) -> tuple[Any, ...]:
+    """构造原生计划字节缓存的完整键（形状/dtype/设备/每步方程都纳入）。
+
+    参数
+    ----
+    operands:
+        操作数序列；只读取 ``shape`` / ``dtype`` / ``device.id``（无设备记 -1），
+        不依赖张量对象身份或数值。
+    contraction_list:
+        规划得到的逐步收缩列表（``inds`` / ``idx_removed`` / ``einsum_str`` /
+        ``remaining`` / ``do_blas`` 全部编码进键）。
+    backend:
+        规范化后端名（如 ``numpy`` / ``cupy`` / ``torch``）。
+
+    返回
+    ----
+    tuple[Any, ...]
+        不可变键，可安全用于 ``_NATIVE_PLAN_CACHE``；包含 ``_fused_disabled()``
+        以隔离不同 ``specialize`` 状态。
+
+    说明
+    ----
+    ``remaining`` 仅保留 ``None`` 或字符串元组，确保键可哈希且不含数组/对象
+    引用；设备 id 缺失时用 ``-1`` 占位（CPU 侧不区分设备）。
+    """
     return (
         backend,
         _fused_disabled(),
@@ -3229,17 +3592,56 @@ class _OptimizeIdentity:
     __slots__ = ("optimizer", "token")
 
     def __init__(self, optimizer: Any) -> None:
+        """为一个可调用/``PathOptimizer`` 对象建立身份令牌。
+
+        参数
+        ----
+        optimizer:
+            作为 ``optimize=`` 传入的对象；实例必须长期持有其强引用，
+            保证 ``id()`` 在缓存存活期间不会被回收后复用。
+
+        说明
+        ----
+        ``token`` 记录 ``id(optimizer)``，同时 ``self.optimizer`` 保存强引用；
+        缓存条目被淘汰后引用随之释放。
+        """
         self.optimizer = optimizer
         self.token = id(optimizer)
 
     def __hash__(self) -> int:
+        """以对象身份 id 作为哈希值（与 :meth:`__eq__` 一致）。
+
+        返回
+        ----
+        int
+            ``id(optimizer)``；不同对象可能哈希碰撞，但 ``__eq__`` 会兜底。
+        """
         return self.token
 
     def __eq__(self, other: Any) -> bool:
+        """按**对象身份**（``is``）比较两个令牌，防止回收后 id 复用误命中。
+
+        参数
+        ----
+        other:
+            待比较对象；只有同为 ``_OptimizeIdentity`` 才可能相等。
+
+        返回
+        ----
+        bool
+            两者包装的是同一个优化器对象时为 ``True``。
+        """
         return (isinstance(other, _OptimizeIdentity)
                 and other.optimizer is self.optimizer)
 
     def __repr__(self) -> str:
+        """调试用表示：优化器类型名与身份十六进制地址。
+
+        返回
+        ----
+        str
+            形如 ``<optimize MyOptimizer at 0x...>``。
+        """
         return f"<optimize {type(self.optimizer).__name__} at {self.token:#x}>"
 
 
@@ -3290,6 +3692,35 @@ def _contract_program_key(
     memory_limit: Any,
     use_blas: bool,
 ) -> tuple[Any, ...] | None:
+    """为原生编译程序缓存构造键；不适用原生后端或形状不可读时返回 ``None``。
+
+    参数
+    ----
+    subscripts:
+        原始方程对象；必须为字符串（非字符串不走原生程序缓存）。
+    operands:
+        操作数序列；读取 ``shape`` / ``dtype`` / ``device.id``。
+    backend:
+        规范化后端名（或 ``"auto"``）；只有 ``_native_backend`` 认识的后端
+        才建键。
+    optimize_key:
+        规划器缓存键（可哈希对象或 ``None``）。
+    memory_limit:
+        归一后的内存上限（元素数或 ``None``）。
+    use_blas:
+        是否允许 BLAS 直派（进入键，避免同形状不同 BLAS 策略串用）。
+
+    返回
+    ----
+    tuple[Any, ...] | None
+        含方程、原生后端、形状、dtype、设备 id、optimize_key、memory_limit、
+        use_blas 的不可变键；条件不满足或读取属性抛错时返回 ``None``。
+
+    说明
+    ----
+    键**不包含张量对象身份**：同一形状/dtype/设备的重复调用应能复用编译结果；
+    调用前由原生程序自身校验形状/dtype/设备（fail closed）。
+    """
     if not isinstance(subscripts, str) or _native_backend(backend) is None:
         return None
     try:
@@ -3313,6 +3744,20 @@ def _contract_program_key(
 
 
 def _cached_contract_plan(key: tuple[Any, ...] | None) -> Any | None:
+    """从 ``_CONTRACT_PLAN_CACHE`` 读取规划结果（LRU 命中时移至末尾）。
+
+    参数
+    ----
+    key:
+        :func:`_contract_program_key` 同口径的规划缓存键；``None`` 表示
+        不可缓存，直接返回 ``None``。
+
+    返回
+    ----
+    Any | None
+        缓存的 contraction list/计划对象；未命中或键为 ``None`` 时返回 ``None``。
+        调用方不得原地修改返回对象（缓存内共享同一引用）。
+    """
     if key is None:
         return None
     plan = _CONTRACT_PLAN_CACHE.get(key)
@@ -3322,6 +3767,25 @@ def _cached_contract_plan(key: tuple[Any, ...] | None) -> Any | None:
 
 
 def _cache_contract_plan(key: tuple[Any, ...] | None, plan: Any) -> None:
+    """把规划结果写入 ``_CONTRACT_PLAN_CACHE``，并按上限淘汰最旧条目。
+
+    参数
+    ----
+    key:
+        规划缓存键；``None`` 时静默不写。
+    plan:
+        要缓存的规划对象（通常为 contraction list）。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    使用 ``OrderedDict`` 的手工 LRU：写入/命中都 ``move_to_end``，超过
+    ``_CONTRACT_PLAN_CACHE_LIMIT`` 时从头部弹出。模块内多线程访问由 GIL
+    保护的简单字典操作承担（非跨多语句原子，但最坏为多余计算，不产生错误结果）。
+    """
     if key is None:
         return
     _CONTRACT_PLAN_CACHE[key] = plan
@@ -3331,6 +3795,19 @@ def _cache_contract_plan(key: tuple[Any, ...] | None, plan: Any) -> None:
 
 
 def _cached_contract_program(key: tuple[Any, ...] | None) -> Any | None:
+    """从 ``_CONTRACT_PROGRAM_CACHE`` 读取已编译原生程序（LRU 命中移至末尾）。
+
+    参数
+    ----
+    key:
+        程序缓存键；``None`` 直接返回 ``None``。
+
+    返回
+    ----
+    Any | None
+        缓存的程序对象；未命中返回 ``None``。返回引用由缓存持有，调用方
+        应只读使用。
+    """
     if key is None:
         return None
     program = _CONTRACT_PROGRAM_CACHE.get(key)
@@ -3340,6 +3817,24 @@ def _cached_contract_program(key: tuple[Any, ...] | None) -> Any | None:
 
 
 def _cache_contract_program(key: tuple[Any, ...] | None, program: Any | None) -> None:
+    """把编译后的原生程序写入 ``_CONTRACT_PROGRAM_CACHE`` 并淘汰超出上限的条目。
+
+    参数
+    ----
+    key:
+        程序缓存键；``None`` 时静默不写。
+    program:
+        编译得到的程序对象；为 ``None`` 时表示本次未编译成功，不写负缓存。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    与 :func:`_cache_contract_plan` 同一套 OrderedDict LRU 口径，上限
+    ``_CONTRACT_PROGRAM_CACHE_LIMIT``；负结果不缓存，避免一次临时失败影响后续。
+    """
     if key is None or program is None:
         return
     _CONTRACT_PROGRAM_CACHE[key] = program

@@ -44,6 +44,30 @@
 
 优先级：显式参数 ``kernel_force=`` > 环境变量 ``PYQCD_EINSUM_KERNEL_FORCE`` > 缺省
 ``generic``。取值在**调用时**解析，同进程内改环境变量即时生效。
+
+模块速览（数据流与调用关系）
+----------------------------
+* :func:`parse` 把单个取值转为长度 1 的元组，非法值抛 :class:`ValueError`
+  （由 :func:`_reject` / :func:`_reject_multiple` 生成可操作消息）；空值、``None``
+  与 ``_OFF_ALIASES``（``0/false/off/no``）统一落到 ``("generic",)``。
+* :func:`resolve` 按"显式参数 > 环境变量 > 缺省"取出生效取值；
+  :func:`forced_labels` 在 ``generic`` 时返回空元组（表示不尝试专用内核），其余
+  原样返回逻辑标签，由 ``_api`` 再按操作数后端解析成具体内核名；
+  :func:`generic_only` 给布尔判定。
+* :func:`opt_einsum_path_name` 把本库的 7 个 ``optimize`` 叶子映射成
+  ``opt_einsum`` 的实参拼写（下划线 ↔ 连字符、``none`` → ``False``）。
+* :class:`KernelUnavailableError` 是"强制内核真试一次却失败"时唯一抛出的异常，
+  携带 ``requested`` / ``attempted`` / ``reasons`` / ``resolved`` 便于定位。
+
+最小示例::
+
+    from pyqcd.einsum import _kernel_force as kf
+    kf.parse(None)                 # ('generic',)
+    kf.resolve("dedicated")        # ('dedicated',)  （显式优先于环境变量）
+    kf.forced_labels("generic")    # ()  —— 不尝试任何专用内核
+    opts = kf.opt_einsum_path_name("branch_1")   # 'branch-1'
+
+边界：本模块**零依赖、无全局状态**，只做取值解析与判定，不含执行逻辑。
 """
 
 from __future__ import annotations
@@ -136,6 +160,24 @@ def opt_einsum_path_name(optimize: Any) -> Any:
     ``None``（未给）与 ``"auto"`` 都回到 ``"greedy"``：``original`` 是"交给 opt_einsum"，
     它没有"自动"这一档，缺省找一条确定的最短路即可——与主路径的 ``auto`` 语义不同，
     这里不假装两者同义。``False``/``True`` 按主路径的布尔口径归一后再查表。
+
+    参数
+    ----
+    optimize:
+        本库 ``paths`` 体系的取值（7 个叶子或其连字符别名、``None``、``True`` /
+        ``False``）。
+
+    返回
+    ----
+    Any
+        ``opt_einsum.contract_path`` 认得的实参：常见叶子的字符串，``none`` /
+        ``False`` / 假值别名返回 ``False``；不认识的拼写返回 ``None``。注意
+        ``None`` 是"未知"而不是缺省，调用方需自行回退。
+
+    说明
+    ----
+    映射表 :data:`OPT_EINSUM_PATHS` 是**单向**的：内部与配置表一律使用下划线
+    叶子名，只在真正下发给 ``opt_einsum`` 时转换为连字符写法（或 ``False``）。
     """
     if optimize is None or optimize is True:
         return "greedy"
@@ -189,11 +231,49 @@ class KernelUnavailableError(RuntimeError):
     ``requested`` 是逻辑名（``dedicated`` / ``topology``），``attempted`` 与
     ``reasons`` 的键是**具体**标签（``kupl_dedicated`` …）：消息里两者并列，用户既能
     对上自己写的取值，也能直接看到哪个入口真的被下发过。
+
+    属性
+    ----
+    requested:
+        请求的逻辑名元组（单值输入也归一成 1 元组）。
+    subscripts:
+        失败的方程字符串（原文）。
+    reasons:
+        ``{具体标签: 失败原因}`` 的副本。
+    attempted:
+        实际下发过的具体标签元组。
+    resolved:
+        ``{逻辑名: 具体标签元组}`` 的解析表副本。
     """
 
     def __init__(self, requested: str | tuple[str, ...], subscripts: str,
                  reasons: dict[str, str], attempted: tuple[str, ...] = (),
                  resolved: dict[str, tuple[str, ...]] | None = None) -> None:
+        """组装失败报告并暴露结构化字段，供调用方/报告直接读取。
+
+        参数
+        ----
+        requested:
+            用户请求的逻辑内核名或逻辑名序列（``dedicated`` / ``topology`` /
+            ``mixed`` / ``low`` / ``high`` 等）。
+        subscripts:
+            失败的 einsum 方程字符串（原文保留，用于定位）。
+        reasons:
+            ``{具体标签: 失败原因}``；具体标签如 ``kupl_dedicated``，原因来自
+            内核模块的 ``LAST_FAILURE`` 或负缓存文本。缺失时消息写"未留下原因"。
+        attempted:
+            实际下发过的具体标签元组；为空表示没有任何专用入口被尝试。
+        resolved:
+            ``{逻辑名: 该逻辑名解析出的具体标签元组}``，用于把 ``attempted`` 与
+            请求标签对照并在消息里标注。
+
+        说明
+        ----
+        异常正文以中文给出三部分：方程、逐个尝试结果、未尝试原因，并附带三条
+        可操作建议（改用 ``kernel_force=generic``、关闭负缓存、检查 GPU 栈）。
+        字段本身也保存在实例上（``requested`` / ``subscripts`` / ``reasons`` /
+        ``attempted`` / ``resolved``），调用方不必解析异常文本。
+        """
         # 单个逻辑名与"逻辑名序列"都收：逗号链式已取消，调用点手上只有一个名字，
         # 逼它自己包一层元组只会让 ``tuple("dedicated")`` 变成一串单字符。
         self.requested = (requested,) if isinstance(requested, str) else tuple(requested)
@@ -248,6 +328,23 @@ def parse(spec: object) -> tuple[str, ...]:
     同一个调用里允许两条尝试次序，等于把"谁说了算"重新变成运行时猜测——那正是
     ``kernel_force`` 改成强制值的理由。任何不在 :data:`ALLOWED_LABELS` 里的名字
     （含已删除的 ``auto``）抛 ``ValueError``，消息点名交给 tune 并列出合法集合。
+
+    参数
+    ----
+    spec:
+        原始取值；可以是 ``None``、空串、环境变量文本或用户传入的标签字符串。
+        非字符串会先经 ``str()`` 再判定。
+
+    返回
+    ----
+    tuple[str, ...]
+        恰好含一个合法标签的元组（保留元组形式是为了与历史多点接口/调用方对齐）。
+
+    异常
+    ----
+    ValueError
+        含逗号（多值）或归一化后不在 :data:`ALLOWED_LABELS`（包括 ``auto`` 与
+        任何拼写错误）；消息包含合法取值清单与修正提示。
     """
     if spec is None:
         return (GENERIC_LABEL,)
@@ -269,6 +366,27 @@ def resolve(kernel_force: object = None) -> tuple[str, ...]:
 
     返回值**永远非空**：未指定 → ``(GENERIC_LABEL,)``；环境变量写 ``auto`` 同样抛
     ``ValueError``（与显式参数一条消息）。
+
+    参数
+    ----
+    kernel_force:
+        显式取值；仅当不为 ``None`` 时压过环境变量。``""`` 视为显式空串并落到
+        ``generic``。
+
+    返回
+    ----
+    tuple[str, ...]
+        长度为 1 的合法标签元组（解析规则见 :func:`parse`）。
+
+    异常
+    ----
+    ValueError
+        显式值或环境变量 ``PYQCD_EINSUM_KERNEL_FORCE`` 非法时抛出（同
+        :func:`parse`）。
+
+    说明
+    ----
+    环境变量在每次调用时读取，不做 import 期缓存，因此同进程内修改即时生效。
     """
     if kernel_force is not None:
         return parse(kernel_force)
@@ -285,6 +403,22 @@ def forced_labels(kernel_force: object = None) -> tuple[str, ...]:
     两者。调用方若要区分"用户真的给过"，必须在解析**之前**自己取显式布尔位
     （``_api.contract`` 的 ``caller_force_given``）；拿本函数的返回值反推，会把每一次
     默认调用都判成"用户点名了 generic"——画像的 ``force`` 槽与命中行号提示会整段失效。
+
+    参数
+    ----
+    kernel_force:
+        显式取值或 ``None``（走环境变量 / 缺省），语义同 :func:`resolve`。
+
+    返回
+    ----
+    tuple[str, ...]
+        ``generic``（或 ``_OFF_ALIASES`` 等归一化到 generic 的值）对应空元组；
+        否则为长度为 1 的逻辑标签元组。
+
+    异常
+    ----
+    ValueError
+        取值非法时由 :func:`resolve` 抛出。
     """
     labels = resolve(kernel_force)
     if labels == (GENERIC_LABEL,):
@@ -293,5 +427,21 @@ def forced_labels(kernel_force: object = None) -> tuple[str, ...]:
 
 
 def generic_only(kernel_force: object = None) -> bool:
-    """是否要求完全跳过专用 kernel（``resolve`` 恰为 ``generic``）。"""
+    """是否要求完全跳过专用 kernel（``resolve`` 恰为 ``generic``）。
+
+    参数
+    ----
+    kernel_force:
+        显式取值或 ``None``，语义同 :func:`resolve`。
+
+    返回
+    ----
+    bool
+        ``True`` 表示本次只走通用路径；``False`` 表示请求了某个专用逻辑路线。
+
+    异常
+    ----
+    ValueError
+        取值非法时由 :func:`resolve` 抛出。
+    """
     return resolve(kernel_force) == (GENERIC_LABEL,)

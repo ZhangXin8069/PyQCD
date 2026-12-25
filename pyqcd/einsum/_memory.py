@@ -98,6 +98,34 @@
 探测期（:func:`memory_probe_available`）产生的两本账会另存一份，之后每组
 :func:`reset_peak_memory` 清账时再放回去——"这台机器缺什么"是机器属性，不该被
 某一组的清零动作抹掉。
+
+API / 数据流速览
+----------------
+* 公开入口均**绝不抛异常**：:func:`memory_probe_available`（一次探测并缓存
+  cupy/torch 可用性）、:func:`reset_peak_memory`（立基线 + 清账 + 起采样线程）、
+  :func:`peak_memory_mb` / :func:`peak_memory_breakdown`（同步取样后读增量峰值）、
+  :func:`release_memory`（停采样、清 cupy/torch 池/缓存、gc）、
+  :func:`format_peak_mb`（渲染）、:func:`last_release_seconds`（仅读）。
+* 记账三本：:data:`LAST_ERROR`（真的失败，按来源去重）与 :data:`LAST_NOTE`
+  （已知降级，非异常）每组由 ``reset`` 清空；探测期事实另存 ``_PROBE_ERROR`` /
+  ``_PROBE_NOTE`` 并在清账后恢复。
+* 采样线程 :class:`_Sampler` 是 daemon，每 ``PYQCD_EINSUM_MEMORY_SAMPLE_MS``
+  （缺省 20 ms）取一次 CPU 样本，并每 5 tick（~100 ms）可选取一次设备级
+  ``memGetInfo``；`interval_s <= 0` 时不启线程，只保留显式同步取样。
+* 所有 ``*_mb`` 的单位固定为 **MiB = 1024² 字节**（:data:`MB`）；扣减已知常驻
+  占用使用 ``exclude_mb``（每组重置时存进 ``_EXCLUDE_MB``）。
+
+最小示例::
+
+    from pyqcd.einsum import _memory
+    available = _memory.memory_probe_available()  # 首次才 import cupy/torch
+    _memory.reset_peak_memory(exclude_mb=0.0)      # 每组开始前
+    ...                                           # 跑这一组
+    peak_mb = _memory.peak_memory_mb()
+    _memory.release_memory()                       # 每组结束后
+
+调用顺序、CUDA 上下文污染边界与各路口径详见上文；线程安全由 :data:`_LOCK`
+（RLock）保护，唯一例外是环境变量开关（调用时读）。
 """
 from __future__ import annotations
 
@@ -486,6 +514,22 @@ class _Sampler(threading.Thread):
     """
 
     def __init__(self, interval_s: float, device_probe: bool) -> None:
+        """构造（不启动）采样线程：daemon 线程，名称为 ``pyqcd-peak-memory``。
+
+        参数
+        ----
+        interval_s:
+            轮询周期（秒）；小于 ``1e-3`` 时钳到 1 ms，避免忙等。
+        device_probe:
+            是否允许每 :data:`_DEVICE_TICKS` 个 tick 取一次设备级显存样本
+            （受 ``PYQCD_EINSUM_MEMORY_DEVICE_PROBE`` 控制；每次都仍走"上下文
+            已存在才读"的驱动探针）。
+
+        说明
+        ----
+        初始化 ``_stop_event``、``ticks`` 与 ``errors`` 计数；真正的采样循环在
+        :meth:`run`。daemon 属性保证解释器退出时不被非 daemon 线程阻塞。
+        """
         super().__init__(name="pyqcd-peak-memory", daemon=True)
         self._interval_s = max(1e-3, float(interval_s))
         self._device_probe = bool(device_probe)
@@ -495,9 +539,38 @@ class _Sampler(threading.Thread):
 
     @property
     def interval_s(self) -> float:
+        """采样周期（秒，已按 1 ms 下限钳制）。
+
+        参数
+        ----
+        无。
+
+        返回
+        ----
+        float
+            实际使用的轮询间隔；只读属性，供报告/诊断读取。
+        """
         return self._interval_s
 
     def run(self) -> None:                            # pragma: no cover - 线程体
+        """线程主循环：每个周期同步取一次样本，直到 :meth:`stop` 置位事件。
+
+        参数
+        ----
+        无。
+
+        返回
+        ----
+        None
+
+        说明
+        ----
+        使用 ``_stop_event.wait(interval)`` 作为可中断等待（置位即刻返回，避免
+        ``time.sleep`` 拖慢关闭）。每次循环 ``ticks += 1``，按
+        ``ticks % _DEVICE_TICKS == 0`` 决定是否带设备级采样；所有异常都在循环内
+        吞掉并计入 ``errors`` / :data:`LAST_ERROR`，保证单个坏样本不会让采样
+        线程退出。本方法由 ``Thread.start`` 调用，不直接调用。
+        """
         while not self._stop_event.wait(self._interval_s):
             try:
                 self.ticks += 1
@@ -580,6 +653,22 @@ def memory_probe_available() -> dict[str, bool]:
     值一定是 ``bool``（不是 ``numpy.bool_`` 之类），键恰好是这三个。探测过程中产生的
     失败/说明会另外存一份进 :data:`_PROBE_ERROR` / :data:`_PROBE_NOTE`，使得之后
     每组 :func:`reset_peak_memory` 清账时仍能把"这台机器缺什么"带回来。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, bool]
+        恰含 ``{"cpu": bool, "cupy": bool, "torch": bool}``；不可用/import 失败
+        为 ``False``。投入异常会记入 :data:`LAST_ERROR` / :data:`LAST_NOTE`。
+
+    说明
+    ----
+    唯一会为探测而 import cupy/torch 的入口；结果缓存为模块级状态，重复调用
+    零成本。调用方应在第一次 ``reset_peak_memory`` 之前调用，避免把上下文/
+    导入开销记进第一组峰值。绝不抛异常。
     """
     global _IN_PROBE
     result = {"cpu": True, "cupy": False, "torch": False}
@@ -627,6 +716,22 @@ def reset_peak_memory(exclude_mb: float = 0.0) -> None:
     :data:`LAST_ERROR` / :data:`LAST_NOTE` 在这里清空，一组一份——但
     :func:`memory_probe_available` 探到的"这台机器缺什么"（:data:`_PROBE_ERROR` /
     :data:`_PROBE_NOTE`）会重新放回，否则清账动作会把"torch 装坏了"这种事实抹掉。
+
+    参数
+    ----
+    exclude_mb:
+        已知常驻占用（MiB，例如本组操作数本身的字节数）；后续各路读数都会
+        扣掉它。非数值/负数按 0 处理（绝不因参数异常抛出）。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    幂等；会先停掉上一组采样线程，重置基线、峰值与错误账，再按当前采样周期
+    决定是否起新线程（``PYQCD_EINSUM_MEMORY_SAMPLE_MS=0`` 时只做同步取样）。
+    所有内部异常被捕获并记入 :data:`LAST_ERROR`，**绝不抛异常**。
     """
     global _LAST_RELEASE_S, _EXCLUDE_MB
     try:
@@ -699,6 +804,16 @@ def peak_memory_mb() -> float:
     调用本身会同步取一次样（约 40-90 µs，含一次 ``/proc`` 读），所以"分配完立刻读"
     就能看到刚发生的增长，不必等采样线程。**绝不抛异常**；失败原因在
     :data:`LAST_ERROR`。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    float
+        自重置点起的峰值增量（MiB，1024² 字节口径），取 CPU 与 GPU 两路的
+        较大者；未重置、计量失败或无可用来源时返回 ``0.0``。
     """
     try:
         _take_sample(device=True)
@@ -718,6 +833,16 @@ def peak_memory_breakdown() -> dict[str, float]:
     报告里"这组吃了 1234MB"用 ``total``；要解释它是显存还是内存看其余四项。
     ``device`` 与 ``cupy``/``torch`` 会重叠（设备总量包含池里那块），不要相加，
     取它们是同一件事的不同视角。**绝不抛异常**（失败时各项为 0.0）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, float]
+        ``{"cpu", "cupy", "torch", "device", "total"}``（MiB）；每项均已扣掉
+        ``exclude_mb`` 且不小于 0，``total`` 为前四项最大值。失败时全部为 0.0。
     """
     try:
         _take_sample(device=True)
@@ -835,6 +960,16 @@ def format_peak_mb(value: float) -> str:
     * ``0.0``（以及负数、``None``、``nan``、``inf``）-> ``"-"``，表示"没测到"，与
       真的用满 0 MB 区分开；
     * 正的但四舍五入到 0（例如 ``0.4``）-> ``"0MB"``：那是"很小"，不是"没测到"。
+
+    参数
+    ----
+    value:
+        峰值数值（MiB）；可为任意可 ``float()`` 化的对象。
+
+    返回
+    ----
+    str
+        ``"<整数>MB"`` 或 ``"-"``；不抛异常（转换失败按不可用返回 ``"-"``）。
     """
     try:
         number = float(value)
@@ -848,5 +983,16 @@ def format_peak_mb(value: float) -> str:
 
 
 def last_release_seconds() -> float:
-    """最近一次 :func:`release_memory` 的耗时（秒）；没调过为 0.0。"""
+    """最近一次 :func:`release_memory` 的耗时（秒）；没调过为 0.0。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    float
+        以 ``time.perf_counter()`` 计量的释放耗时（非负）；``reset_peak_memory``
+        会把该值复位为 0.0。只供报告参考，不参与选优。
+    """
     return float(_LAST_RELEASE_S)

@@ -23,6 +23,73 @@
 
 于是尾部可以积到无穷，不需要 ``λ_max`` 截断。``Ω``（进而 ``η``）没有第一性原理
 数值，只能由数据拟合；尾部模型、起点、方案与参数不确定度不因本闭式而消失。
+
+本模块在 PyQCD 物理链中的定位
+----------------------------
+这是 ``pyqcd.renorm`` 的**长距尾部模型与解析 Fourier 纯函数层**：不读数据、
+不拟合全局参数（仅提供单幅度 GLS 小工具）、不依赖后端。它为
+``_hybrid.hR_x`` 提供 ``tail_model='la_nla'`` / ``'power_exp'`` 的尾部补全与
+截断误差测量，使“λ 截断在有限 λ_max 丢掉多少”可量化，而不是把尾部
+模型选择藏进系统误差里。
+
+物理与数值约定
+--------------
+- ``λ = z P_z`` 无量纲，尾部起点 ``λ_L`` 必须严格正（E₁ 在 0 发散）。
+- LA 尾 ``C e^{−ηλ}``；NLA 尾 ``(C + B/λ)e^{−ηλ}``；``η = Ω/P_z > 0``。
+- Fourier 约定 ``q(x) = (1/π) Re∫_{λ_L}^∞ dλ H(λ)e^{ixλ}``；``cos`` 通道
+  取实部组合、``sin`` 通道取虚部组合。实 C,B 时历史路径直接用
+  ``Re(A₊)/Im(A₊)``（与 ``(A₊±A₋)/2`` 差 1 ULP，冻结契约禁止改动）；
+  仅复幅度才显式构造 ``A₋ = ∫ e^{−(η+ix)λ}`` 并合并双通道。
+- ``power_exp_tail_fourier`` 是幂-指数尾 ``l₁λ^{−a₁}e^{−λ/λ₀}`` 的
+  Gauss–Laguerre 求积（节点上限 96，默认 88+自洽复核）；无初等闭式。
+
+公开 API 一览
+-------------
+- ``tail_shape(lambda_, eta, exponent=None)``：形状函数 ``λ^{−p}e^{−ηλ}``。
+- ``tail_amplitude_fit(lambda_, data, errors, eta, exponent=None)``：
+  固定形状的单幅度对角误差 GLS，返回 ``(A, χ², σ_A)``。
+- ``analytic_tail_fourier(x_, C, B, eta, lambda_left, channel='cos')``：
+  LA/NLA 尾部解析 Fourier（含 E₁）。
+- ``tail_fourier_continuum(x_, C, B, eta, lambda_left, n_nodes=4096, upper=None)``：
+  直接数值积分对照（仅验证用）。
+- ``abrupt_cutoff_error(x_, C, B, eta, lambda_max)``：
+  从 ``λ_max`` 到 ∞ 的丢弃尾部贡献（系统误差诊断）。
+- ``power_exp_tail_fourier(x_, l1, a1, lambda0, lambda_left, n_nodes=88,
+  check=True, check_tolerance=1e-3)``：幂-指数尾 Gauss–Laguerre Fourier。
+- ``tail_fourier_tail(...)``：按模型名分派到上述实现。
+
+数据流 / 上下游依赖
+-------------------
+- 上游：``math``、``numpy``、``scipy.special.exp1``、``_const.pi``；
+  ``power_exp_tail_fourier`` 延迟导入
+  ``numpy.polynomial.laguerre.laggauss``。
+- 下游：``_hybrid.hR_x`` 在 ``tail_model='power_exp'``/``'la_nla'`` 调用；
+  报告用它量化截断误差；``__init__`` re-export 公开入口；契约测试核对
+  ``analytic_tail_fourier`` 实/复路径逐位与精度。
+
+最小使用示例（文档示意，不自动执行）
+------------------------------------
+>>> tail = analytic_tail_fourier(x_grid, C=1.0, B=0.2, eta=0.5,
+...                              lambda_left=1.2, channel='cos')
+>>> err = abrupt_cutoff_error(x_grid, 1.0, 0.2, 0.5, lambda_max=1.2)
+>>> tail_gl = power_exp_tail_fourier(x_grid, l1=1.0, a1=1.5,
+...                                   lambda0=1.0, lambda_left=1.2)
+
+注意事项 / 设计边界
+-------------------
+- 尾部模型（LA/NLA 或幂-指数）、起点 λ_L 与 η 都是模型选择；闭式只解决
+  “能积到 ∞”，不能消除模型/参数/方案系统误差。
+- ``analytic_tail_fourier`` 的实幅度历史路径必须保持逐位：传实 C/B 时
+  不要改走双通道；复幅度才允许 complex 输出。``eta``、``lambda_left``
+  必须有限正；标量 x 返回 float（实路径）/complex（复路径）。
+- ``power_exp_tail_fourier`` 在 ``λ_L/λ₀`` 过小（如 ≤0.2）时 GL 精度不足，
+  ``check=True`` 自洽检查失败会抛 ``ArithmeticError``（宁可失败不静默）；
+  节点上限 96 源于 ``laggauss`` 在 n≥192 的 0/0 问题，且 184 复核节点也
+  受此限制。错误消息会建议改 ``tail_model='la_nla'`` 或调节点/容差。
+- ``tail_fourier_continuum`` 只是验证工具，生产路径不依赖；``upper`` 默认
+  ``40/η``，只用于截断误差参考。
+- ``tail_amplitude_fit`` 不搜索 η 或幂次（防止形状与幅度互相补偿）；输入
+  必须有限且 errors>0；返回标准误差 ``sqrt(1/Σw shape²)``。
 """
 from __future__ import annotations
 
@@ -35,6 +102,7 @@ from ._const import pi
 
 
 def _positive(name, value):
+    """校验有限正实数（拒绝 bool/np.bool_/非数值/非有限/≤0），返回 float。"""
     if isinstance(value, (bool, np.bool_)):
         raise ValueError(f"{name} 必须是有限正数")
     try:
@@ -47,7 +115,22 @@ def _positive(name, value):
 
 
 def tail_shape(lambda_, eta, exponent=None):
-    """尾部衰减形状 ``λ^{−p} e^{−ηλ}``，缺省 ``p=0``（LA）。"""
+    """尾部衰减形状 ``λ^{−p} e^{−ηλ}``，缺省 ``p=0``（LA）。
+
+    参数
+    ----
+    lambda_ : array_like | float
+        非负（有限）λ 数组；λ<0 抛 ``ValueError``。λ=0 且 exponent≠0 时
+        ``0^{−p}`` 按 numpy 语义为 inf（用 errstate 抑制警告）。
+    eta : float
+        衰减率（严格正，经 ``_positive`` 校验）。
+    exponent : float | None
+        幂次 p；None 视为 0（纯指数 LA 尾）。
+
+    返回
+    ----
+    与 lambda_ 同形数组（或标量）的形状因子；不乘幅度。
+    """
     values = np.asarray(lambda_, dtype=float)
     if not np.isfinite(values).all() or np.any(values < 0.0):
         raise ValueError("lambda_ 必须是有限非负数")
@@ -65,6 +148,24 @@ def tail_amplitude_fit(lambda_, data, errors, eta, exponent=None):
 
     这是"尾部形状假设 + 一个幅度"的最小拟合：形状（``η``、幂次）由外部固定，
     不在此函数内搜索，避免形状与幅度互相补偿。
+
+    参数
+    ----
+    lambda_, data, errors : array_like
+        等长一维数组：λ 节点（有限正）、数据 h(λ)（有限）、误差
+        （有限严格正）。``eta``/``exponent`` 传 :func:`tail_shape`。
+
+    返回
+    ----
+    tuple ``(A, chi2, sigma_A)``：
+    - ``A = Σ(w shape·data)/Σ(w shape²)``，权重 ``w=1/errors²``；
+    - ``chi2 = Σ w (data − A·shape)²``（未除 dof，绝对 χ²）；
+    - ``sigma_A = sqrt(1 / Σ(w shape²))``（假设误差已知的对角 GLS 标准差）。
+
+    异常
+    ----
+    ValueError: 形状不是一维或长度不一致；λ 含≤0/非有限；data 非有限；
+        errors 非正/非有限；shape 非有限；分母非正。
     """
     values = np.asarray(lambda_, dtype=float)
     data = np.asarray(data, dtype=float)
@@ -91,7 +192,14 @@ def tail_amplitude_fit(lambda_, data, errors, eta, exponent=None):
 
 
 def _tail_moment(x_values, C, B, eta, lambda_left):
-    """``∫_{λ_L}^∞ (C+B/λ)e^{−sλ}dλ`` 的闭式，``s = η − ix``（复数返回）。"""
+    """``∫_{λ_L}^∞ (C+B/λ)e^{−sλ}dλ`` 的闭式，``s = η − ix``（复数返回）。
+
+    闭式：``C·e^{−sλ_L}/s + B·E₁(s·λ_L)``，其中 ``E₁=scipy.special.exp1``，
+    ``s = eta − i·x``。这是 :func:`analytic_tail_fourier` 的 A₊ 核心矩；
+    输入 ``x_values`` 可标量/数组，返回同形复数组（标量返回复标量）。
+    C、B 转 complex；eta/lambda_left 经 ``_positive`` 校验。数组先 ravel
+    计算再 reshape 原形状。
+    """
     C = complex(C)
     B = complex(B)
     eta = _positive("eta", eta)
@@ -118,6 +226,34 @@ def analytic_tail_fourier(x_, C, B, eta, lambda_left, channel="cos"):
 
     ``η`` 与 ``λ_L`` 必须为实正数；``λ_L > 0`` 是硬要求（``E₁`` 在 0 处发散，
     与 ``B/λ`` 的非可积性对应）。``B=0`` 即 LA（纯指数尾），``B≠0`` 为 NLA。
+
+    参数
+    ----
+    x_ : array_like | float
+        实数 x 值（有限）；标量返回标量。
+    C, B : float | complex
+        尾幅度（不得为布尔）；可为复数。
+    eta : float
+        衰减率 ``Ω/P_z``，有限正。
+    lambda_left : float
+        尾部起点 ``λ_L``，有限正。
+    channel : {'cos','sin'}
+        Fourier 通道。
+
+    返回
+    ----
+    实 C/B：float/ndarray（``Re(A₊)/π`` 或 ``Im(A₊)/π``，历史路径）；
+    含复 C/B：complex/ndarray（``(A₊±A₋)/2/π`` 组合）。
+
+    异常
+    ----
+    ValueError: channel 非法；x 非有限；C/B 为布尔或含非有限；
+        eta/lambda_left 非有限正。
+
+    注意
+    ----
+    实 C/B 路径与复路径理论相等但浮点差 1 ULP；冻结契约要求保持实路径
+    ``Re(A₊)/Im(A₊)`` 分支，不能统一成 ``(A₊±A₋)/2``。
     """
     if channel not in ("cos", "sin"):
         raise ValueError("channel 必须是 'cos' 或 'sin'")
@@ -162,6 +298,23 @@ def tail_fourier_continuum(x_, C, B, eta, lambda_left, n_nodes=4096,
     """数值对照：对同一被积函数做直接求积（``upper`` 缺省 ``40/η``）。
 
     只用于验证 :func:`analytic_tail_fourier`；生产路径不依赖它。
+
+    参数
+    ----
+    x_ : array_like
+        实数 x 值。
+    C, B, eta, lambda_left : 同解析尾；C/B 被 ``float(C)``/``float(B)``
+        截取实部（不支持复幅度对照）。
+    n_nodes : int, 默认 4096
+        在 ``[lambda_left, upper]`` 上的均匀节点数；权重用 ``np.gradient``
+        近似（端点半权重，内部中心差分）。
+    upper : float | None
+        积分上限；None 时 ``40/η``（e⁻⁴⁰ 截断）；须大于 lambda_left。
+
+    返回
+    ----
+    ``(1/π)∫ cos(xλ) (C+B/λ)e^{−ηλ} dλ`` 的数值估计，形状随 x_。
+    异常：eta/lambda_left/upper 非有限正或 upper≤lambda_left 时抛 ValueError。
     """
     x_values = np.asarray(x_, dtype=float)
     flat = np.atleast_1d(x_values).ravel()
@@ -184,6 +337,13 @@ def abrupt_cutoff_error(x_, C, B, eta, lambda_max):
     与 :func:`analytic_tail_fourier` 同约定：返回
     ``(1/π)Re∫_{λ_max}^∞ (C+B/λ)e^{−ηλ}e^{ixλ}dλ``。这是"现有 ``hR_x``
     用有限 ``λ_max`` 时被丢弃的尾部贡献"，可直接作为系统误差量级诊断。
+
+    参数/返回
+    ---------
+    参数同 :func:`analytic_tail_fourier` 的 cos 通道（``lambda_max`` 即
+    尾起点 ``lambda_left``，须严格正；函数调用未显式传 ``channel``，
+    采用默认 ``'cos'``）。返回值类型与 ``analytic_tail_fourier`` 一致：
+    实 C/B 为 float/ndarray，复 C/B 为 complex/ndarray。
     """
     x_values = np.asarray(x_, dtype=float)
     lambda_max = _positive("lambda_max", lambda_max)
@@ -219,6 +379,39 @@ def power_exp_tail_fourier(x_, l1, a1, lambda0, lambda_left, n_nodes=88,
 
     节点数上限 96 来自 ``numpy.polynomial.laguerre.laggauss`` 自身：``n ≥ 192``
     时其权重归一化出现 0/0（实测首个坏点 ``n=192``，最大可用 184）。
+
+    参数
+    ----
+    x_ : array_like | float
+        实数 x 值（有限），标量返回 float。
+    l1 : float
+        幂-指数尾幅度（有限实数）。
+    a1 : float | None
+        幂指数（None 视为 0.0）；有限实数。
+    lambda0 : float
+        指数衰减尺度 ``λ₀``（严格正）。
+    lambda_left : float
+        尾部起点 ``λ_L``（严格正）。
+    n_nodes : int, 默认 88
+        Gauss–Laguerre 节点数，必须 8≤n_nodes≤96。
+    check : bool, 默认 True
+        用 ``min(2·n_nodes, 184)`` 节点复核自洽；相对差超过
+        ``check_tolerance`` 抛 ``ArithmeticError``，异常的 ``args[1]`` 为
+        最大相对差。
+    check_tolerance : float, 默认 1e-3
+        自洽复核容差（相对误差）。
+
+    返回
+    ----
+    ``(1/π)∫_{λ_L}^∞ l₁λ^{−a₁}e^{−λ/λ₀}cos(xλ)dλ`` 的 GL 估计；
+    标量输入返回 float，数组返回同形 ndarray。
+
+    异常
+    ----
+    ValueError: x 非有限；l1/a1 非有限；lambda0/lambda_left ≤0 或非有限；
+        n_nodes 超范围。
+    ArithmeticError: 节点/权重非有限、节点处 λ<0 的幂结果非有限，或
+        check 开启时自洽差超容差。异常携带自洽度量（args[1]）。
     """
     x_values = np.asarray(x_, dtype=float)
     scalar = x_values.ndim == 0
@@ -239,6 +432,7 @@ def power_exp_tail_fourier(x_, l1, a1, lambda0, lambda_left, n_nodes=88,
     reference_nodes = min(2 * n_nodes, 184)
 
     def evaluate(n):
+        """在 n 个 Gauss–Laguerre 节点上计算尾部 Fourier 估计并检查有限性。"""
         from numpy.polynomial.laguerre import laggauss
 
         nodes, weights = laggauss(n)
@@ -276,7 +470,26 @@ def power_exp_tail_fourier(x_, l1, a1, lambda0, lambda_left, n_nodes=88,
 
 def tail_fourier_tail(x_, model, lambda_left, *, l1=None, a1=None,
                       lambda0=None, coefficients=None):
-    """按 ``model`` 分派尾部 Fourier：``'power_exp'`` 或 ``'la_nla'``。"""
+    """按 ``model`` 分派尾部 Fourier：``'power_exp'`` 或 ``'la_nla'``。
+
+    参数
+    ----
+    x_ : array_like | float
+        Fourier 目标 x 值。
+    model : {'power_exp','la_nla'}
+        尾部模型名；其他值抛 ``ValueError``。
+    lambda_left : float
+        尾部积分起点（严格正，由下游函数校验）。
+    l1, a1, lambda0 : float | None
+        ``power_exp`` 所需参数；缺 l1/lambda0 抛错，a1 None 时传 0.0。
+    coefficients : tuple(C,B,eta) | None
+        ``la_nla`` 所需三元组；元素被 ``float`` 转换（不支持复幅度）。
+
+    返回
+    ----
+    对应模型尾部 Fourier 值（形状随 x_）；``power_exp`` 传默认
+    ``n_nodes=88, check=True``，``la_nla`` 使用默认 cos 通道。
+    """
     if model == "power_exp":
         if l1 is None or lambda0 is None:
             raise ValueError("power_exp 尾部需要 l1 与 lambda0")

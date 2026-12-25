@@ -143,6 +143,41 @@ tune 的**全部测试组合**（不只是胜出的那一组）另存一张记�
 ``PYQCD_EINSUM_PROFILE``
     总开关，缺省 ``"1"``（开启）；``0/false/off/no`` 关闭，关闭时**不读也不写、
     连目录都不建**（零 IO）。
+
+API / 数据流速览（给新读者）
+---------------------------
+* 路径与配置：:func:`configure` 钉住目录（只记路径不碰磁盘）；:func:`profile_path`
+  / :func:`record_path` 返回配置表 / 记录表绝对路径；:func:`ensure_configured`
+  补齐但保留已钉住的目录。
+* 读（热路径，只读）：:func:`read_winner(key)` 按键精确匹配返回唯一行（副本 +
+  ``line``），不存在抛 :class:`ProfileMissing`、同键多行抛
+  :class:`DuplicateProfileEntry`；坏文件/权限失败只记 :func:`last_error` 并按
+  无命中。命中路径不建目录、不写文件；键归一化见 :func:`format_shape` 与
+  :data:`KEY_FIELDS`。:func:`best` 是报告层的便利读法（缺表当 ``None``）。
+* 写（只有 tune）：:func:`write_winner` 读整表 → 删同键所有行 → 写 1 行 → 临时
+  文件 + ``os.replace`` 原子替换；目录不存在时由写侧创建。:func:`write_records`
+  整表重写本次 tune 的全量记录；:func:`read_records` 只给报告/工具。
+* 遍历窗口：``with tune_session():`` 期间读当无命中、写静默跳过；窗口外用
+  :func:`write_winner` 落胜出配置。窗口用计数支持嵌套，退出（含异常）即恢复。
+* 状态/诊断：:func:`summary` 快照（行数/键数/非法行/最近错误）、
+  :func:`source_note`（旧位置只读回退说明）、:func:`last_error`。
+* 键与载荷：键字段 :data:`KEY_FIELDS` = ``(shape, dtype, device, equation,
+  backend)``；行内除性能字段（``kernel`` / ``optimize`` / ``wall_ms``）外，
+  ``equivalence`` 行携带 ``target_equation`` 与三个置换字段，由
+  :func:`equivalence_payload` 结构校验后交给 ``_api`` 施加。
+
+最小示例::
+
+    from pyqcd.einsum import _profile_cache as pc
+    key = {"shape": "2x3|3x4", "dtype": "float64", "device": "cpu",
+           "equation": "ij,jk->ik", "backend": "numpy"}
+    row = pc.read_winner(key)          # 未 tune 过会抛 ProfileMissing
+    pc.write_winner(key, {"kernel": "low", "optimize": "dp", "wall_ms": 1.23})
+
+边界 / 冻结：本模块不 import 执行层、不解析方程、不碰张量、不测时间；
+``wall_ms`` 由写者测好给入，口径是整个 ``contract()`` 墙钟。配置表 schema 版本
+:data:`PROFILE_SCHEMA_VERSION`（本版 4）与 7 个 optimize 叶子是冻结口径；老表只读
+回退与记录表互不影响。
 """
 
 from __future__ import annotations
@@ -354,7 +389,12 @@ _NUL_MARKER = "\x01PYQCD_NUL\x01"
 
 # -- 异常 -------------------------------------------------------------------
 class ProfileError(RuntimeError):
-    """配置表读写的可报告错误基类（调用方据此区分"表有问题"与"执行有问题"）。"""
+    """配置表读写的可报告错误基类（调用方据此区分"表有问题"与"执行有问题"）。
+
+    所有配置表读写异常（:class:`ProfileMissing` / :class:`DuplicateProfileEntry` /
+    :class:`ProfileConflict`）都继承本类，便于调用方统一捕获；普通读失败不抛，
+    只记 :func:`last_error`。
+    """
 
 
 class ProfileMissing(ProfileError):
@@ -366,6 +406,20 @@ class ProfileMissing(ProfileError):
     """
 
     def __init__(self, cli_hint: str = "", path: str = "") -> None:
+        """构造缺失异常并保留可操作提示。
+
+        参数
+        ----
+        cli_hint:
+            已填充当前键参数的 tune 命令文本（可空；空时不追加提示行）。
+        path:
+            期望的配置表路径（可空；用于消息里的 ``<path> 不存在`` 描述）。
+
+        说明
+        ----
+        实例属性 ``cli_hint`` / ``path`` 保留原始字符串，供调用方打印或写入报告；
+        异常正文包含 ``einsum 配置表缺失`` 前缀与完整提示。
+        """
         self.cli_hint = str(cli_hint)
         self.path = str(path)
         detail = f"{path} 不存在" if path else "配置表不存在"
@@ -382,6 +436,24 @@ class DuplicateProfileEntry(ProfileError):
 
     def __init__(self, rows: Sequence[Mapping[str, Any]] = (),
                  key: Mapping[str, Any] | None = None, path: str = "") -> None:
+        """汇总全部候选行并生成"同键多行"错误消息。
+
+        参数
+        ----
+        rows:
+            同键命中的全部行（各行的 ``line`` 应为其在文件中的数据行号，1-based）。
+            内部复制为 ``list[dict]`` 存入 ``self.rows``。
+        key:
+            触发冲突的键映射（归一化后的键值）；内部复制为 ``self.key``，空值存
+            ``{}``。
+        path:
+            来源配置表路径（用于消息与 ``self.path``）。
+
+        说明
+        ----
+        消息由 :func:`_duplicate_message` 统一生成，包含键、路径与每一候选行，
+        不做任何"选最优"猜测。
+        """
         self.rows = [dict(row) for row in rows]
         self.key = dict(key) if isinstance(key, Mapping) else {}
         self.path = str(path)
@@ -397,6 +469,25 @@ class ProfileConflict(ProfileError):
 
     def __init__(self, message: str = "", *, field: str = "", recorded: str = "",
                  requested: str = "", key: Mapping[str, Any] | None = None) -> None:
+        """构造显式配置冲突异常，保存冲突字段与双方取值。
+
+        参数
+        ----
+        message:
+            最终异常正文（由 ``_api`` 拼好，含可操作的修正/关闭配置表建议）。
+        field:
+            冲突维度名（``kernel_force`` / ``optimize`` / ``as_equivalence``）。
+        recorded:
+            配置表行里记录的值（字符串化）。
+        requested:
+            用户显式请求的值（字符串化）。
+        key:
+            对应的键映射（可空；复制为 ``self.key``）。
+
+        说明
+        ----
+        这些字段都作为可读属性保留在实例上，CLI 报告可直接取用而不必解析正文。
+        """
         self.field = str(field)
         self.recorded = str(recorded)
         self.requested = str(requested)
@@ -414,6 +505,22 @@ def enabled(value: bool | None = None) -> bool:
     目录状态**不再**参与：读路径不建目录、不写探针，所以"目录不可用"不是一种降级，
     而是"表不存在"（:class:`ProfileMissing`）或读失败（:func:`last_error`）——前者该
     提示先 tune，后者只该慢一点。
+
+    参数
+    ----
+    value:
+        显式开关（``None`` 表示读环境变量 ``PYQCD_EINSUM_PROFILE``）；非 ``None``
+        时按 ``bool(value)`` 直接返回，压过环境变量。
+
+    返回
+    ----
+    bool
+        配置表是否开启。环境变量/缺省值按 ``0/false/off/no``（去空白、小写）
+        判为关闭，缺省 ``"1"`` 开启。
+
+    说明
+    ----
+    调用时读取环境变量，因此同进程内修改即时生效；不触发磁盘访问。
     """
     if value is not None:
         return bool(value)
@@ -432,6 +539,22 @@ def configure(directory=None) -> str:
 
     显式给了目录（参数或环境变量）就**完全不碰家目录**：只有落到缺省那一档时才会走
     旧位置（``<CWD>/.cache``）的只读回退。
+
+    参数
+    ----
+    directory:
+        可选显式目录；``None`` 或空白表示未给。路径中的 ``~`` 会展开。
+
+    返回
+    ----
+    str
+        钉住后的配置表目录绝对路径；同进程后续 ``profile_path`` /
+        ``record_path`` 均基于它。
+
+    说明
+    ----
+    只记录路径、不建目录、不读写表；目录变化时一并清空解析缓存与来源说明，
+    保证旧表的缓存行不会串到新目录。
     """
     global _CONFIGURED_DIR, _LAST_ERROR, _SOURCE_NOTE, _TABLE
     path = _resolve_dir_text(directory)
@@ -463,6 +586,18 @@ def format_shape(shapes: Any) -> str:
     调用方拖崩。
 
     统一格式是键的一部分：``[2,3]`` / ``2x3`` / ``(2, 3)`` 必须落到同一个键上。
+
+    参数
+    ----
+    shapes:
+        已规范化的形状字符串（去首尾空白后原样返回），或操作数形状的可迭代对象
+        （每项为轴长可迭代对象，或标量轴长）。``None`` / 不可迭代 / 单轴不可
+        迭代以外的异常形态按"无法解析"处理。
+
+    返回
+    ----
+    str
+        规范形状文本 ``"2x3|3x4"``；无法解析时返回空串 ``""``（不抛异常）。
     """
     if isinstance(shapes, str):
         return shapes.strip()
@@ -489,6 +624,15 @@ def profile_path() -> str:
     （家目录）而家目录里还没有表、旧位置（``<CWD>/.cache``）却有表时，读路径会回退到
     旧表（见 :func:`source_note`），但本函数仍报家目录的路径——``write_winner`` 也永远
     写这里。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    str
+        生效目录下 ``pyqcd.einsum.profile.csv`` 的路径；纯拼接，不建目录、不读盘。
     """
     return os.path.join(_dir_text(), PROFILE_FILENAME)
 
@@ -497,12 +641,32 @@ def record_path() -> str:
     """记录表（``pyqcd.einsum.record.csv``）的绝对路径：与 :func:`profile_path` **同目录**。
 
     **不建目录、不读文件**。记录表只作 tune 的全量参考，绝不参与命中。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    str
+        生效目录下 ``pyqcd.einsum.record.csv`` 的路径。
     """
     return os.path.join(_dir_text(), RECORD_FILENAME)
 
 
 def last_error() -> str | None:
-    """最近一次读失败的原因（写失败如实外抛，不记在这里）；没有就是 ``None``。"""
+    """最近一次读失败的原因（写失败如实外抛，不记在这里）；没有就是 ``None``。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    str | None
+        最近一次读失败记录（可能包含异常类型与路径），由 ``configure`` 换目录或
+        最近一次读失败更新；正常情况下为 ``None``。
+    """
     return _LAST_ERROR
 
 
@@ -515,6 +679,16 @@ def source_note() -> str | None:
     都得先问过用户，所以旧文件会一直留在那儿，直到用户自己处理。
 
     读侧命中旧表时同时发一条 :class:`RuntimeWarning`（同一路径只报一次）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    str | None
+        最近一次读到的旧表来源说明（含实际路径）；未发生旧表回退时为 ``None``。
+        ``configure`` 换目录时清空。
     """
     return _SOURCE_NOTE
 
@@ -537,6 +711,25 @@ def read_winner(key: Mapping[str, Any]) -> dict[str, str] | None:
     ``optimize`` 已归一成 7 叶子之一或空（空 = 缺省
     :data:`DEFAULT_OPTIMIZE`）；**有非法值的那一行不参与匹配**（``auto`` 这类旧值会触发
     一次警告，绝不静默当成 ``greedy``）。
+
+    参数
+    ----
+    key:
+        配置键映射；按 :data:`KEY_FIELDS`（``shape`` / ``dtype`` / ``device`` /
+        ``equation`` / ``backend``）归一化后精确匹配，缺字段按空串。
+
+    返回
+    ----
+    dict[str, str] | None
+        唯一命中行的副本（字符串值，额外含 ``line`` 数据行号）；未命中/开关关闭/
+        ``tune_session`` 期间返回 ``None``。
+
+    异常
+    ----
+    ProfileMissing
+        文件不存在（消息含已填好的 tune 命令，``cli_hint`` 可直接展示）。
+    DuplicateProfileEntry
+        同键出现多行（``rows`` 为全部候选行）；不猜不选。
     """
     if not enabled():
         return None
@@ -589,6 +782,31 @@ def write_winner(key: Mapping[str, Any], config: Mapping[str, Any] | None = None
 
     总开关关闭、:func:`tune_session` 进行中：**静默不写**（遍历期间表一个字都不变）。
     因此胜出配置必须在 ``with tune_session()`` **之外**写。
+
+    参数
+    ----
+    key:
+        目标键映射（五字段见 :data:`KEY_FIELDS`）。
+    config:
+        性能配置字段映射（``kernel`` / ``optimize`` / ``wall_ms`` 等），仅在
+        ``equivalence`` 为空时写入；``None`` 视为空映射。
+    equivalence:
+        等价改写载荷（映射或带 ``equation`` / ``operand_order`` /
+        ``operand_permutations`` / ``output_permutation`` 属性的对象）；非空时
+        只写等价字段、性能列留空。给了却缺可执行改写会抛 :class:`ProfileError`。
+    note:
+        行附注；性能行默认空，等价行空时落 :data:`EQUIVALENCE_NOTE`。
+
+    返回
+    ----
+    None
+
+    异常
+    ----
+    ProfileError
+        等价载荷缺少 ``target_equation`` 或没有任何置换字段（垃圾行不写）。
+    OSError
+        写盘失败（含权限、磁盘满）如实外抛，调用方（tune）负责打印并继续。
     """
     token = _key_of(key)
     with _LOCK:
@@ -622,6 +840,24 @@ def write_records(rows: Sequence[Mapping[str, Any]], note: str = "") -> int:
     只在总开关关闭时静默不写（返回 ``0``）。:func:`tune_session` **不**拦它：遍历窗口
     要保护的是"被测配置本身的耗时"，而记录表从不会被任何人读回（命中只走
     :func:`read_winner`）——拦下来只会让"tune 结束时写全量快照"静默丢掉整张表。
+
+    参数
+    ----
+    rows:
+        本次 tune 的全部测试组合行（映射序列）；按 :data:`RECORD_COLUMNS` 取列，
+        缺列写空。
+    note:
+        仅用于调用方日志的说明，不落盘。
+
+    返回
+    ----
+    int
+        实际写出的行数；总开关关闭时返回 ``0``（不触碰磁盘）。
+
+    异常
+    ----
+    OSError
+        写盘失败（目录创建、临时文件或替换失败）如实外抛。
     """
     del note                                          # 只用于调用方日志，不进表
     row_list = [_record_row(row) for row in rows]
@@ -644,6 +880,16 @@ def read_records() -> list[dict[str, str]]:
     缺文件/读失败/坏行一律返回空表或跳过该行（**不抛**）：它只是给报告添一列证据，
     坏了不该让调用方拿不到结果。返回的每一行都补齐 :data:`RECORD_COLUMNS` 全部列
     （缺列按空；``4`` 之前的记录行没有 ``peak_memory_mb``，读作空串）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    list[dict[str, str]]
+        记录表全部合法数据行；文件缺失或不可读时返回空列表。返回的字典是解析
+        副本，可安全修改。
     """
     path = record_path()
     try:
@@ -663,6 +909,21 @@ def tune_session() -> Iterator[None]:
 
     为什么连写也关掉：遍历要量的是"被测配置本身"的耗时，照表施加或落盘都会污染它，
     而且没被选中的 50/49 组只会留下垃圾行。胜出配置由调用方在窗口外写一次。
+
+    参数
+    ----
+    无。
+
+    产出 / 返回
+    ----------
+    Iterator[None]
+        上下文管理器（``@contextlib.contextmanager``），``with`` 块内为遍历窗口；
+        进入/退出只增减内部计数，不抛异常。
+
+    说明
+    ----
+    读侧 ``read_winner`` 在计数 > 0 时直接返回 ``None``（不读文件），写侧
+    ``write_winner`` 与 ``write_records`` 静默跳过；嵌套进入按深度恢复。
     """
     global _TUNING
     with _LOCK:
@@ -680,6 +941,21 @@ def best(key: Mapping[str, Any]) -> dict[str, str] | None:
     "每键一行"让"最优"这个词没有意义——留下的就是唯一答案。报告层（``--why`` /
     ``cache line``）只想区分"命中/未命中"，不想把"还没 tune 过"当成错误，所以这里
     把 :class:`ProfileMissing` 收敛成 ``None``；数据错误（多行）仍然抛出，不猜。
+
+    参数
+    ----
+    key:
+        配置键映射（同 :func:`read_winner`）。
+
+    返回
+    ----
+    dict[str, str] | None
+        命中行副本（同 :func:`read_winner`）；表不存在或无命中返回 ``None``。
+
+    异常
+    ----
+    DuplicateProfileEntry
+        同键多行时照旧抛出（数据错误不静默）。
     """
     try:
         return read_winner(key)
@@ -698,6 +974,21 @@ def summary() -> dict[str, Any]:
     计数口径与 :func:`read_winner` **同源**：家目录里没有表而旧位置（``<CWD>/.cache``）
     有表时，这里数的也是那张旧表的行（:func:`source_note` 说明来源）；``file`` 仍是
     生效目录下的路径（写入位置）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, Any]
+        ``{"dir", "file", "enabled", "rows", "keys", "invalid", "last_error"}``：
+        目录与文件路径、开关状态、数据行数、不同键数、因非法 optimize 值被排除
+        的行数、最近一次读错误（无则 ``None``）。
+
+    说明
+    ----
+    只读快照：不建目录、不写文件；读失败按 0 行统计并把原因留在 ``last_error``。
     """
     path = profile_path()
     if not _switch_on():
@@ -735,6 +1026,19 @@ def equivalence_payload(row: Mapping[str, Any]) -> dict[str, Any] | None:
     责任（``_api`` 施加时还会再查一遍）。
 
     坏 JSON、缺列一律返回 ``None``——调用方据此退回重新匹配，**绝不抛**。
+
+    参数
+    ----
+    row:
+        配置表行映射（通常来自 :func:`read_winner` 的等价行）；非映射按无效返回。
+
+    返回
+    ----
+    dict[str, Any] | None
+        可执行载荷：``target_equation``（str）、``operand_order``（tuple[int,...]
+        或 None）、``operand_permutations``（tuple，元素为元组或 None）、
+        ``output_permutation``（tuple 或 None）、``note``（str）。行无效或没有任何
+        可执行置换时返回 ``None``。
     """
     if not isinstance(row, Mapping):
         return None
@@ -870,6 +1174,19 @@ def _has_equivalence(equivalence: Any) -> bool:
 def _equivalence_fields(equivalence: Any) -> dict[str, Any]:
     """``equivalence`` → 四个载荷字段；空字典 = "解不出可执行的改写"。"""
     def look(name: str) -> Any:
+        """从映射或对象两种载体按同一字段名取值（缺字段统一返回 ``None``）。
+
+        参数
+        ----
+        name:
+            字段名（``target_equation`` / ``equation`` / ``operand_order`` /
+            ``operand_permutations`` / ``output_permutation``）。
+
+        返回
+        ----
+        Any
+            映射用 ``.get``、对象用 ``getattr(..., default=None)``；不抛异常。
+        """
         if isinstance(equivalence, Mapping):
             return equivalence.get(name)
         return getattr(equivalence, name, None)
@@ -1283,6 +1600,24 @@ def set_cli_hint_context(*, device: str = "", dtype: str = "", equation: str = "
     （2026-11-18 用户实测）。装上上下文后提示取实参；没有上下文时才退回键重建。
 
     ``shape``/``compare`` 传 ``None`` 表示**用户没给**：命令里也就不写这两个选项。
+
+    参数
+    ----
+    device / dtype / equation / backend:
+        本次命令行的真实取值（字符串）；内部去空白（``equation`` 额外去全部空白）。
+    shape:
+        用户给的 ``--shape`` 文本（含输出段）；``None`` 表示用户未给。
+    compare:
+        用户给的 ``--compare`` 文本；``None`` 表示用户未给。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    只覆盖模块级上下文（持 ``_CLI_HINT_LOCK`` 写），不修改配置表或环境变量；
+    一次 CLI 调用结束时由 :func:`clear_cli_hint_context` 清理。
     """
     global _CLI_HINT
     context = {
@@ -1298,7 +1633,21 @@ def set_cli_hint_context(*, device: str = "", dtype: str = "", equation: str = "
 
 
 def clear_cli_hint_context() -> None:
-    """丢掉 CLI 上下文（一次 CLI 调用结束时调用，避免串到同进程的下一次调用）。"""
+    """丢掉 CLI 上下文（一次 CLI 调用结束时调用，避免串到同进程的下一次调用）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    持锁把模块级 ``_CLI_HINT`` 置 ``None``；幂等。之后缺表提示退回按配置键
+    重建 tune 命令的口径。
+    """
     global _CLI_HINT
     with _CLI_HINT_LOCK:
         _CLI_HINT = None

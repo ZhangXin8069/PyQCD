@@ -96,6 +96,28 @@
  * 提升或降级。
  */
 
+/*
+ * 补充（CUDA 侧实现 / Python 对应 / 数据面约定）：
+ *   - 实现在 `cpp/cuda/einsum/src/apply_contract.cu` 的 `topology_entry`
+ *     （内部 `TopologyProgram` 缓存最近一次字节流与已准备的步骤/workspace）。
+ *     version-2 计划先经 `runtime.cpp` 解析，再在 CUDA TU 内 `resolve_plan` /
+ *     `prepare_execution` 转成 `PreparedStep`；拓扑描述符经
+ *     `build_topology_plan` 查 `cpp/cuda/einsum/src/topology_steps.h` 的编译期
+ *     步表展开为同样的 `ExecutionPlan`，因此执行器完全复用。
+ *   - Python 调用侧：
+ *       * `pyqcd/einsum/cuda/_program.py::TopologyBinding`（ctypes，绑定
+ *         `qcd_cuda_topology_apply`，运行时剪裁缺失导出名的错误）；
+ *       * `pyqcd/einsum/_kernel_cuda.py::try_topology_apply` 生成字节流并下发；
+ *         version-2 计划由 `_native_plan.py` 编码；拓扑描述符由
+ *         `_kernel_cuda.py::_topology_descriptor` 编码（魔数 0x51435444）。
+ *   - 入口对未命中描述符/无步表或结构不支持的字节流返回 4（fail closed），
+ *     Python 只在返回 0 时认为原生完成；非 0 一律回落通用路径。
+ *   - 所有操作数/输出指针及可选字节偏移都指向**设备内存**；目前 `stream`
+ *     必须为 nullptr（默认流），非空返回 1；不支持跨设备/多流调度。
+ *   - `qcd_cuda_topology_apply` 的可见性宏 `QCD_CUDA_TOPOLOGY_API` 单独定义，
+ *     以便该扩展符号不依赖冻结 Cython 扩展重建。
+ */
+
 enum {
     /* 本入口专有的补充状态码：计划结构超出 version-2 的单步 arity ≤ 2 模型。
      * 不写进冻结的 einsum_define.h，避免改动与 KUPL 侧逐字节镜像的 ABI。 */
@@ -112,6 +134,9 @@ enum {
 extern "C" {
 #endif
 
+/* 导出扩展入口：指针/长度/dtype/stream 校验失败返回 1；显存不足 2；
+ * 内部/provider 缺失 3；计划结构或步表超出能力返回 4；成功 0。任何非 0
+ * 都不保证 `out` 完整，调用方必须跳过结果。 */
 QCD_CUDA_TOPOLOGY_API int qcd_cuda_topology_apply(
     const void* plan,
     long long plan_len,

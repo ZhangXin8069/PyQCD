@@ -1,3 +1,77 @@
+/*
+ * ============================================================================
+ * dedicated_apply.cu — CUDA 库「固定步表执行器 + 四个设备 provider + 融合
+ *                      QCD 收缩扩展 kernel」
+ * ============================================================================
+ *
+ * 一、文件职责
+ *   本 TU 是 CUDA 侧数值 kernel 的主要实现，包含四类入口：
+ *     1. `qcd_cuda_dedicated_apply`：消费 KUPL 编码器生成的 v1 步表，逐步
+ *        pack（含 mixed 逐元素窄化）-> cuBLAS batched GEMM -> unpack；支持
+ *        float32/float64/complex64/complex128 及 mixed 伪 dtype 4/5；
+ *     2. `qcd_cuda_dedicated_dtypes`：按运行期 cuBLAS 符号齐备程度返回
+ *        dtype 能力 bit 掩码（供 Python 裁剪白名单）；
+ *     3. `qcd_cuda_fused_c128_gemm` / `qcd_cuda_batched_basis_c128` /
+ *        `qcd_cuda_inner_contract_c128`：生产 QCD 形状的融合扩展（首步
+ *        c128->c64 窄化 GEMM、批处理色基收缩、重叠内积），不匹配返回非 0 由
+ *        Python 回落；
+ *     4. 四个内部 provider（`qcd_cuda_permute` / `qcd_cuda_hadamard` /
+ *        `qcd_cuda_reduce` / `qcd_cuda_batched_gemm`，声明于 `einsum_cuda.h`，
+ *        以 hidden visibility 导出）：既被固定步表执行器使用，也被
+ *        `apply_contract.cu` 的 version-2/拓扑执行器调用。
+ *
+ * 二、在原生收缩栈中的位置与 Python 对应
+ *   - 步表格式与 KUPL `cpp/kupl/einsum/include/dedicated_apply.h` 完全相同；
+ *     编码端唯一为 `pyqcd/einsum/_kernel_kupl.py::_dedicated_plan`。
+ *   - Python 调用：
+ *       * `_kernel_cuda.py::try_dedicated`（ctypes 绑定 dedicated_apply）；
+ *       * `_kernel_cuda.dedicated_dtypes` -> `qcd_cuda_dedicated_dtypes`；
+ *       * `_mixed.py` -> `_kernel_cuda.fused_c128_to_c64_gemm` /
+ *         `_fused_batched_basis_contract` / `_fused_inner_contract`（对应
+ *         三个融合导出函数）；
+ *       * `cuda/_program.py::TopologyBinding` / `cuda/einsum.pyx::contract_plan`
+ *         经 `apply_contract.cu` 间接调用四个 provider。
+ *   - 设备内存来自本 TU 的进程级 `DeviceBlockPool` + 调用级 `CallArena`；
+ *     步步执行使用一个 cuBLAS handle（`HandleState` 互斥量串行化整次调用）。
+ *
+ * 三、数据布局 / ABI / 错误码 / 数值口径
+ *   - 所有张量指针为**设备指针**，C 行主序连续；复数按交错实虚对
+ *     `[re, im]` 存放（`cuFloatComplex` / `cuDoubleComplex`，与 numpy/cupy
+ *     一致，编译期 static_assert 钉死）。dtype_id 0..3 语义同 einsum_define.h；
+ *     4/5 为 mixed 伪 id：表头仍按计算精度 1/3 解析，`force_pack` 强制外部
+ *     操作数走 pack 并在拷贝时窄化（`ConvertValue`）。
+ *   - 返回码：0 成功；1 参数/格式/形状/轴表/对齐错误；2 显存不足；3 内部
+ *     错误（含 provider 缺失）；4 `QCD_CUDA_DEDICATED_UNSUPPORTED`（dtype 无
+ *     可用符号、complex128 单步超过 40G MAC 预算、表规模越界等，供上层
+ *     fail-open 回落）。
+ *   - GEMM 精度契约：float32 只进 `cublasSgemm*`、float64 只进 `cublasDgemm*`、
+ *     complex 走 `cublasCgemm*`/`cublasZgemm*`（batch==1 用普通版本，batch>1
+ *     用 `*StridedBatched`）；行主序通过把 A/B 对调映射为 cuBLAS 列主序
+ *     （等价于两个 `CUBLAS_OP_T`）实现，详见 `GemmDispatch`。
+ *   - 短路径：`k==1` 为存储精度缩放；`m==1` 或 `n==1` 为广播归约，手工累加
+ *     使用**双精度（复数 cuDoubleComplex）累加器**再舍入回存储精度，与
+ *     KUPL `Accumulator<T>` 口径对齐；小 M/K 大 N 走 `small_outer_kernel`。
+ *   - 诊断：`PYQCD_EINSUM_DEDICATED_TRACE=1` 时打印解析/分配/每步耗时与
+ *     池操作（debug 同步点，仅诊断）；`PYQCD_EINSUM_CUBLAS_LIB` 可指定
+ *     cuBLAS 符号探测库；`PYQCD_EINSUM_CUDA_POOL_FRACTION`（0..0.95）控制
+ *     设备块池占显存上限（默认 0.75，下限 2 GiB）。
+ *
+ * 四、端口兼容与注意事项（CUDA / ROCm-DCU）
+ *   - 代码不使用 `__HIP__` 等条件编译分支，而通过运行时动态符号探测与
+ *     标准 cuBLAS/HIP 接口兼容：`gemm_symbol_scope()` 默认 `RTLD_DEFAULT`，
+ *     可指向显式 libcublas；缺少 cgemm/zgemm 或 StridedBatched 时返回
+ *     UNSUPPORTED 而非崩溃。
+ *   - 当 `cublas*StridedBatched` 返回 `CUBLAS_STATUS_NOT_SUPPORTED` 时，
+ *     `qcd_cuda_batched_gemm` 尝试动态加载 `libcublasLt` 的 `cublasLtMatmul`
+ *     回退；部分 ROCm/DCU 环境没有 cublasLt，此时回退失败并返回内部错误。
+ *   - 复数细长归约的 TT（转置输出）优化、融合 kernel 在代码里只使用
+ *     cuComplex / double2 / float2 等平凡布局与普通乘法，不依赖 CUDA 专属
+ *     PTX；实测性能数据在 DCU/V100/P100 上分别记录于 C++ 注释与 AGENTS。
+ *   - 线程模型：fixed-table 入口用 `HandleState::mutex` 串行化整次调用
+ *     （arena/句柄共用）；公共 provider 本身无全局可变状态，可并发调用
+ *     （除 `DeviceBlockPool` 内部互斥量）。所有入口在 C ABI 边界捕获异常。
+ */
+
 #include "einsum_dedicated.h"
 
 #include <cuComplex.h>
@@ -67,6 +141,11 @@ constexpr std::size_t kMinPooledBytes = std::size_t(1) << 20;   /* 1 MiB */
 constexpr std::size_t kMinDevicePoolBytes = std::size_t(1) << 31; /* 2 GiB */
 constexpr std::int64_t kMaxComplex128GemmMacs = 40000000000LL;
 
+/* 设备显存块池的容量上限（字节）：按当前设备总显存 × 比例（默认 0.75，
+ * 可由 `PYQCD_EINSUM_CUDA_POOL_FRACTION` 在 [0,0.95] 内覆盖）计算，下限
+ * `kMinDevicePoolBytes`（2 GiB）。结果按线程/设备缓存（cudaGetDevice +
+ * cudaGetDeviceProperties 只在设备变化后重查）；无卡/查询失败返回下限。
+ * 注意这是 pool 的“可缓存字节预算”，不是单次 arena 上限。 */
 std::size_t device_pool_limit() {
     static thread_local int cached_device = -1;
     static thread_local std::size_t cached_limit = kMinDevicePoolBytes;
@@ -101,6 +180,8 @@ std::size_t device_pool_limit() {
     return cached_limit;
 }
 
+/* 诊断开关：`PYQCD_EINSUM_DEDICATED_TRACE` 非空且非 "0" 开启；进程内首次
+ * 读取后缓存。开启时会插入 cudaDeviceSynchronize（仅调试，不代表生产耗时）。 */
 bool trace_enabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("PYQCD_EINSUM_DEDICATED_TRACE");
@@ -115,6 +196,8 @@ double trace_ms(TraceClock::time_point begin, TraceClock::time_point end) {
     return std::chrono::duration<double, std::milli>(end - begin).count();
 }
 
+/* 向上对齐到 `alignment`（256 字节 arena 对齐用）：先检查加法溢出
+ * (`value > SIZE_MAX - alignment + 1`)；alignment==0 也返回 false。 */
 bool checked_align_up(std::size_t value, std::size_t alignment, std::size_t* result) {
     if (alignment == 0 || value > std::numeric_limits<std::size_t>::max() - alignment + 1) {
         return false;
@@ -125,6 +208,8 @@ bool checked_align_up(std::size_t value, std::size_t alignment, std::size_t* res
 
 /* ------------------------------------------------------------------ 读取器 */
 
+/* 受限顺序读取器（v1 步表全部小端本机字节序、紧凑排列）：剩余长度不足即
+ * 返回 false；`position()/bytes()` 用于尾随字节检查；不假设输入对齐。 */
 class Reader {
   public:
     Reader(const void* data, std::size_t bytes)
@@ -180,6 +265,15 @@ bool checked_bytes(std::int64_t count, std::size_t element, std::size_t* bytes) 
 
 /* ------------------------------------------------------------------ 表结构 */
 
+/* v1 步表解析后的内存结构（与 KUPL dedicated_apply.cpp 的 Table/Step 同名
+ * 字段语义一致）：
+ *   - Shape：rank + 逐轴 extent（最多 32 阶）；
+ *   - Step：槽位 a/b/dst、各侧 rank、batch/m/k rank、batch/m/n/k 乘积、
+ *     是否 pack（a/b/c）、规范轴长/源步长/目的步长（元素单位）；
+ *   - Table：操作数/中间槽/输出形状与步骤序列。
+ * 轴表语义（同头文件）：a_axes/b_axes 是规范序 [batch,M,K]/[batch,K,N] 各轴
+ * 在原张量中的物理轴号；c_axes[p] 是结果物理轴 p 在规范序 [batch,M,N] 中的
+ * 位置；dst_slot=-1 仅允许最后一步。 */
 struct Shape {
     int rank = 0;
     std::int64_t extents[kMaxRank] = {};
@@ -285,7 +379,10 @@ bool shape_strides(const Shape& shape, std::int64_t* strides) {
  * GEMM above 40G MAC are 1.38-2.00x slower through this explicit
  * pack/unpack executor, while equivalent plans below the boundary remain
  * faster (0.95-0.97x). Returning UNSUPPORTED makes the existing fail-open
- * dispatcher use the generic cuBLAS path without changing results. */
+ * dispatcher use the generic cuBLAS path without changing results.
+ * 中文：仅对 complex128 生效；任一步 batch*m*n*k 超过 4e10 MAC（或乘法溢出）
+ * 即判定本执行器无收益，返回 UNSUPPORTED(4) 让上层走通用路径（只影响性能
+ * 选路，不改数值结果）。 */
 bool exceeds_complex128_gemm_budget(const Table& table) {
     if (table.dtype_id != QCD_DTYPE_COMPLEX128) {
         return false;
@@ -327,6 +424,11 @@ bool transposed_gemm_candidate(const Step& step) {
     return elements <= 2000000;
 }
 
+/* 计算一步所需 scratch 的布局：按需为 pack_a / pack_b / pack_c 分配元素数
+ * （batch*m*k / batch*k*n / batch*m*n）的空间，每段之间 256 字节对齐；若
+ * `transposed_gemm_candidate(step)` 为真，再追加一份 `[B,N,M]` 的转置输出
+ * 临时区 t_offset。返回总字节数（最后再对齐到 256）与各段偏移；任何乘法/
+ * 字节数溢出返回 INVALID。注意该函数只算布局，不分配显存。 */
 int pack_scratch_layout(const Step& step, std::size_t element, PackScratchLayout* layout) {
     if (layout == nullptr) {
         return QCD_STATUS_INVALID;
@@ -399,6 +501,10 @@ int pack_scratch_layout(const Step& step, std::size_t element, PackScratchLayout
                : QCD_STATUS_INVALID;
 }
 
+/* 单次调用的设备 arena 规划：slot_offsets/slot_bytes 是每个逻辑中间槽在
+ * slot arena 中的偏移/字节数；`slot_arena_bytes` 是 slot 区大小；
+ * `pack_scratch_bytes` 是所有步骤 pack scratch 的最大需求；`total_bytes` 是
+ * 两者（256 字节对齐后）之和。 */
 struct ArenaPlan {
     std::vector<std::size_t> slot_offsets;
     std::vector<std::size_t> slot_bytes;
@@ -407,6 +513,7 @@ struct ArenaPlan {
     std::size_t total_bytes = 0;
 };
 
+/* 区间着色中的物理区间：offset/capacity 和最后使用它的步骤下标。 */
 struct PhysicalInterval {
     std::size_t offset = 0;
     std::size_t capacity = 0;
@@ -414,7 +521,17 @@ struct PhysicalInterval {
 };
 
 /* 逻辑中间槽按 birth/last-use 做区间着色。一个物理区间只有在旧槽的 last-use
- * 严格早于新槽 birth 时才能复用；这也保证当前步的目的槽绝不与当前步输入别名。 */
+ * 严格早于新槽 birth 时才能复用；这也保证当前步的目的槽绝不与当前步输入别名。
+ * 中文算法：
+ *   1. 扫描步骤记录每个中间槽的 birth（首次被写）与 last_use（最后一次作为
+ *      输入被读）；birth<0 或 last_use<birth 判表非法；
+ *   2. 各槽按 (birth, slot 下标) 排序，对每个槽寻找满足 `last_use < birth`
+ *      且 `capacity >= bytes` 的物理区间（选最小 capacity 复用，即最佳适配），
+ *      否则 256 字节对齐后新开区间；
+ *   3. 对每个步骤调用 `pack_scratch_layout` 取最大 pack scratch；
+ *   4. 返回总 arena 字节数（slot 区对齐 + pack scratch）。
+ * 因执行顺序按 birth 递增，区间复用不会与仍存活输入重叠；runtime 中仍会
+ * 再检查 `ranges_overlap` 作为防御。 */
 int plan_arena(const Table& table, std::size_t element, ArenaPlan* plan) {
     if (plan == nullptr) {
         return QCD_STATUS_INVALID;
@@ -527,7 +644,24 @@ const Shape& slot_shape(const Table& table, int slot) {
  * `force_pack` 是 `mixed` 的转换模式：**外部**操作数（a_slot/b_slot < num_operands）
  * 一律 pack。理由不是布局（恒等轴序本来可以直连 GEMM），而是这一刻必须产出一份
  * 单精度的已搬好布局的副本——pack 本来就要写一遍目标缓冲，把 dtype 转换折进去
- * 等于免掉 Python 侧那一次整块 cast 的读+写。中间槽已经是计算精度，不再 pack。 */
+ * 等于免掉 Python 侧那一次整块 cast 的读+写。中间槽已经是计算精度，不再 pack。
+ *
+ * 中文校验清单（与 KUPL 对应实现逐项同口径）：
+ *   - 头 8×int32：magic/version/total_bytes==length/num_operands∈[1,4096]/
+ *     num_slots∈[0,256]/num_steps∈[1,4096]/out_rank∈[0,32]/dtype 一致且属
+ *     0..3（否则 UNSUPPORTED）；total_bytes <= 256 MiB；
+ *   - 形状表：操作数、中间槽、输出依次解析，rank<=32、extent>=0；
+ *   - 每步：槽位范围合法且 a!=b、dst 仅最后一步可 -1、同一中间槽不可写两次
+ *     （返回 UNSUPPORTED）、各 rank 非负且满足
+ *     batch_rank+m_rank+k_rank==rank_a、batch_rank+k_rank<=rank_b、
+ *     batch_rank+m_rank+n_rank==rank_c；三张轴表必须是各自 [0,rank) 的排列；
+ *   - 两侧 batch 轴长相等、K 轴长相等；batch/m/k/n 乘积必须与各轴长逐项
+ *     一致；C 轴长由 A 的 batch/M 与 B 的 N 组成，目的形状必须与按 c_axes
+ *     重排后的规范结果逐轴相等；
+ *   - `pack_*` 仅比较轴序是否恒等（CUDA 侧 GEMM 始终接收连续规范布局，因此
+ *     没有 KUPL 的 direct-trans 直通分支）；`force_pack` 强制外部操作数 pack；
+ *   - 末尾必须消费完所有字节，否则 INVALID。
+ */
 int parse_table(const void* data, long long length, int dtype_id, bool force_pack,
                 Table* table) {
     if (data == nullptr || table == nullptr || length <= 0 ||
@@ -898,6 +1032,9 @@ DeviceBlockPool& device_pool() {
 
 /* 一次调用独占一块 arena：中间槽与 pack 缓冲按 256 字节对齐切分，退出时整块归还
  * 池子（容量落在 [bytes, 2*bytes] 的下一次调用直接复用，不再 cudaMalloc）。 */
+/* 调用级 arena 句柄：从 `device_pool()` 借整块显存，析构归还；提供
+ * 基址+偏移的 `at()`。一次固定步表调用只构造一个，所有中间槽与 pack
+ * scratch 都在其内部切分，步内不调用 cudaMalloc。 */
 class CallArena {
   public:
     CallArena() = default;
@@ -1019,6 +1156,8 @@ __device__ inline cuDoubleComplex type_mul(cuDoubleComplex left, cuDoubleComplex
 
 constexpr int kReduceThreads = 128;
 
+/* 归约 kernel 的网格计算：每 block 128 线程，按元素数向上取整并对 gridDim.x
+ * 截断到 65535（CUDA grid 上限），kernel 内部自行 grid-stride 处理剩余。 */
 int reduce_blocks(std::int64_t elements) {
     const std::int64_t blocks = (elements + kReduceThreads - 1) / kReduceThreads;
     return static_cast<int>(std::min<std::int64_t>(blocks, 65535));
@@ -1119,6 +1258,7 @@ __global__ void reduce_m1_kernel(const T* a, const T* b, T* c, std::int64_t tota
     }
 }
 
+/* kernel launch 错误映射（`cudaGetLastError`）：成功 0、内存不足 2、其它 3。 */
 int map_launch(cudaError_t error) {
     return error == cudaSuccess
                ? QCD_STATUS_OK
@@ -1126,6 +1266,10 @@ int map_launch(cudaError_t error) {
                                                      : QCD_STATUS_INTERNAL);
 }
 
+/* 小 M/K、大 N 的 GEMM 快路径：grid=(ceil(n/256), batch)，每线程负责一列
+ * n 与 batch；把左侧 m×k 小块（m<=8,k<=8）读入局部累加，复用右侧列向量，
+ * 避免 cuBLAS 对极小内维的 kernel 启动/调度开销。累加器提升到双精度
+ * （AccumTraits），输出舍入回 T；要求 m<=8/k<=8/n>=128/batch<=65535。 */
 template <typename T>
 __global__ void small_outer_kernel(const T* left, const T* right, T* result,
                                    int m, int n, int k) {
@@ -1205,6 +1349,10 @@ struct GemmSymbols {
 };
 
 /* 探测只依赖符号表，不需要设备，因此可以安全地在无卡构建机上查询（全 false）。 */
+/* 探测一次并缓存（C++11 局部静态）：每个 dtype 都要求其 `cublas*gemm` 与
+ * `cublas*StridedBatched` 两个符号同时存在；否则该 dtype 不可执行。探测
+ * 不调用 CUDA runtime、不创建设备上下文，因此无卡/无驱动环境也安全返回
+ * 全 false（不会因缺符号让 `qcd_cuda_dedicated_dtypes` 崩溃）。 */
 const GemmSymbols& gemm_symbols() {
     static const GemmSymbols symbols = [] {
         GemmSymbols found;
@@ -1265,6 +1413,10 @@ int map_cublas(cublasStatus_t status) {
     return status == CUBLAS_STATUS_ALLOC_FAILED ? QCD_STATUS_MEMORY : QCD_STATUS_INTERNAL;
 }
 
+/* 固定步表调用共享的 cuBLAS 句柄与串行化互斥量：同一进程的 dedicated_apply
+ * 调用在 `state.mutex` 下串行（arena 池本身另有互斥量）；句柄按当前设备缓存，
+ * 设备变化时销毁重建；销毁在静态析构时发生。PointerMode 固定为 HOST
+ * （alpha/beta 是主机标量）。 */
 struct HandleState {
     std::mutex mutex;                 /* 串行化整次调用（arena/句柄共用） */
     cublasHandle_t handle = nullptr;
@@ -1508,6 +1660,10 @@ struct GemmDispatch<cuDoubleComplex> {
 
 /* ------------------------------------------------------------------ 步执行 */
 
+/* 复数 TT GEMM 的收尾转置：把 `[batch][n][m]` 的 temp 转成 `[batch][m][n]`
+ * 的 result；grid-stride 线性遍历 `batch*m*n`，按坐标重算源偏移。只在
+ * `run_complex_transposed_gemm` 路径下调用，元素类型为 cuFloat/ cuDoubleComplex
+ * （字节拷贝即可，不涉及算术）。 */
 template <typename T>
 __global__ void transpose_cm_kernel(const T* src, T* dst, std::int64_t batch,
                                     std::int64_t m, std::int64_t n) {
@@ -1525,6 +1681,10 @@ __global__ void transpose_cm_kernel(const T* src, T* dst, std::int64_t batch,
     }
 }
 
+/* 复数 TT 路径执行：先调 `GemmDispatch<T>::run_transposed` 把
+ * A[B,M,K]·B[B,K,N] 以 `OP_T,OP_T` 写入 temp（布局 [B,N,M]），再启动
+ * `transpose_cm_kernel` 转回 result（[B,M,N]）。元素数为 0 时提前成功。
+ * 返回 cuBLAS 或 launch 错误映射。 */
 template <typename T>
 int run_complex_transposed_gemm(cublasHandle_t handle, const Step& step,
                                 const T* left, const T* right, T* temp, T* result) {
@@ -1774,6 +1934,10 @@ struct RunLayout {
     std::int64_t outer_count = 0;
 };
 
+/* 识别“末尾若干轴在源/目的都连续”的 run：从最后一轴向前累积
+ * `dst_stride`，若 `spec.src_stride[axis]==dst_stride` 则并入 run；extent=1
+ * 的轴跳过但计入 run_axes。要求 run>=2 且 outer_count*run==elements，
+ * outer_rank>0 时 outer_count<=INT_MAX；否则返回 false 走逐元素路径。 */
 bool detect_run_layout(const qcd_cuda_copy_spec& spec, RunLayout* layout) {
     if (spec.rank <= 0 || spec.elements <= 0 || layout == nullptr) {
         return false;
@@ -1875,6 +2039,11 @@ __global__ void pack_run_warp_kernel(const Src* src, Dst* dst,
     }
 }
 
+/* 按 RunLayout 选择 kernel 并下发：
+ *   outer_count==1 -> `pack_run_flat_kernel`（纯连续 run，按元素 grid-stride）；
+ *   run>=1024 -> 每 outer 一个 block 的 `pack_run_block_kernel`；
+ *   否则 -> 每 warp 负责一个 outer 的 `pack_run_warp_kernel`（8 warps/block）。
+ * Convert=true 时 pack_load 逐元素窄化（mixed）；否则纯拷贝。 */
 template <typename Dst, typename Src, bool Convert>
 int launch_pack_with_layout(const void* src, void* dst, qcd_cuda_copy_spec spec,
                             const RunLayout& layout, cudaStream_t stream) {
@@ -1906,6 +2075,10 @@ __global__ void convert_pack_kernel(const Src* src, Dst* dst, qcd_cuda_copy_spec
     }
 }
 
+/* mixed 转换 gather 的下发：先尝试 run 快路径（`launch_pack_with_layout`），
+ * 否则 rank<=16 走 `pack_fast_kernel`（无除法里程计），rank>16 走通用
+ * `convert_pack_kernel`（source_offset 逐元素除法）。src==nullptr 或
+ * dst==nullptr 且元素非零时返回 INVALID。 */
 template <typename Dst, typename Src>
 int launch_convert_pack(const void* src, void* dst, qcd_cuda_copy_spec spec,
                         cudaStream_t stream) {
@@ -1952,6 +2125,9 @@ int convert_pack_for(const void* src, void* dst, qcd_cuda_copy_spec spec,
 
 /* ------------------------------------------------------------------ 执行 */
 
+/* 从步表解析好的轴长/源步长构造 provider 的 `qcd_cuda_copy_spec`：检查
+ * rank<=QCD_CUDA_MAX_PACKED_RANK、extent/step 非负与 elements 非负；不重新
+ * 计算 elements（由调用方已视为 batch*m*k 等并校验）。 */
 bool make_copy_spec(const std::int64_t* extents, const std::int64_t* source_steps, int rank,
                     std::int64_t elements, qcd_cuda_copy_spec* spec) {
     if (rank < 0 || rank > QCD_CUDA_MAX_PACKED_RANK || elements < 0) {
@@ -1969,6 +2145,8 @@ bool make_copy_spec(const std::int64_t* extents, const std::int64_t* source_step
     return true;
 }
 
+/* 用 `cudaMemsetAsync` 在默认流清零 `elements*element` 字节（K==0 的空归约
+ * 结果置零）；elements==0 直接成功；返回 0/2/3 状态码。 */
 int zero_block(void* destination, std::int64_t elements, std::size_t element) {
     if (elements == 0) {
         return QCD_STATUS_OK;
@@ -1981,6 +2159,9 @@ int zero_block(void* destination, std::int64_t elements, std::size_t element) {
                                                      : QCD_STATUS_INTERNAL);
 }
 
+/* 半开区间重叠判定（字节偏移/长度，任一长度为 0 视为不重叠）；用于检查
+ * 步骤目的中间槽是否与当前输入槽在 arena 中别名（正常区间着色不会发生，
+ * 此处作防御性校验）。 */
 bool ranges_overlap(std::size_t left_offset, std::size_t left_bytes,
                     std::size_t right_offset, std::size_t right_bytes) {
     if (left_bytes == 0 || right_bytes == 0) {
@@ -1993,10 +2174,32 @@ bool ranges_overlap(std::size_t left_offset, std::size_t left_bytes,
 }
 
 /* 转换只作用于**外部**操作数：中间槽由 GEMM 直接产出计算精度，再转一次是空转。 */
+/* 仅外部操作数在 mixed 模式下需要转换；中间槽由 GEMM 直接以计算精度产出，
+ * 不做二次转换。 */
 bool needs_convert(ConvertSource convert, int slot, int num_operands) {
     return convert != ConvertSource::kNone && slot >= 0 && slot < num_operands;
 }
 
+/* 固定步表执行核心（按计算类型 T 实例化；由 `apply_dedicated` 在持锁且
+ * 句柄就绪后调用）：
+ *   1. 校验 arena 规划的 slot 表尺寸；从 `DeviceBlockPool` 借出 `CallArena`
+ *      （plan.total_bytes），初始化 `slot_data`/`slot_live`：外部操作数指向
+ *      operands[i] 并 live=1，中间槽指向 arena 偏移并 live=0；
+ *   2. 逐步执行：输入槽必须 live；目的为 out（dst_slot==-1）或指定中间槽，
+ *      后者必须未 live 且与此步输入中间槽的 arena 区间不重叠；校验
+ *      m/n/k/batch<=INT_MAX 与非零形状空指针；
+ *   3. 按 `pack_scratch_layout` 取本步 scratch 偏移：pack_a/pack_b 若需要，
+ *      在 mixed 且输入为外部操作数时调 `convert_pack_for<T>`（逐元素窄化），
+ *      否则调 `qcd_cuda_permute`（传入 table.dtype_id 的通用 gather）；写回
+ *      packed_left/packed_right；
+ *   4. 若 m*n*batch != 0：k==0 用 `zero_block` 清零；否则 `run_step_math<T>`
+ *      （若 transposed_gemm_candidate 且 T 为复数则传 transposed_tmp）。然后
+ *      若 pack_c，调用 `qcd_cuda_permute` 把结果从规范序解包到目的；
+ *   5. 更新 liveness（消费掉的中间槽置 0，写入的中间槽置 1）；trace 模式
+ *      每步同步并打印耗时/BMNK/pack 标志；
+ *   6. 步骤循环结束返回 OK（parse_table 已保证最后一步 dst_slot=-1 且各槽
+ *      数据依赖合法，因此 out 已被写入）。
+ * 任何运行时校验/launch 失败立即返回对应状态码（fail-closed）。 */
 template <typename T>
 int run_typed(const Table& table, void* const* operands, void* out, cublasHandle_t handle,
               ConvertSource convert, const ArenaPlan& plan) {
@@ -2233,6 +2436,7 @@ int run_typed(const Table& table, void* const* operands, void* out, cublasHandle
 
 /* ------------------------------------------------------------------ 入口 */
 
+/* 计算 dtype 的元素字节数（仅 0..3；mixed 伪 id 已由调用方归一为计算 dtype）。 */
 std::size_t dtype_element_size(int dtype_id) {
     switch (dtype_id) {
         case QCD_DTYPE_FLOAT32:
@@ -2248,6 +2452,21 @@ std::size_t dtype_element_size(int dtype_id) {
     }
 }
 
+/* `qcd_cuda_dedicated_apply` 的内部实现（ABI 见 einsum_dedicated.h）：
+ *   - 指针/steps 长度/stream 预检（stream 必须 nullptr）；mixed 伪 dtype 4/5
+ *     映射为计算 dtype 1/3 + ConvertSource，其余原样；
+ *   - `parse_table` 全量解析校验（表头 dtype 必须为计算 dtype；失败返回
+ *     1 或 4）；校验 n_operands == table.num_operands；trace 时计算一次
+ *     arena 规划并打印；
+ *   - fail-open 选路门：complex128 超过 40G MAC/步返回 4；运行期
+ *     `gemm_available(compute_dtype)` 为 false（缺符号）返回 4；
+ *   - 计算 arena 规划、校验外部操作数指针非空、检查 `qcd_cuda_permute`
+ *     符号存在（缺实现返回 3）；
+ *   - 取 `HandleState` 互斥锁并 `ensure_handle`（cuBLAS handle 按设备缓存），
+ *     按 compute_dtype 分派 `run_typed<float/double/cuFloatComplex/
+ *     cuDoubleComplex>`；未知 dtype 返回 4。
+ * 注意本入口不缓存解析结果或 workspace（每次调用重新 parse/借还 arena）；
+ * 需要复用请用 topology/compiled 入口。返回值 0/1/2/3/4 语义见头文件。 */
 int apply_dedicated(const void* steps, long long steps_len, void* const* operands,
                     int n_operands, void* out, int dtype_id, void* stream) {
     if (steps == nullptr || operands == nullptr || out == nullptr || stream != nullptr) {
@@ -2357,6 +2576,9 @@ struct TransposeAxes {
     int32_t outer = -1;
 };
 
+/* 设备端标量算术 traits（float/double/cuFloatComplex/cuDoubleComplex）：
+ * 提供 zero/mul/add 的 `__device__` 内联实现，供 hadamard/reduce kernel 使用；
+ * 复数用 cuCmul/cuCadd（不做共轭），实数直接用运算符。 */
 template <typename Type>
 struct ScalarTraits;
 
@@ -2410,6 +2632,21 @@ __device__ __forceinline__ int64_t source_offset(
     return offset;
 }
 
+/* 以下为 `apply_contract.cu` 使用的设备 provider 实现（同 TU 内 `extern "C"
+ * QCD_CUDA_LOCAL` 定义，不导出动态符号）：
+ *   - `source_offset`：通用 strided 坐标解码（每轴一次除法）；
+ *   - `pack_slow_kernel`：逐元素 gather（rank>16 的回落路径）；
+ *   - `transpose_pack_kernel`：对两个连续轴做 32×32 shared tile 转置
+ *     （避免非合并读写），要求 rank 中正好找出一对 (inner stride=1, outer)；
+ *   - `hadamard_kernel` / `reduce_kernel`：逐元素乘与任意轴归约；
+ *   - `launch_pack` 优先级：transpose tile -> run layout -> fast odometer
+ *     (rank<=16) -> slow kernel；各 provider 先校验 spec（形状乘积、非负
+ *     stride、rank/元素数范围），再检查非空指针与 dtype，最后启动 kernel。
+ *   - `qcd_cuda_batched_gemm` 用 cuBLAS StridedBatched 完成行主序
+ *     `C[b,m,n]=A[b,m,k]·B[b,k,n]`：把 A/B 对调并用 `OP_T/OP_N` 映射（详见
+ *     函数内注释）；`CUBLAS_STATUS_NOT_SUPPORTED` 时尝试 cublasLt 回退
+ *     （`cublas_lt_batched_gemm`，在缺少 libcublasLt 的 ROCm/DCU 上可能返回
+ *     NOT_SUPPORTED）。 */
 template <typename Type>
 __global__ void pack_slow_kernel(
     const Type* src, Type* dst, qcd_cuda_copy_spec spec) {
@@ -2420,6 +2657,11 @@ __global__ void pack_slow_kernel(
     }
 }
 
+/* 两轴分块转置 pack：`axes.inner` 是源中连续（stride==1）轴，`axes.outer`
+ * 是另一需要转置的轴；block=(32, 8)，grid=(ceil(inner/32), ceil(outer/32),
+ * batches)，每 block 用 `tile[32][33]`（+1 防 bank conflict）完成 32×32 tile
+ * 转置。其余轴通过循环压缩为 batch_index，源/目的基址分别按各轴步长/连续
+ * 步长累加。要求 matrix_elements>1、batches>1 且 grid 各维不超 65535。 */
 template <typename Type>
 __global__ void transpose_pack_kernel(
     const Type* src,
@@ -2485,6 +2727,8 @@ __global__ void transpose_pack_kernel(
     }
 }
 
+/* 逐元素乘：grid-stride 遍历输出元素，坐标解码后分别按左右 stride 取源；
+ * 复数用 ScalarTraits<cuComplex>::mul（cuCmul/cuCcmul 普通乘法，不共轭）。 */
 template <typename Type>
 __global__ void hadamard_kernel(
     const Type* left, const Type* right, Type* dst, qcd_cuda_hadamard_spec spec) {
@@ -2504,6 +2748,9 @@ __global__ void hadamard_kernel(
     }
 }
 
+/* 任意轴归约：每线程一个输出元素（grid-stride），先解码输出坐标求源基址，
+ * 再线性遍历 `reduction_elements` 的归约坐标累加 `ScalarTraits<Type>::add`。
+ * 每归约元素仍做一次 rank 级除法（非性能主路径；version-2 一元归约走这里）。 */
 template <typename Type>
 __global__ void reduce_kernel(
     const Type* src, Type* dst, qcd_cuda_reduce_spec spec) {
@@ -2547,6 +2794,8 @@ bool checked_product(const int64_t* values, int32_t count, int64_t* product) {
     return true;
 }
 
+/* provider 描述符校验器：校验 rank 范围、elements 非负、shape 乘积与
+ * elements 相等、stride 非负；`valid_reduce_spec` 还校验 rank 与元素数乘积。 */
 bool valid_copy_spec(const qcd_cuda_copy_spec& spec) {
     if (spec.rank < 0 || spec.rank > QCD_CUDA_MAX_PACKED_RANK || spec.elements < 0) {
         return false;
@@ -2605,11 +2854,16 @@ bool valid_reduce_spec(const qcd_cuda_reduce_spec& spec) {
     return true;
 }
 
+/* 通用 grid 计算：ceil(elements/256)，截断到 65535 blocks；kernel 内
+ * grid-stride 处理剩余元素。 */
 unsigned int grid_size(int64_t elements) {
     const int64_t blocks = (elements + kPackThreads - 1) / kPackThreads;
     return static_cast<unsigned int>(blocks > kMaxGridBlocks ? kMaxGridBlocks : blocks);
 }
 
+/* 为 copy spec 寻找可做 32×32 tile 转置的一对轴：inner 是源步长 1 且
+ * extent>1 的第一个轴；outer 在其后找 extent>1 且 stride>inner_stride 的
+ * 最小 stride 轴。找不到返回 false（走普通 run/fast/slow 路径）。 */
 bool find_transpose_axes(const qcd_cuda_copy_spec& spec, TransposeAxes* axes) {
     int32_t inner = -1;
     int64_t inner_stride = 1;
@@ -2648,6 +2902,10 @@ int cuda_status(cudaError_t error) {
     return error == cudaSuccess ? QCD_STATUS_OK : QCD_STATUS_INTERNAL;
 }
 
+/* pack 调度器（同宽）：elements==0 直接成功；若 `find_transpose_axes` 命中
+ * 且 grid 合法则启动 `transpose_pack_kernel`；否则若 `detect_run_layout` 命中
+ * 走 run 快路径；否则 rank<=16 用 `pack_fast_kernel`，更高 rank 用
+ * `pack_slow_kernel`。所有路径返回 launch 状态。 */
 template <typename Type>
 int launch_pack(
     const void* src, void* dst, qcd_cuda_copy_spec spec, cudaStream_t stream) {
@@ -2756,6 +3014,10 @@ struct LtApi {
     }
 };
 
+/* 按需动态加载 `libcublasLt.so.12` / `libcublasLt.so`，绑定 9 个
+ * `cublasLt*` 符号；任一符号缺失或库不存在则 `available()==false`。结果
+ * 缓存为静态局部（首次调用探测）。这种 dlopen 方式允许同一 .so 在只有
+ * 旧版/裁剪版 cuBLAS 的环境（含部分 ROCm/DCU 镜像）上运行而不在加载期失败。 */
 const LtApi& lt_api() {
     static const LtApi api = [] {
         LtApi loaded;
@@ -2796,6 +3058,17 @@ cublasStatus_t set_batch_layout(
         layout, CUBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET, &stride, sizeof(stride));
 }
 
+/* cuBLASLt 回退的 batched GEMM：计算相同行主序语义
+ * `C[b,m,n] = A[b,m,k] * B[b,k,n]`（内部通过把 right 作为 A、left 作为 B，
+ * 统一用 `CUBLAS_OP_T`/`CUBLAS_OP_N` 映射为列主序）：
+ *   - data_type/compute_type 按四类 dtype 精确匹配（{f32,f64,c32,c64}），
+ *     不做降精度；
+ *   - 创建 MatmulDesc 与三个 MatrixLayout（right: k×n、left: k×m、out: n×m），
+ *     设置 batch_count 与各 batch byte stride；
+ *   - 调用 `cublasLtMatmul`（alpha=1、beta=0，stream 透传）；
+ *   - 无论成功失败都销毁 layout/desc/handle；任一资源缺失/API 不可用返回
+ *     `CUBLAS_STATUS_NOT_SUPPORTED`（由上层映射为内部错误）。
+ * 注意 `lt_api` 缺符号时不 crash，仅返回不支持。 */
 cublasStatus_t cublas_lt_batched_gemm(
     int dtype_id,
     const void* left,
@@ -2936,6 +3209,8 @@ bool multiply_checked(int64_t left, int64_t right, int64_t* product) {
     return true;
 }
 
+/* K==0 时的输出清零（`cudaMemsetAsync`）：按 dtype 选元素宽度、校验
+ * m*n*batch 乘法溢出、matrices==0 成功；返回 map_cuda_error。 */
 int zero_output(
     int dtype_id, void* dst, int64_t m, int64_t n, int64_t batch,
     cudaStream_t stream) {
@@ -3043,6 +3318,9 @@ __global__ void fused_c128_gemm_c64_kernel(const double2* __restrict__ a,
     }
 }
 
+/* 融合首步 GEMM 启动器：grid=ceil(n/256)，每 block 256 线程；M 是模板参数
+ * （1..16），使编译器把 M 个复数累加器完全放入寄存器并展开共享内存循环。
+ * 参数网格不合法返回 INVALID，否则返回 launch 状态。 */
 template <int M>
 int launch_fused_c128_gemm(const double2* a, const double2* b, float2* c,
                            int64_t n, int64_t k, cudaStream_t stream) {
@@ -3055,6 +3333,8 @@ int launch_fused_c128_gemm(const double2* a, const double2* b, float2* c,
     return map_launch(cudaGetLastError());
 }
 
+/* 按 M=1..16 分派融合 kernel；M 不在范围返回 INVALID（外层已先检查 <=16，
+ * 这里二次兜底）。 */
 int dispatch_fused_c128_gemm(int m, const double2* a, const double2* b,
                              float2* c, int64_t n, int64_t k,
                              cudaStream_t stream) {
@@ -3133,6 +3413,9 @@ __global__ void batched_basis_c128_kernel(const double2* __restrict__ a,
     }
 }
 
+/* 色基融合 kernel 启动器：grid=(ceil(batch/256), ceil(n/8))；每个线程固定
+ * batch 列、循环 8 个 N 行复用寄存器中的 M×K 个 A 元素。检查 grid x/y 范围
+ * （y<=65535）；x/ n 非法返回 INVALID。 */
 template <int M, int K>
 int launch_basis_c128(const double2* a, const double2* b, double2* c,
                       int64_t batch, int64_t n, cudaStream_t stream) {
@@ -3149,6 +3432,7 @@ int launch_basis_c128(const double2* a, const double2* b, double2* c,
     return map_launch(cudaGetLastError());
 }
 
+/* 二级分派：固定 M 后按 K=1..4 选择模板实例（色基 K=d<=4）。 */
 template <int M>
 int launch_basis_c128_k(const double2* a, const double2* b, double2* c,
                         int64_t batch, int64_t n, int k, cudaStream_t stream) {
@@ -3161,6 +3445,7 @@ int launch_basis_c128_k(const double2* a, const double2* b, double2* c,
     }
 }
 
+/* 按 M=1..4 分派（K 在 `launch_basis_c128_k` 再分派）；越界返回 INVALID。 */
 int dispatch_basis_c128(int m, int k, const double2* a, const double2* b,
                         double2* c, int64_t batch, int64_t n,
                         cudaStream_t stream) {
@@ -3175,6 +3460,12 @@ int dispatch_basis_c128(int m, int k, const double2* a, const double2* b,
 
 }  // namespace
 
+/* 导出扩展（`_mixed.py` 首步融合转换）：计算
+ *   C[M,N] (c64 row-major) = A[M,K] (c128 row-major) * B[N,K]^T (c128 row-major)
+ * 要求 M<=16、N/K>0、M/N/K 可由 long long 传入（kernel 内部按 int64 索引）；
+ * A/B/C 分别要求 16/16/8 字节对齐，否则返回 1；成功返回 0。此入口不走
+ * cuBLAS，直接在 shared 中把 c128 窄化到 c64 并做 M 路寄存器累加，避免整份
+ * c64 副本流量。异常边界捕获返回 3。 */
 extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_fused_c128_gemm(
     const void* a,
     const void* b,
@@ -3203,6 +3494,12 @@ extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_fused_c128_gemm(
     }
 }
 
+/* 导出扩展（`_mixed.py` declined 批处理色基收缩）：计算
+ *   C[N,batch,M] = A[batch,M,K] @ B[N,batch,K]^T（均 c128 row-major）
+ * 要求 batch>0、m/k∈[1,4]、0<n<=65535；A/B/C 16 字节对齐；校验所有
+ * batch/m/n/k 乘积不溢出 int64。成功返回 0，参数/对齐错误 1，launch 错误
+ * 2/3。注意此布局中 C 的物理序为 [N][batch][M]，与通用 GEMM 的归一化
+ * 输出不同；由 Python 侧仅在该模式匹配时下发。 */
 extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_batched_basis_c128(
     const void* a,
     const void* b,
@@ -3323,6 +3620,8 @@ __global__ void inner_contract_c128_kernel(const double2* __restrict__ a,
     }
 }
 
+/* 内积 kernel 启动器：grid=(ceil(rows_b/8), ceil(rows_a/8))，要求两维
+ * <=65535；block 固定 256 线程（8*8*4）。越界返回 INVALID。 */
 int dispatch_inner_contract_c128(const double2* a, const double2* b,
                                  double2* c, int64_t rows_a, int64_t rows_b,
                                  int64_t k, cudaStream_t stream) {
@@ -3337,6 +3636,11 @@ int dispatch_inner_contract_c128(const double2* a, const double2* b,
     return map_launch(cudaGetLastError());
 }
 
+/* 导出扩展（`_mixed.py` 小输出重叠内积）：计算
+ *   C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T（均 c128 row-major）
+ * 要求三指针 16 字节对齐、rows_a/rows_b/k>0 且乘积不溢出 int64；返回 0 成功，
+ * 1 参数/对齐错误，2/3 为显存/内部错误。8×8 输出 tile + K_TILE=64 + 4 路 K
+ * 分组（256 线程/block），shared 分行存实/虚部避免 bank conflict。 */
 extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_inner_contract_c128(
     const void* a,
     const void* b,
@@ -3372,6 +3676,9 @@ extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_inner_contract_c128(
     }
 }
 
+/* 导出固定步表入口（ABI 见 einsum_dedicated.h）：设备指针与 v1 字节流；
+ * 当前 stream 必须为 nullptr。异常兜底 `bad_alloc` -> 2，其它 -> 3；其余
+ * 返回值由 `apply_dedicated` 给出（0/1/2/3/4，4 表示上层可回落）。 */
 extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_apply(
     const void* steps,
     long long steps_len,
@@ -3389,6 +3696,10 @@ extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_apply(
     }
 }
 
+/* 导出能力查询：返回 bit(dtype_id) 掩码（bit0 complex128、bit1 complex64、
+ * bit2 float64、bit3 float32），仅当该 dtype 的 base 与 StridedBatched
+ * cuBLAS 符号均可见时置位。只读符号表、不创建设备上下文，无卡返回 0；
+ * 任何异常返回 0。Python `_kernel_cuda.dedicated_dtypes()` 用它裁剪白名单。 */
 extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_dtypes(void) {
     try {
         return dtype_mask();
@@ -3401,6 +3712,11 @@ extern "C" QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_dtypes(void) {
  * 本 TU 是这四个 provider 的唯一消费者（上方 run_typed 用 qcd_cuda_permute
  * 做 pack/unpack），实现与消费者同居一处；接口声明仍由
  * include/einsum_cuda.h 冻结，apply_contract.cu 跨 TU 调用不变。 */
+/* provider 导出（hidden visibility，供 `apply_contract.cu` 与固定步表执行器
+ * 调用，不进入动态符号表）：`qcd_cuda_permute` 按 spec 做同宽设备端 gather/
+ * pack。先校验 spec（shape 乘积==elements、stride 非负、rank 上限），再要求
+ * 非零元素时 src/dst 非空；按 dtype_id 分派到 `launch_pack<T>`（四类 IEEE
+ * 精度，复数按 8/16 B 整元素搬运）。返回 0/1/2/3。 */
 extern "C" QCD_CUDA_LOCAL int qcd_cuda_permute(
     int dtype_id, const void* src, void* dst, qcd_cuda_copy_spec spec,
     cudaStream_t stream) {
@@ -3424,6 +3740,8 @@ extern "C" QCD_CUDA_LOCAL int qcd_cuda_permute(
     }
 }
 
+/* provider 导出：逐元素乘；校验 hadamard spec 与空指针后按 dtype 启动
+ * `hadamard_kernel<T>`（grid-stride，每元素一次复数/实数乘法）。 */
 extern "C" QCD_CUDA_LOCAL int qcd_cuda_hadamard(
     int dtype_id, const void* left, const void* right, void* dst,
     qcd_cuda_hadamard_spec spec, cudaStream_t stream) {
@@ -3447,6 +3765,8 @@ extern "C" QCD_CUDA_LOCAL int qcd_cuda_hadamard(
     }
 }
 
+/* provider 导出：任意轴归约；校验 reduce spec（输出/归约形状乘积与元素数
+ * 一致、stride 非负）与空指针后按 dtype 启动 `reduce_kernel<T>`。 */
 extern "C" QCD_CUDA_LOCAL int qcd_cuda_reduce(
     int dtype_id, const void* src, void* dst, qcd_cuda_reduce_spec spec,
     cudaStream_t stream) {
@@ -3470,6 +3790,17 @@ extern "C" QCD_CUDA_LOCAL int qcd_cuda_reduce(
     }
 }
 
+/* provider 导出：行主序 batched GEMM（`C[b,m,n] = A[b,m,k] * B[b,k,n]`）。
+ * 校验 handle、非负尺寸与 INT_MAX 上限；m/n/batch 任一为 0 直接成功；k==0
+ * 走 `zero_output`（cudaMemsetAsync）清零；否则要求 A/B/C 非空，计算三个
+ * 元素 stride（m*k / k*n / m*n）并设置 handle 的 stream 与 PointerMode=HOST。
+ * 映射到 cuBLAS：等价于列主序
+ *   `C^T(n×m) = B^T(n×k) · A^T(k×m)`
+ * 因此调用 `cublasXgemmStridedBatched(OP_T, OP_N, n, m, k, ..., right,
+ * lda=k, stride_right, left, ldb=k, stride_left, ..., dst, ldc=n, stride_dst,
+ * batch)`。若返回 `CUBLAS_STATUS_NOT_SUPPORTED`，尝试
+ * `cublas_lt_batched_gemm` 回退（动态加载 cuBLASLt）；结果经
+ * `map_cublas_status` 映射（成功 0、分配失败 2、其它 3）。 */
 extern "C" QCD_CUDA_LOCAL int qcd_cuda_batched_gemm(
     int dtype_id,
     cublasHandle_t handle,

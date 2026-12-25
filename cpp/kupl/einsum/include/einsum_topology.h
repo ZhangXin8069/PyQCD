@@ -93,6 +93,21 @@
  * 互斥量与 std::call_once 保护。OpenMP 只按调用方给定的线程数使用。
  */
 
+/*
+ * 补充（原生栈位置 / Python 对应 / 注意事项）：
+ *   - 本头只声明入口，实现在 `src/topology_apply.cpp`；该 TU 依赖
+ *     `src/topology_kernels.inc`（由 `pyqcd/testing/_topology_kernel_gen.py`
+ *     生成并由 `make.sh` 解压 `.gz`），未命中编译期步表即返回 4，无通用回落。
+ *   - Python 调用侧是 `pyqcd/einsum/_kernel_kupl.py::try_topology_apply`，
+ *     通过 `pyqcd/einsum/kupl/einsum.py`（ctypes `_SIGNATURES` 中的
+ *     `qcd_kupl_topology_apply`）下发操作数地址数组、可选字节 offsets、
+ *     输出地址与 dtype；计划字节由 `_native_plan.py` 生成。
+ *   - `execute_parsed_contract` 是 version-2 通用执行器（`apply_contract.cpp`），
+ *     仅为 `applyContractQcd` 等通用入口保留声明；拓扑入口不再调用它。
+ *   - `QCD_TOPOLOGY_UNSUPPORTED` 不写入 `einsum_define.h`，以保持与 CUDA 镜像
+ *     的 ABI 逐字节一致；KUPL/CUDA 两侧都使用数值 4 表示“本入口不认该计划”。
+ */
+
 enum {
     /* 本入口专有的补充状态码：这条计划不由本入口服务（未命中步表、步表未编进
      * 本库、dtype 不可执行、步表执行失败）。不写进冻结的 einsum_define.h，
@@ -104,6 +119,9 @@ enum {
 extern "C" {
 #endif
 
+/* 导出入口：成功仅来自编译期步表；参数/头部/长度错误返回 1，内存类返回 2，
+ * 其它内部错误返回 3，计划超出本入口能力返回 4；任何非 0 都不得读取 out。
+ * `operands` 为主机地址数组，`operand_offsets` 可为 NULL（表示全 0 字节偏移）。 */
 QCD_EINSUM_API int qcd_kupl_topology_apply(const void* plan, long long plan_len,
                                            void* const* operands, int n_operands,
                                            const long long* operand_offsets, void* out,

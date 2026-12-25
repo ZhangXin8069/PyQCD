@@ -19,6 +19,31 @@
 组数是**冻结口径**：``B1``/``B2`` = 50，``B3`` = 49（八个强制值各 7 组 + 分支
 ``topology``）。顺序逐项固定，改顺序就是改规范——``--tune`` 的剪枝结论与 ``best``
 都建立在"先跑哪些格子"上。
+
+API / 数据流速览
+----------------
+* 三个分支名（``B1`` 原方程可特化 / ``B2`` 等价写法可特化 / ``B3`` 都无法特化）
+  与组合清单常量在模块级冻结；:func:`tune_plan` 返回某分支的完整有序清单
+  （共同前缀 → 分支专属 → 尾部 ``backend``）。
+* 新速测模式（`k4o4` / `k2o4` / `k4o4_k1o1` / `k2o2_k1o1` / `k7o7` / `pass` /
+  `all`）由 :func:`_mode_plan` 生成原始清单；:func:`tune_plan_for_mode` 是公开
+  查询入口。跳过有损档/不可用档由调用方按 dtype/环境处理，本模块只出纯数据。
+* :func:`plan_without` / :func:`trimmed_plan_size` 只裁掉"环境性不可用"内核的组；
+  **不做收益/预算裁剪**（那是自动分派策略，``--tune`` 要测全网格）。
+* 剪枝记账由 :class:`MinWall` 承担：每测到更小的单次调用即下调上界；有损档
+  （:func:`is_lossy_kernel`）与 ``ms is None``（``--tune-timeout 0``）不更新上界。
+  :func:`prune_reason` 生成固定原文的终止原因串。
+
+最小示例::
+
+    from pyqcd.einsum import _tune_axes as axes
+    plan = axes.tune_plan("B1")              # 50 组，有序
+    kept, dropped = axes.plan_without(plan, {"topology"})
+    mw = axes.MinWall(ms=60_000.0)
+    mw.observe(41.2, ("low", "false", "dp")) # 上界降为 41.2 ms
+
+边界：本模块**零计时、零后端、零磁盘 IO**，所有常量与清单顺序是冻结口径；
+修改顺序或列表会改变 tune 的剪枝结论与配置表胜出项。
 """
 from __future__ import annotations
 
@@ -68,7 +93,20 @@ TUNE_LOSSY_KERNELS = frozenset({"low", "mixed"})
 
 
 def is_lossy_kernel(name: Any) -> bool:
-    """该 ``kernel_force`` 是否带精度损失（tune 标注/剪枝口径）。"""
+    """该 ``kernel_force`` 是否带精度损失（tune 标注/剪枝口径）。
+
+    参数
+    ----
+    name:
+        内核标签（任意类型，经 ``str(... or "")`` 去空白转小写后比较）。
+
+    返回
+    ----
+    bool
+        是否为 :data:`TUNE_LOSSY_KERNELS` 的成员（当前 ``low`` / ``mixed``）；
+        有损档在报告中标注且**不更新** ``min_wall_ms`` 上界，避免更快的低精度
+        耗时把精确档误剪掉。
+    """
     return str(name or "").strip().lower() in TUNE_LOSSY_KERNELS
 
 TUNE_AS_EQUIVALENCE = ("false", "true")
@@ -108,6 +146,22 @@ def tune_plan(branch: str) -> list[tuple[str, str, str]]:
 
     未知分支名抛 ``ValueError``（不是静默返回空清单：空清单会让 ``--tune`` 报
     "没有任何可用组合"，把一次拼写错误说成物理结论）。
+
+    参数
+    ----
+    branch:
+        分支稳定名 ``B1`` / ``B2`` / ``B3``（去空白后精确匹配）。
+
+    返回
+    ----
+    list[tuple[str, str, str]]
+        每项为 ``(kernel_force, as_equivalence, optimize)``，顺序冻结；
+        ``B1`` / ``B2`` 共 50 项，``B3`` 49 项。
+
+    异常
+    ----
+    ValueError
+        未知分支名；消息列出合法分支集合。
     """
     key = str(branch).strip()
     if key not in TUNE_BRANCH_EXTRA:
@@ -189,12 +243,43 @@ def _mode_plan(mode: str, branch: str) -> list[tuple[str, str, str]]:
 
 def tune_plan_for_mode(mode: str, branch: str = TUNE_BRANCH_NONE
                        ) -> list[tuple[str, str, str]]:
-    """按模式返回原始有序清单（供 CLI/测试直接查询；跳过规则由调用方按 dtype 处理）。"""
+    """按模式返回原始有序清单（供 CLI/测试直接查询；跳过规则由调用方按 dtype 处理）。
+
+    参数
+    ----
+    mode:
+        模式名（``k4o4`` / ``k2o4`` / ``k4o4_k1o1`` / ``k2o2_k1o1`` / ``k7o7`` /
+        ``k7o7_k1o1`` / ``all`` / ``pass``）；不区分大小写、去空白。
+    branch:
+        分支名（默认 ``B3``）；目前只有带 ``topology`` 的模式使用它来决定
+        ``as_equivalence`` 取值。
+
+    返回
+    ----
+    list[tuple[str, str, str]]
+        原始组合清单（未做 dtype 跳过、未做环境准入裁剪）。
+
+    异常
+    ----
+    ValueError
+        未知模式名，或模式内部调用 :func:`tune_plan` 时分支名非法。
+    """
     return _mode_plan(mode, str(branch).strip())
 
 
 def tune_plan_size(branch: str) -> int:
-    """:func:`tune_plan` 的组数（不做分配，供报告/契约直接问）。"""
+    """:func:`tune_plan` 的组数（不做分配，供报告/契约直接问）。
+
+    参数
+    ----
+    branch:
+        分支稳定名；未知分支返回 ``0``（查询口径，不抛异常）。
+
+    返回
+    ----
+    int
+        对应分支的冻结组数（``B1/B2=50``、``B3=49``）。
+    """
     return TUNE_PLAN_SIZES.get(str(branch).strip(), 0)
 
 
@@ -215,6 +300,18 @@ def plan_without(combos: Sequence[tuple[str, str, str]],
 
     纯函数：不探测、不计时、不写表。``unavailable`` 只按 ``kernel_force``（三元组的
     第一项）匹配，未知内核名不猜。
+
+    参数
+    ----
+    combos:
+        待裁剪的组合序列，每项应至少含 ``kernel_force`` 作为第 0 项。
+    unavailable:
+        环境性不可用的内核名集合；``None`` 视为空集。
+
+    返回
+    ----
+    tuple[list[tuple[str, str, str]], dict[str, int]]
+        保留的组合（保持原顺序）与被裁掉各内核的组数计数。
     """
     blocked = {str(name) for name in (unavailable or ())}
     kept: list[tuple[str, str, str]] = []
@@ -228,7 +325,25 @@ def plan_without(combos: Sequence[tuple[str, str, str]],
 
 
 def trimmed_plan_size(branch: str, unavailable: Iterable[str] | None = None) -> int:
-    """:func:`plan_without` 之后的组数（裁剪后**实际**会被遍历的组数）。"""
+    """:func:`plan_without` 之后的组数（裁剪后**实际**会被遍历的组数）。
+
+    参数
+    ----
+    branch:
+        :func:`tune_plan` 认识的分支名（非法分支会抛 ``ValueError``）。
+    unavailable:
+        环境性不可用的内核名集合，转发给 :func:`plan_without`。
+
+    返回
+    ----
+    int
+        裁剪后保留组合的数量。
+
+    异常
+    ----
+    ValueError
+        分支名非法时由 :func:`tune_plan` 抛出。
+    """
     kept, _dropped = plan_without(tune_plan(branch), unavailable)
     return len(kept)
 
@@ -253,6 +368,22 @@ def prune_reason(wall_ms: float, min_wall_ms: float | None,
 
     ``cutoff_ms`` 只在 ``factor != 1`` 时才追加：1× 下它与 ``min_wall_ms`` 是同一个
     数，写两遍只会让每行变长（当前 ``MIN_WALL_FACTOR = 1.0``，所以常规输出不带它）。
+
+    参数
+    ----
+    wall_ms:
+        触发剪枝那一次调用的实测墙钟（毫秒）。
+    min_wall_ms:
+        当前记录的最小值（毫秒）；``None`` 在文本中显示为 ``"-"``。
+    factor:
+        截止倍率（默认 :data:`MIN_WALL_FACTOR` = 1.0）。
+
+    返回
+    ----
+    str
+        以固定原文 :data:`TERMINATION_MESSAGE` 开头、后跟
+        ``wall_ms=<6位小数>``、``min_wall_ms=<6位小数或->``（以及
+        ``cutoff_ms``，仅当 factor≠1 且 min_wall_ms 非空）的单行文本。
     """
     bound = "-" if min_wall_ms is None else f"{float(min_wall_ms):.6f}"
     text = (f"{TERMINATION_MESSAGE}  wall_ms={float(wall_ms):.6f}  "
@@ -277,6 +408,17 @@ class MinWall:
     ``ms is None`` 有两个来源，语义相同——**不设上界、一组都不剪**：
     ``--tune-timeout 0`` 是用户明确关掉了上限。此时 :meth:`observe` 也不许把上界
     从 ``None`` 拉起来：那会把"不限"悄悄变成"按第一个实测值剪枝"。
+
+    属性
+    ----
+    ms:
+        当前单次调用毫秒上界；``None`` 表示不剪枝。
+    config:
+        压低上界的那组三轴取值；尚无观测时为 ``None``。
+    source:
+        上界来源说明（默认 ``"--tune-timeout"``，仅作报告标注）。
+    factor:
+        截止倍率（默认 :data:`MIN_WALL_FACTOR`）。
     """
 
     ms: float | None
@@ -286,11 +428,30 @@ class MinWall:
 
     @property
     def cutoff_ms(self) -> float | None:
-        """真正比较用的毫秒截止（``factor × ms``）；``ms is None`` 时是 ``None``。"""
+        """真正比较用的毫秒截止（``factor × ms``）；``ms is None`` 时是 ``None``。
+
+        返回
+        ----
+        float | None
+            ``float(self.ms) * float(self.factor)`` 或 ``None``；只读属性，
+            报告侧与 :meth:`exceeds` 共用它以保证"记录值"和"截止值"一致。
+        """
         return None if self.ms is None else float(self.ms) * float(self.factor)
 
     def exceeds(self, wall_ms: float) -> bool:
-        """这一次调用是否超过**截止**（``ms is None`` = 不设上界，永不超界）。"""
+        """这一次调用是否超过**截止**（``ms is None`` = 不设上界，永不超界）。
+
+        参数
+        ----
+        wall_ms:
+            本次调用的实测毫秒数。
+
+        返回
+        ----
+        bool
+            ``cutoff_ms`` 非空且 ``wall_ms > cutoff_ms`` 时为 ``True``；
+            恰好相等不算超过（严格大于）。
+        """
         cutoff = self.cutoff_ms
         return cutoff is not None and float(wall_ms) > cutoff
 
@@ -299,6 +460,19 @@ class MinWall:
 
         不设上界时（``ms is None``）**只记配置不降上界**，返回值仍是 ``False``：
         "谁最快"由 :func:`tune_best` 从报表里选，本对象只负责剪枝上界。
+
+        参数
+        ----
+        wall_ms:
+            本次实测墙钟（毫秒）。
+        config:
+            对应三轴配置（可迭代，按字符串化存入 ``self.config``）。
+
+        返回
+        ----
+        bool
+            ``wall_ms < self.ms`` 且 ``ms`` 非空时更新并返回 ``True``；
+            否则返回 ``False``（不修改任何字段）。
         """
         if self.ms is None:
             return False
@@ -311,7 +485,17 @@ class MinWall:
 
 
     def config_text(self) -> str:
-        """对应配置的一行文本（报告/表尾用）；还没有任何实测时给 ``-``。"""
+        """对应配置的一行文本（报告/表尾用）；还没有任何实测时给 ``-``。
+
+        参数
+        ----
+        无。
+
+        返回
+        ----
+        str
+            ``"kernel_force=...  as_equivalence=...  optimize=..."`` 或 ``"-"``。
+        """
         if self.config is None:
             return "-"
         kernel, as_equiv, optimize = self.config

@@ -45,6 +45,33 @@ CUDA 上下文不跨 ``fork`` 复用：父进程只要碰过 CUDA，``fork`` 出
 ----------
 ``PYQCD_EINSUM_TUNE_INPROCESS=1``（或 ``true``/``yes``/``on``）显式退回旧的进程内
 ``SIGALRM`` 路线：只为"临时确认某事"或对照实验，代价是原生调用打不断。
+
+API / 数据流速览
+----------------
+* 操作数暂存：:func:`required_bytes` 估算所需空间（含 5% 余量与 ``.npy`` 头）；
+  :func:`stage_dir` 按"显式配置 > 空间够的 tmpfs > 系统临时目录"建唯一子目录；
+  :func:`stage_operands` 写 ``operand_NN.npy``（失败自动清理残留）；
+  :func:`cleanup` 幂等删除目录。
+* 组级执行：:func:`run_group` 写 ``job.json`` → 起全新解释器运行
+  ``python -m pyqcd.einsum._tune_worker`` → 自适应轮询 ``ready`` / ``result.json``
+  → 到点 :func:`_kill_group` 杀整个进程组 → 读回观测结果并补 ``startup_s`` /
+  ``wall_s`` / 超时状态。状态取值 ``ok`` / ``timeout`` / ``budget`` / ``error`` /
+  ``pruned``。
+* 启动开销单列：:func:`summarize_startup` 汇总 ``startup_s`` 的次数、总计、中位、
+  最大（毫秒），不混入被测 ``wall_s``。
+* 开关 :func:`isolation_enabled` 决定是否真的走子进程（显式退回时由上层走
+  ``_tune_worker.run_job`` 的进程内路线）。
+
+最小示例::
+
+    from pyqcd.einsum import _tune_runner as runner
+    stage = runner.stage_dir(runner.required_bytes(operands))
+    runner.stage_operands(operands, stage)
+    obs = runner.run_group(job, workdir=stage, group_limit_s=60.0)
+    runner.cleanup(stage)
+
+边界：本模块不写配置表、不选优；超时只由父进程 kill 保证（原生 C/CUDA 调用不可
+从进程内打断）。子进程 `PYTHONPATH` 固定到当前包根，避免父子用到不同版本。
 """
 from __future__ import annotations
 
@@ -91,11 +118,32 @@ OUTPUT_MAX_BYTES = 256 * 1024 * 1024
 
 
 class GroupTimeout(RuntimeError):
-    """父进程在组级上限处强杀了子进程（``status=timeout``）。"""
+    """父进程在组级上限处强杀了子进程（``status=timeout``）。
+
+    继承 ``RuntimeError`` 便于上层在测试/旧进程内路线中捕获；现行
+    :func:`run_group` 走子进程路线时直接用状态字典返回 ``timeout``，不依赖
+    本异常在父进程抛出。无额外属性。
+    """
 
 
 def isolation_enabled() -> bool:
-    """本次是否走**子进程隔离**（缺省是；``PYQCD_EINSUM_TUNE_INPROCESS=1`` 才退回）。"""
+    """本次是否走**子进程隔离**（缺省是；``PYQCD_EINSUM_TUNE_INPROCESS=1`` 才退回）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        环境变量 ``PYQCD_EINSUM_TUNE_INPROCESS`` 去空白小写后不属于
+        ``1/true/yes/on`` 时为 ``True``（走 ``subprocess``）；显式设为真值返回
+        ``False``（走进程内 ``SIGALRM`` 旧路线）。
+
+    说明
+    ----
+    每次调用时读环境变量，不做 import 期缓存。
+    """
     text = str(os.environ.get(INPROCESS_ENV, "")).strip().lower()
     return text not in ("1", "true", "yes", "on")
 
@@ -146,6 +194,23 @@ def stage_dir(needed_bytes: int = 0) -> str:
     ``PYQCD_EINSUM_TUNE_STAGE_DIR`` 显式指定时**只用它**（用户说了算，空间不够会在
     :func:`stage_operands` 里如实报错）；未设时按 :func:`_pick_stage_root` 的优先级
     挑一个放得下的落点，再在其中建唯一子目录。
+
+    参数
+    ----
+    needed_bytes:
+        预计写入字节数（来自 :func:`required_bytes`）；用于挑选有足够空间的
+        tmpfs / 临时目录。
+
+    返回
+    ----
+    str
+        新建的唯一暂存目录绝对/相对路径（前缀 ``pyqcd-einsum-tune-``）；调用方
+        负责在结束后 :func:`cleanup`。
+
+    异常
+    ----
+    OSError
+        目录创建失败（权限、落点父目录不存在等）时由 ``tempfile.mkdtemp`` 抛出。
     """
     return tempfile.mkdtemp(prefix="pyqcd-einsum-tune-",
                             dir=_pick_stage_root(needed_bytes))
@@ -156,6 +221,18 @@ def required_bytes(operands: Sequence[Any]) -> int:
 
     余量不是保守主义：``np.save`` 要写头 + 对齐，而文件系统本身也可能留 metadata；
     差几十 KB 同样会让第 N 个操作数写到一半失败。
+
+    参数
+    ----
+    operands:
+        待落盘的操作数序列；读 ``nbytes``，缺失时用 ``size()*8``（复数双精度
+        上界近似）。
+
+    返回
+    ----
+    int
+        ``int(total * 1.05) + 4096`` 字节，用作 :func:`stage_dir` /
+        :func:`_ensure_room` 的空间预算。
     """
     total = 0
     for operand in operands:
@@ -191,6 +268,24 @@ def stage_operands(operands: Sequence[Any], directory: str) -> dict[str, Any]:
     文件名**定长补零**：子进程按文件名排序读回，轴序因此不依赖调用方传参顺序。
     ``np.save`` 对 numpy / cupy / torch 都接受数组协议，cupy 张量由 ``np.save`` 自己
     搬到主机（这里不自己 ``.get()``，避免多一次拷贝）。
+
+    参数
+    ----
+    operands:
+        待落盘的操作数序列；顺序即 ``operand_NN`` 编号顺序。
+    directory:
+        已存在的暂存目录（通常来自 :func:`stage_dir`）。
+
+    返回
+    ----
+    dict[str, Any]
+        ``{"dir": directory, "count": N, "bytes": 实际写入字节, "seconds": 耗时}``。
+
+    异常
+    ----
+    OSError
+        空间不足（:func:`_ensure_room`）或写盘失败；半途失败会先清理已写文件再
+        向上抛，避免残留占满后续轮次。
     """
     import numpy as np
 
@@ -286,6 +381,33 @@ def run_group(job: dict[str, Any], *, workdir: str,
 
     返回的 ``status`` 取 ``ok`` / ``timeout`` / ``budget`` / ``error`` / ``pruned``；
     ``startup_s`` 与 ``wall_s`` 分开给（前者是进程启动 + 载入，后者是受测的时间区）。
+
+    参数
+    ----
+    job:
+        任务单字典（方程、操作数目录、三轴取值、warmup/rounds、cutoff 等），
+        会补上 ``ready_path`` / ``result_path`` 后写成 ``job.json``。
+    workdir:
+        本组专属工作目录（不存在会自动创建）；``job.json`` / ``ready`` /
+        ``result.json`` 都写在这里。
+    group_limit_s:
+        受测时间区上限（秒，从 ``ready`` 起算）；``None`` 表示不设组级上限。
+    deadline:
+        整轮 ``time.monotonic()`` 截止时间；更紧时截断组级上限并输出
+        ``status="budget"``。
+
+    返回
+    ----
+    dict[str, Any]
+        子进程观测结果（含 ``status`` / ``startup_s`` / ``wall_s`` / ``stdout`` /
+        ``stderr`` 等）；超时/未就绪/缺结果时由本函数构造错误字典，不抛异常。
+
+    说明
+    ----
+    子进程用 ``start_new_session=True`` 成为新会话首进程，父进程在截止点
+    ``killpg(SIGKILL)`` 整个进程组；``PYTHONPATH`` 固定到当前包根，避免临时工作
+    目录下父子解释器 import 到不同 PyQCD 版本；子进程不继承调优开关，因为它只跑
+    一组而非一整轮。
     """
     os.makedirs(workdir, exist_ok=True)
     ready_path = os.path.join(workdir, "ready")
@@ -415,7 +537,22 @@ def _drain(process: subprocess.Popen) -> tuple[str, str]:
 
 
 def cleanup(directory: str) -> None:
-    """删掉暂存目录；失败不抛（临时目录残留不该让一次成功的遍历变失败）。"""
+    """删掉暂存目录；失败不抛（临时目录残留不该让一次成功的遍历变失败）。
+
+    参数
+    ----
+    directory:
+        要递归删除的暂存目录路径。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    底层 ``shutil.rmtree(..., ignore_errors=True)``：并发删除、权限不足或路径
+    已消失都静默忽略，保证清理不会打断 tune 主流程。
+    """
     shutil.rmtree(directory, ignore_errors=True)
 
 
@@ -424,6 +561,18 @@ def summarize_startup(values: Iterable[float]) -> dict[str, Any]:
 
     单列的理由：启动开销是**测量开销**，不是被测对象的耗时。把它混进 ``wall_ms``
     会让"这一组配置要多久"凭空多出 0.13–0.5 s，而缓存/内核选路的结论正是基于这个数。
+
+    参数
+    ----
+    values:
+        各组 ``startup_s``（秒）的可迭代对象；空序列允许。
+
+    返回
+    ----
+    dict[str, Any]
+        ``{"count": N, "total_ms": float, "median_ms": float | None,
+        "max_ms": float | None}``；空输入时后两项为 ``None``，非空时保留 3 位
+        小数（毫秒）。
     """
     items = [float(value) for value in values]
     if not items:

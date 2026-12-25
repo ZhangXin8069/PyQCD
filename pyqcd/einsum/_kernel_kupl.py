@@ -16,6 +16,42 @@
   策略挡在分派层（见 ``_topology_dtype_declined``），设
   ``PYQCD_EINSUM_TOPOLOGY_REAL=1`` 可强制重新启用做对照实验。
 * ``try_dedicated``：把一次 greedy 收缩展开成固定 GEMM 步表后下发。
+
+API / 数据流速览
+----------------
+* 能力探测：:func:`enabled`（模块总开关，读 ``PYQCD_EINSUM_KERNEL_KUPL``）；
+  :func:`topology_dtypes` / :func:`dedicated_dtypes` 是契约内四类 dtype，
+  :func:`topology_enabled_dtypes` / :func:`probe_dtypes` 返回经原生 2×2 实测
+  通过的集合与逐 dtype 事实；`_topology_dtype_enabled` / `_probe_dtype` 惰性
+  执行探测并缓存（失败原因区分"契约外 dtype"与"探测未过"）。
+* 负缓存：`_NEGATIVE_CACHE` 只缓存确定性的 ``status=4``（UNSUPPORTED）拒绝；
+  :func:`bypass_negative_cache` 上下文内强制内核"强制即真试一次"，既不读也
+  不写；:func:`negative_cache_info` 暴露命中/淘汰统计与开关状态。
+* 预算门槛旁路：:func:`bypass_plan_gate` 上下文内忽略 arena/GEMM/pack 流量等
+  自动分派策略门槛（仍计算并写入 ``LAST_INFO['budget_gate']``），供强制内核与
+  ``--tune`` 测全网格；:func:`plan_gate_bypassed` 查询当前是否在旁路中。
+* 拓扑入口：:func:`try_topology_apply` 一次原生调用跑完编译期步表；先按
+  dtype/形状/连续性/偏移契约校验，再查拓扑计划缓存（:func:`_topology_plan`
+  按 ``(方程, 形状, dtype, optimize)`` 缓存计划字节，真 LRU + 字节预算），下发
+  失败时记录 :data:`LAST_FAILURE` 并返回 ``None``。
+* dedicated 入口：:func:`try_dedicated` 把显式 GEMM 步表编码成原生字节流，
+  :func:`_dedicated_cached` 缓存编译产物（``plan`` / ``shape`` / ctypes 缓冲 /
+  FLOPs），:class:`convert_to` 是线程局部上下文管理器，让 ``mixed`` 在
+  pack 期按低精度转换计算 dtype。
+* 诊断记录：:data:`LAST_FAILURE`（最近一次该跑却没跑的原因/状态）、
+  ``LAST_INFO``（成功下发的 plan 字节数、dtype、步数、复制偏移等）。
+
+最小示例::
+
+    from pyqcd.einsum import _kernel_kupl as kupl
+    if kupl.enabled() and kupl.topology_enabled_dtypes():
+        out = kupl.try_topology_apply("ij,jk->ik", (a, b))
+    with kupl.bypass_negative_cache():
+        out = kupl.try_dedicated("ij,jk->ik", (a, b), optimize="auto")
+
+边界 / 冻结：所有入口 fail-open（失败返回 ``None``，绝不向调用方抛异常，
+除非明确契约另有说明）；dtype 四类平权、绝不隐式降精度；``status=4`` 与
+探测失败必须给可区分原因；计划/负缓存均有界（LRU + 字节/条数预算）。
 """
 
 from __future__ import annotations
@@ -41,17 +77,72 @@ LAST_FAILURE: dict[str, object] = {"reason": "", "status": None}
 
 
 def _fail(reason: str, status=None):
+    """记录一次"本应下发却未跑成"的原因，并统一返回 ``None`` 给调用方。
+
+    参数
+    ----
+    reason:
+        人类可读的失败原因（会写进 ``LAST_FAILURE['reason']``，上层告警/报告
+        据此定位）。
+    status:
+        原生返回码（通常为 ``4`` = UNSUPPORTED；校验失败常为 ``None``）。
+
+    返回
+    ----
+    None
+        ``try_topology_apply`` / ``try_dedicated`` 用 ``return _fail(...)``
+        直接把失败结果交回调用方（fail-open 语义）。
+
+    说明
+    ----
+    只写模块级 ``LAST_FAILURE`` 字典；不触碰负缓存、不抛异常。多次失败会覆盖
+    为最近一次原因（上层在每次尝试前可自行清理）。
+    """
     LAST_FAILURE["reason"] = reason
     LAST_FAILURE["status"] = status
     return None
 
 
 def enabled() -> bool:
+    """KUPL 原生路径是否启用（读 ``PYQCD_EINSUM_KERNEL_KUPL``，缺省开启）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        环境变量去空白、小写后属于 ``0/false/off/no`` 时返回 ``False``，
+        其余（含未设，缺省 ``"1"``）返回 ``True``。
+
+    说明
+    ----
+    调用时读取环境变量，不做 import 期缓存；它只回答"本进程是否允许尝试
+    KUPL 原生路径"，不触发加载动态库或探测 dtype。
+    """
     return os.environ.get(_DISABLE_ENV, '1').strip().lower() not in (
         '0', 'false', 'off', 'no')
 
 
 def _normalize(subscripts: str) -> str:
+    """去掉方程中的全部空白，用于缓存键与解析前的统一口径。
+
+    参数
+    ----
+    subscripts:
+        原始方程字符串（调用方保证为 ``str``）。
+
+    返回
+    ----
+    str
+        移除空白后的紧凑方程；不校验语法合法性、不做字母重命名或等价改写。
+
+    说明
+    ---
+    ``_topology_key`` / ``_negative_cache_key`` / ``_dedicated_plan`` 均复用
+    本函数，因此 ``"ij, jk -> ik"`` 与 ``"ij,jk->ik"`` 共用同一缓存键。
+    """
     return ''.join(subscripts.split())
 
 
@@ -94,6 +185,19 @@ def bypass_negative_cache():
     会真的再下发一次原生；写也被跳过，失败不会以"以后都别试"的形式留下，退出后
     ``negative_cache_info()`` 与进入前逐项相同（连 ``hits``/``misses``/``stores``
     都不动）。
+
+    参数
+    ----
+    无。
+
+    产出 / 返回
+    ----------
+    上下文管理器（``yield`` 无值）；``with`` 块结束时保证计数器回落。
+
+    说明
+    ----
+    用模块内整数计数器而非环境变量或全局布尔，支持嵌套且不影响并发线程的
+    环境变量视图；进入/退出在独立锁内增减。
     """
     global _NEGATIVE_CACHE_BYPASS
     with _NEGATIVE_CACHE_BYPASS_LOCK:
@@ -135,6 +239,15 @@ def bypass_plan_gate():
     谁会用：``_api._attempt_kernel``（``--kernel-force`` 的"强制即真试一次"）与
     ``--tune`` 的每一组（tune 的语义就是"把每一格都测出来"，准入判定不归它管）。
     自动分派**不经过**这里，策略照旧生效。
+
+    参数
+    ----
+    无。
+
+    产出 / 返回
+    ----------
+    上下文管理器；``with`` 块内 ``plan_gate_bypassed()`` 为真。支持嵌套，
+    退出（含异常）在 ``finally`` 配平计数，不写环境变量。
     """
     global _PLAN_GATE_BYPASS
     with _PLAN_GATE_BYPASS_LOCK:
@@ -147,7 +260,18 @@ def bypass_plan_gate():
 
 
 def plan_gate_bypassed() -> bool:
-    """当前是否处于"忽略预算门槛"的上下文（CUDA 侧共用这一个标志）。"""
+    """当前是否处于"忽略预算门槛"的上下文（CUDA 侧共用这一个标志）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        计数器 ``_PLAN_GATE_BYPASS > 0`` 时为 ``True``；不加锁读取，旧值只会
+        让旁路判定晚一个时刻生效，不会产生误放行之外的错误。
+    """
     return _PLAN_GATE_BYPASS > 0
 
 
@@ -191,6 +315,25 @@ def _negative_cache_key(subscripts: str, shapes: Sequence[Sequence[int]],
 
 
 def _negative_cache_lookup(key: tuple[Any, ...]) -> tuple[str, int] | None:
+    """查负缓存：命中返回 ``(原因, status)`` 并更新 LRU/统计，否则 ``None``。
+
+    参数
+    ----
+    key:
+        由 :func:`_negative_cache_key` 构造的不可变键。
+
+    返回
+    ----
+    tuple[str, int] | None
+        命中时为缓存的 ``(reason, status)``（status 恒为整数 4 等确定性拒绝）；
+        总开关关闭、旁路上下文内或未命中时返回 ``None``。
+
+    说明
+    ----
+    ``_NEGATIVE_CACHE_STATS`` 的 ``hits`` / ``misses`` 在锁内累加；命中时
+    ``move_to_end`` 维持 LRU 顺序。旁路检查走 ``_negative_cache_enabled``
+    （内含 ``_NEGATIVE_CACHE_BYPASS``），旁路期间连统计都不增长。
+    """
     if not _negative_cache_enabled():
         return None
     with _NEGATIVE_CACHE_LOCK:
@@ -222,6 +365,21 @@ def _negative_cache_store(key: tuple[Any, ...], reason: str,
 
 
 def _negative_cache_clear() -> None:
+    """清空负缓存并把 ``_NEGATIVE_CACHE_STATS`` 的四项计数全部归零。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    持 ``_NEGATIVE_CACHE_LOCK`` 执行；供契约/测试清理状态，运行路径通常不需要
+    （负缓存条目随 LRU 上限自动淘汰）。不清旁路计数器。
+    """
     with _NEGATIVE_CACHE_LOCK:
         _NEGATIVE_CACHE.clear()
         for name in _NEGATIVE_CACHE_STATS:
@@ -229,7 +387,20 @@ def _negative_cache_clear() -> None:
 
 
 def negative_cache_info() -> dict[str, Any]:
-    """Expose bounded-cache state for contracts and production diagnostics."""
+    """Expose bounded-cache state for contracts and production diagnostics.
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, Any]
+        ``{"enabled": bool, "size": int, "maxsize": int, "hits": int,
+        "misses": int, "stores": int, "evictions": int}``；``enabled`` 是
+        调用时刻的负缓存开关（含旁路状态），其余计数在 ``_NEGATIVE_CACHE_LOCK``
+        内快照。用于契约断言与生产诊断，不修改任何状态。
+    """
     with _NEGATIVE_CACHE_LOCK:
         return {
             "enabled": _negative_cache_enabled(),
@@ -240,6 +411,24 @@ def negative_cache_info() -> dict[str, Any]:
 
 
 def _cached_unsupported(key: tuple[Any, ...]) -> tuple[str, int] | None:
+    """查负缓存并包装成面向告警的 ``(text, status)``；未命中/关闭返回 ``None``。
+
+    参数
+    ----
+    key:
+        负缓存键。
+
+    返回
+    ----
+    tuple[str, int] | None
+        命中时返回 ``("negative-cache hit: <reason>", status)``；否则 ``None``。
+        文本前缀便于上层区分"这次真试过失败"与"上次已判定不支持"。
+
+    说明
+    ----
+    只读查询；不写缓存、不改变 ``LAST_FAILURE``。旁路上下文由
+    ``_negative_cache_lookup`` 内部的开关判定统一处理。
+    """
     cached = _negative_cache_lookup(key)
     if cached is None:
         return None
@@ -489,6 +678,19 @@ def probe_dtypes() -> dict[str, dict[str, object]]:
 
     复用 :func:`_topology_dtype_enabled` 的缓存：已探测过的 dtype **不会**重探。
     顺序与 ``TOPOLOGY_DTYPES`` 一致，供 ``--gpu-probe`` 回答"四类各自可用性"。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, dict[str, object]]
+        ``{dtype 名: 探测事实字典}``，四个键与 ``TOPOLOGY_DTYPES`` 一致（如
+        ``complex128`` / ``complex64`` / ``float64`` / ``float32``）；事实字典
+        含 ``dtype`` / ``ok`` / ``stage`` / ``detail`` / ``max_abs_diff`` /
+        ``tolerance`` / ``reference_max`` 等字段。本函数不抛异常，探测失败
+        记为标准事实而非异常。
     """
     report: dict[str, dict[str, object]] = {}
     for dtype in TOPOLOGY_DTYPES:
@@ -512,17 +714,59 @@ def probe_dtypes() -> dict[str, dict[str, object]]:
 
 
 def topology_dtypes() -> tuple[np.dtype, ...]:
-    """契约内的 dtype（四类平权；只读，不触发探测）。"""
+    """契约内的 dtype（四类平权；只读，不触发探测）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    tuple[np.dtype, ...]
+        :data:`TOPOLOGY_DTYPES` 的固定顺序副本（``complex128`` / ``complex64`` /
+        ``float64`` / ``float32``）。不导入原生库、不探测。
+    """
     return TOPOLOGY_DTYPES
 
 
 def topology_enabled_dtypes() -> tuple[np.dtype, ...]:
-    """本进程**已实测通过**的 dtype（会按需探测，每 dtype 一次）。"""
+    """本进程**已实测通过**的 dtype（会按需探测，每 dtype 一次）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    tuple[np.dtype, ...]
+        ``TOPOLOGY_DTYPES`` 中经 :func:`_topology_dtype_enabled` 判真的子集
+        （保持声明顺序）。首次调用可能触发逐 dtype 的原生 2×2 探测；失败
+        类型不会出现在结果里，也绝不降级到其它 dtype。
+    """
     return tuple(dtype for dtype in TOPOLOGY_DTYPES
                  if _topology_dtype_enabled(dtype))
 
 
 def _topology_dtype_enabled(dtype: np.dtype) -> bool:
+    """该 dtype 是否可用拓扑入口（契约内且原生 2×2 实测已通过）。
+
+    参数
+    ----
+    dtype:
+        待查询的 dtype（numpy dtype 对象；不在 :data:`TOPOLOGY_DTYPES` 时直接
+        判否，不触发探测）。
+
+    返回
+    ----
+    bool
+        契约内且探测通过返回 ``True``；契约外返回 ``False``。
+
+    说明
+    ----
+    首次查询某契约内 dtype 时持 ``_TOPOLOGY_PROBE_LOCK`` 调 :func:`_probe_dtype`
+    并把结果（含异常兜底）写入 ``_TOPOLOGY_DTYPE_SUPPORT``；四类 dtype 完全
+    平权，互相不影响。探测本身的异常在此再兜一层，保证失败只回落该类而不抛。
+    """
     if dtype not in TOPOLOGY_DTYPES:
         return False
     support = _TOPOLOGY_DTYPE_SUPPORT.get(dtype)
@@ -881,6 +1125,21 @@ def _topology_pack_ratio(plan: Any, itemsize: int) -> float | None:
     return pack_bytes / flops
 
 def _function_topology():
+    """惰性加载并缓存 KUPL 拓扑入口符号（``kupl.load_topology()`` 的返回值）。
+
+    返回
+    ----
+    Any | None
+        成功时为已绑定 argtypes/restype 的 ctypes 函数对象；缺库/缺符号（或加载
+        抛任何异常）时返回 ``None``。
+
+    说明
+    ----
+    双重检查 + ``_ENTRY_LOCK``：加载必须幂等且只尝试一次；失败置
+    ``_failed_topology = True``，后续调用直接返回 ``None``，不重复尝试 dlopen/
+    查符号。锁内再次检查用于避免并发首个调用重复加载。异常静默吞掉，由上层
+    fail-open 回退通用路径。
+    """
     global _entry_topology, _failed_topology
     if _entry_topology is not None or _failed_topology:
         return _entry_topology
@@ -922,6 +1181,32 @@ def _topology_key(subscripts: str, operands: Sequence[Any],
 def _topology_plan(key: tuple[Any, ...], subscripts: str,
                    operands: Sequence[Any], *,
                    optimize: str = "greedy") -> bytes:
+    """按 ``key`` 取或生成拓扑入口的 version-2 计划字节流（真 LRU + 字节预算）。
+
+    参数
+    ----
+    key:
+        :func:`_topology_key` 生成的缓存键（含方程、形状、dtype、optimize）。
+    subscripts:
+        原始方程（交给 :func:`._api.contract_path` 规划，内部自行解析）。
+    operands:
+        操作数序列（只用于形状/规划，不消费数值）。
+    optimize:
+        规划器取值（默认 ``"greedy"``；必须与 key 中的 optimize 一致）。
+
+    返回
+    ----
+    bytes
+        :func:`._native_plan.encode_execution_plan` 编码出的计划字节流，可直接
+        写入原生期望的缓冲区。
+
+    说明
+    ----
+    缓存命中时刷新 LRU 并直接返回；未命中时在锁外做规划/编码，再持
+    ``_TOPOLOGY_LOCK`` 写回，超条数上限（``_TOPOLOGY_CACHE_LIMIT``）或字节预算
+    （``_TOPOLOGY_CACHE_BUDGET``）时淘汰最旧条目并维护 ``_TOPOLOGY_CACHE_BYTES``。
+    并发同一 key 可能各自编码一遍，覆盖后内容一致、无正确性问题。
+    """
     global _TOPOLOGY_CACHE_BYTES
     with _TOPOLOGY_LOCK:
         plan = _TOPOLOGY_PLAN_CACHE.get(key)
@@ -986,6 +1271,33 @@ def try_topology_apply(subscripts: Any, operands: Sequence[Any],
     签名去查编译期步表，不读步序，所以同一方程在两个优化器下计划字节不同
     （实测 800 vs 792 B）而结果相同；它影响的是 ``_topology_pack_bound_reason``
     按哪一份计划记账。
+
+    参数
+    ----
+    subscripts:
+        方程字符串（非字符串 fail closed 返回 ``None``）。
+    operands:
+        numpy 数组序列；要求同一 dtype 且为 ``topology_dtypes`` 内已探测通过、
+        未被策略拒绝的档。
+    out:
+        可选预分配 ndarray（须 C 连续、dtype 与设备/布局满足原生要求）；
+        ``None`` 表示由本函数分配返回值。
+    offsets:
+        必须为 ``None``（视图 ``ctypes.data`` 已含偏移，非 ``None`` fail closed）。
+    optimize:
+        规划收缩序（默认 ``greedy``），仅影响下发的计划字节流与预算记账。
+
+    返回
+    ----
+    np.ndarray | None
+        原生执行成功返回结果数组，并写 ``LAST_INFO`` / ``LAST_FAILURE``；
+        任一契约/能力/负缓存/原生失败返回 ``None`` 并写 :data:`LAST_FAILURE`
+        （不抛异常）。
+
+    异常
+    ----
+    本函数按契约**不向调用方抛异常**（内部捕获原生与编码异常并转 ``None``）；
+    上层强制内核路径再根据 ``LAST_FAILURE`` 构造 ``KernelUnavailableError``。
     """
     LAST_INFO.clear()
     if not enabled() or not isinstance(subscripts, str):
@@ -1149,6 +1461,20 @@ def dedicated_dtypes() -> tuple[np.dtype, ...]:
 
 
 def _function_dedicated():
+    """惰性加载并绑定 KUPL dedicated 入口符号 ``qcd_kupl_dedicated_apply``。
+
+    返回
+    ----
+    Any | None
+        成功时为已设置 ``argtypes`` / ``restype`` 的 ctypes 函数对象；缺库/缺
+        符号时返回 ``None``。
+
+    说明
+    ----
+    同 :func:`_function_topology`：``_ENTRY_LOCK`` 下双重检查，只尝试一次；
+    成功后设置 6 个参数类型（void*、longlong、void**、int、void*、int）与
+    返回值 int 并缓存。失败置 ``_failed_dedicated``，后续不再尝试。
+    """
     global _entry_dedicated, _failed_dedicated
     if _entry_dedicated is not None or _failed_dedicated:
         return _entry_dedicated
@@ -1229,6 +1555,22 @@ def _gemm_layout(left: Sequence[Any], right: Sequence[Any], result: Sequence[Any
     # `[a, c]`，令 1M 元素的 `cadb` 走非连续 pack，耗时 7.94 ms；改取右操作数
     # 原序 `[c, a]` 后 `b_axes` 恒等，pack 归零，整条收缩 11.8 ms → 1.6 ms。
     def element_count(labels: Sequence[Any]) -> int:
+        """计算给定标签序列对应张量的元素数（各轴长连乘）。
+
+        参数
+        ----
+        labels:
+            标签序列（每项须存在于 ``sizes``）。
+
+        返回
+        ----
+        int
+            各标签轴长之积；空序列返回 1（标量）。
+
+        说明
+        ----
+        用于选择"大操作数保持源轴序（零 pack）"的共享轴顺序决策。
+        """
         total = 1
         for label in labels:
             total *= sizes[label]
@@ -1248,6 +1590,23 @@ def _gemm_layout(left: Sequence[Any], right: Sequence[Any], result: Sequence[Any
     c_order = batch + rows + cols
 
     def product(labels: Sequence[Any]) -> int:
+        """把标签序列折算为 GEMM 维度的长度（与 ``element_count`` 同口径）。
+
+        参数
+        ----
+        labels:
+            某一组轴（batch / rows / inner / cols）的标签序列。
+
+        返回
+        ----
+        int
+            对应维度长度（各轴长乘积）；空组返回 1（标量维度）。
+
+        说明
+        ----
+        编码进步表的 ``batch`` / ``m`` / ``n`` / ``k`` 字段，必须与原生
+        ``dedicated_apply`` 的解析口径一致。
+        """
         value = 1
         for label in labels:
             value *= sizes[label]
@@ -1278,6 +1637,25 @@ def _dedicated_step(left: str, right: str, result: str,
 
 
 def _encode_shape(buffer: bytearray, shape: Sequence[int]) -> None:
+    """把形状按原生 ABI 追加到字节缓冲：``int32 秩`` + ``秩 × int64 轴长``。
+
+    参数
+    ----
+    buffer:
+        待追加编码的计划字节 ``bytearray``（原地修改）。
+    shape:
+        形状序列（各轴长转成 64 位整数）。
+
+    返回
+    ----
+    None
+
+    说明
+    ----
+    与本机结构对齐无关：``struct`` 的 ``=`` 前缀使用标准大小、小端字节序，
+    对应 C 侧 ``int32`` 与 ``int64`` 数组；长度为 0 的形状只写 ``i``（0），不写
+    后续 ``q`` 字段。编码必须与 ``cpp/kupl`` 的解析口径逐字节一致。
+    """
     buffer += struct.pack("=i", len(shape))
     if shape:
         buffer += struct.pack("=%dq" % len(shape), *[int(extent) for extent in shape])
@@ -1597,24 +1975,99 @@ _LOCAL = threading.local()
 
 class convert_to:
     """上下文管理器：本次 ``try_dedicated`` 用 ``low`` 作**计算** dtype，
-    操作数仍是调用方的高精度数组，原生在 pack 时逐元素转换。"""
+    操作数仍是调用方的高精度数组，原生在 pack 时逐元素转换。
+
+    用法::
+
+        with convert_to(np.complex64):
+            result = try_dedicated(...)      # 原生按低精度计算并回转
+
+    线程局部状态保存在 ``_LOCAL.convert_low``：同一进程不同线程可各自处于不同
+    精度档，互不干扰；退出时恢复进入前的取值（支持嵌套）。
+    """
 
     def __init__(self, low):
+        """保存目标低精度 dtype（进入上下文时才真正生效）。
+
+        参数
+        ----
+        low:
+            目标计算 dtype（任意 ``np.dtype`` 可识别形式，如 ``complex64`` /
+            ``float32`` 或对应 dtype 对象），归一化为 ``np.dtype``。
+
+        说明
+        ----
+        仅保存配置；``_previous`` 在 ``__enter__`` 时记录，用于退出恢复。
+        """
         self.low = np.dtype(low)
         self._previous = None
 
     def __enter__(self):
+        """进入上下文：把本线程的计算 dtype 设为本实例的 ``low``。
+
+        返回
+        ----
+        convert_to
+            实例自身，便于 ``with convert_to(...) as conv:`` 使用。
+
+        说明
+        ----
+        先保存线程局部原值到 ``self._previous``（供退出恢复），再写入
+        ``_LOCAL.convert_low``；不触碰其他线程或模块全局。
+        """
         self._previous = getattr(_LOCAL, "convert_low", None)
         _LOCAL.convert_low = self.low
         return self
 
     def __exit__(self, *exc):
+        """退出上下文：恢复进入前的线程局部计算 dtype（异常路径同样恢复）。
+
+        参数
+        ----
+        *exc:
+            Python 上下文协议传入的异常三元组，本管理器不拦截。
+
+        返回
+        ----
+        bool
+            恒为 ``False``，不抑制块内异常。
+        """
         _LOCAL.convert_low = self._previous
         return False
 
 
 def _dedicated_cached(subscripts: str, shapes: Sequence[Sequence[int]],
                       dtype: np.dtype, optimize: str, backend: str = "kupl"):
+    """按 ``(方程, 形状, dtype, 优化器, 后端)`` 缓存 dedicated 步表编译结果。
+
+    参数
+    ----
+    subscripts:
+        方程字符串（先经 :func:`_normalize` 去空白）。
+    shapes:
+        各操作数形状序列。
+    dtype:
+        输入 dtype（``np.dtype``；不在 :data:`_DEDICATED_DTYPE_IDS` 时缓存负结果）。
+    optimize:
+        规划器取值；``"auto"`` 时走 :func:`_cheapest_dedicated_plan` 在
+        auto/greedy 等候选间按步表 FLOPs 择优，其它取值交给
+        :func:`_dedicated_plan`。
+    backend:
+        后端标识（默认 ``"kupl"``；进缓存键，区分不同调用来源）。
+
+    返回
+    ----
+    tuple | None
+        命中/成功时返回 ``(plan_bytes, output_shape, ctypes_buffer, plan_flops)``；
+        不可编码（dtype 不支持、方程/形状非法、规划失败）时返回 ``None``。
+        负结果同样写入缓存（键恒定），避免每次重规划。
+
+    说明
+    ----
+    缓存为 ``_DEDICATED_LOCK`` 保护的 ``OrderedDict``：命中时 ``move_to_end``
+    实现 LRU，写入时由 :func:`_dedicated_cache_store` 按条数/字节预算淘汰。
+    编码在锁外完成，避免长规划阻塞其他调用。
+    """
     key = (_normalize(subscripts),
            tuple(tuple(int(extent) for extent in shape) for shape in shapes),
            dtype.str, optimize, str(backend))

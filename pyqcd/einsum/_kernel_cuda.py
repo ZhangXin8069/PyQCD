@@ -25,6 +25,42 @@
 
 逐 dtype 的那一份另有缓存（``_TOPOLOGY_DTYPE_PROBE``，由 :func:`probe_dtypes`
 汇总）：探测按 dtype 只跑一次，"最近一次"无法回答"另一个 dtype 当初为什么没过"。
+
+API / 数据流速览
+----------------
+* 开关与旁路：:func:`enabled` 读 ``PYQCD_EINSUM_KERNEL_CUDA``；
+  :func:`bypass_plan_gate` / :func:`bypass_negative_cache` 直接转发
+  :mod:`._kernel_kupl` 的同一计数器（全部 CUDA 拒绝都记在 KUPL 负缓存里，
+  backend 键为 ``cuda_topology`` / ``cuda_dedicated``）。
+* 能力探测：:func:`topology_dtypes` / :func:`dedicated_dtypes` 声明可用档；
+  :func:`topology_enabled_dtypes` / :func:`probe_dtypes` 给出经 2×2 实测通过
+  的 dtype 与逐 dtype 事实（:data:`LAST_PROBE` / ``_TOPOLOGY_DTYPE_PROBE``）。
+  dedicated 白名单由原生 ``qcd_cuda_dedicated_dtypes`` 运行期掩码裁剪。
+* 拓扑入口：:func:`try_topology_apply` 先把方程编成**拓扑描述符**
+  （魔数 ``_DESCRIPTOR_MAGIC`` + version + 各操作数 label/形状 + 输出 + 签名
+  摘要），顺序来自原生编译期步表（``topology_steps.h``）；描述符按
+  ``(方程, 形状, dtype)`` 缓存在 ``_TOPOLOGY_PLAN_CACHE``（有界 LRU + 字节预算）。
+  成功后写 ``LAST_INFO['path']='cuda_topology'``；失败写 :data:`LAST_FAILURE`
+  并按需写负缓存。
+* dedicated 入口：:func:`try_dedicated` 与 KUPL 共用同一份 GEMM 步表编码
+  （``_kernel_kupl._dedicated_plan``），原生依次 pack → cuBLAS GEMM → unpack；
+  支持四类 dtype，绝不隐式降精度。:class:`convert_to` 是线程局部上下文，
+  让 ``mixed`` 在 pack 期按低精度计算 dtype。
+* 失败/诊断：:data:`LAST_FAILURE`、``LAST_INFO``（``path`` / ``specialized`` /
+  ``steps`` / ``dtype`` / ``copied`` / ``budget_gate`` / ``budget_gate_bypassed``
+  等，供 ``_api.last_kernel`` 与报告读取）。
+
+最小示例::
+
+    from pyqcd.einsum import _kernel_cuda as cuda
+    if cuda.enabled() and cuda.topology_enabled_dtypes():
+        out = cuda.try_topology_apply("ij,jk->ik", (a_gpu, b_gpu))
+    with cuda.convert_to("complex64"):
+        out = cuda.try_dedicated("ij,jk->ik", (a_gpu, b_gpu))
+
+边界 / 冻结：所有入口 fail-open（返回 ``None`` 或由上层改走通用路径），
+dtype 四类平权、绝不隐式降精度；``optimize`` 参数在拓扑入口只收不用（顺序由
+原生步表决定）；描述符/计划字节格式与原生代码逐字节对齐，改动须同步重建。
 """
 
 from __future__ import annotations
@@ -46,12 +82,43 @@ LAST_FAILURE: dict[str, object] = {"reason": "", "status": None}
 
 
 def _fail(reason: str, status=None):
+    """记录 CUDA 原生入口失败的原因与状态码，并统一返回 ``None``（fail-open）。
+
+    参数
+    ----
+    reason:
+        失败原因文本（写入 ``LAST_FAILURE['reason']``，供上层告警与报告）。
+    status:
+        原生返回码（通常为 4 = UNSUPPORTED；Python 侧校验失败为 ``None``）。
+
+    返回
+    ----
+    None
+        供 ``try_topology_apply`` / ``try_dedicated`` 直接 ``return _fail(...)``。
+    """
     LAST_FAILURE["reason"] = reason
     LAST_FAILURE["status"] = status
     return None
 
 
 def enabled() -> bool:
+    """CUDA 原生路径是否启用（读 ``PYQCD_EINSUM_KERNEL_CUDA``，缺省开启）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        环境变量去空白、小写后属于 ``0/false/off/no`` 时为 ``False``；未设或
+        其它值为 ``True``。
+
+    说明
+    ----
+    调用时读取环境变量；本函数只判总开关，不检查动态库或 CUDA 设备是否存在
+    （那些由各自尝试入口的 ``LAST_FAILURE`` 报告）。
+    """
     return os.environ.get(_DISABLE_ENV, '1').strip().lower() not in (
         '0', 'false', 'off', 'no')
 
@@ -69,6 +136,15 @@ def bypass_plan_gate():
     ``plan arena exceeds the measured CUDA dedicated budget (4219857152 >= 3221225472
     bytes)`` 判死、整组记 ``error``（59.5 s 才返回），而"tune 时每一格都要真跑"这条
     规则在 CPU 上已经生效——同一个遗漏在 GPU 上等于没修。
+
+    参数
+    ----
+    无。
+
+    产出 / 返回
+    ----------
+    上下文管理器：直接返回 ``_kernel_kupl.bypass_plan_gate()`` 生成的生成器
+    上下文管理器（共享同一计数器），因此嵌套与异常退出行为与 KUPL 侧一致。
     """
     from . import _kernel_kupl
 
@@ -76,7 +152,18 @@ def bypass_plan_gate():
 
 
 def plan_gate_bypassed() -> bool:
-    """当前是否处于"忽略预算门槛"的上下文（与 ``_kernel_kupl`` 共用同一标志）。"""
+    """当前是否处于"忽略预算门槛"的上下文（与 ``_kernel_kupl`` 共用同一标志）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        转发 ``_kernel_kupl.plan_gate_bypassed()`` 的布尔结果；``_plan_fallback_reason``
+        与 ``_api._attempt_kernel`` 都据此决定是否跳过预算拒绝。
+    """
     from . import _kernel_kupl
 
     return bool(_kernel_kupl.plan_gate_bypassed())
@@ -97,6 +184,15 @@ def bypass_negative_cache():
     返回的是同一个生成器上下文管理器，语义（嵌套计数的进入/退出、不碰环境变量、
     旁路期间不读也不写缓存）与 ``_kernel_kupl.bypass_negative_cache`` 完全一致；
     未进入旁路时本模块行为与改动前逐字相同。
+
+    参数
+    ----
+    无。
+
+    产出 / 返回
+    ----------
+    上下文管理器：直接返回 KUPL 侧同名生成器上下文管理器；不新建第二套
+    计数器，也不修改环境变量。
     """
     from . import _kernel_kupl
 
@@ -269,17 +365,57 @@ def _finish_probe(dtype: np.dtype, stage: str, detail: str,
 
 
 def topology_dtypes() -> tuple[np.dtype, ...]:
-    """契约内的 dtype（四类平权；只读，不触发探测）。"""
+    """契约内的 dtype（四类平权；只读，不触发探测）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    tuple[np.dtype, ...]
+        :data:`TOPOLOGY_DTYPES` 的固定顺序副本（complex128/complex64/float64/
+        float32）；不加载动态库、不探测。
+    """
     return TOPOLOGY_DTYPES
 
 
 def topology_enabled_dtypes() -> tuple[np.dtype, ...]:
-    """本进程**已实测通过**的 dtype（会按需探测，每 dtype 一次）。"""
+    """本进程**已实测通过**的 dtype（会按需探测，每 dtype 一次）。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    tuple[np.dtype, ...]
+        ``TOPOLOGY_DTYPES`` 中经 :func:`_topology_dtype_enabled` 判真的子集；
+        首次调用可能触发原生 2×2 探测，失败类型不会降级成其它 dtype。
+    """
     return tuple(dtype for dtype in TOPOLOGY_DTYPES
                  if _topology_dtype_enabled(dtype))
 
 
 def _topology_dtype_enabled(dtype: np.dtype) -> bool:
+    """该 dtype 是否可用 CUDA 拓扑入口（契约内且原生 2×2 实测已通过）。
+
+    参数
+    ----
+    dtype:
+        待查询的 numpy dtype 对象；契约外 dtype 直接判否、不触发探测。
+
+    返回
+    ----
+    bool
+        契约内且 ``_TOPOLOGY_DTYPE_SUPPORT`` 为真时为 ``True``；否则 ``False``。
+
+    说明
+    ----
+    第一次查询契约内 dtype 时在 ``_TOPOLOGY_PROBE_LOCK`` 内调 :func:`_probe_dtype`
+    并缓存结论；探测异常被兜底为 ``False`` 且仍写入一条 ``unrecorded`` 事实。
+    四类 dtype 完全平权，互不影响。
+    """
     if dtype not in TOPOLOGY_DTYPES:
         return False
     support = _TOPOLOGY_DTYPE_SUPPORT.get(dtype)
@@ -311,6 +447,18 @@ def probe_dtypes() -> dict[str, dict[str, object]]:
 
     顺序与 ``TOPOLOGY_DTYPES`` 一致（complex128 / complex64 / float64 / float32），
     ``--gpu-probe`` 因此能直接回答"四类 dtype 各自可用性"。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[str, dict[str, object]]
+        四个 dtype 名到探测事实的映射；字段含 ``dtype`` / ``ok`` / ``stage`` /
+        ``detail`` / ``max_abs_diff`` / ``tolerance`` / ``reference_max`` /
+        ``tolerance_relative`` / ``equation``。本函数绝不抛异常；没有事实可
+        引用时 stage 记 ``"unrecorded"``，不编造阶段。
     """
     report: dict[str, dict[str, object]] = {}
     for dtype in TOPOLOGY_DTYPES:
@@ -389,6 +537,25 @@ def _topology_dtype_reason(dtype: np.dtype) -> str | None:
 
 
 def _topology_key(subscripts: str, operands: Sequence[Any]) -> tuple[Any, ...]:
+    """CUDA 拓扑描述符缓存的键：``(去空白方程, 形状元组, dtype.str)``。
+
+    参数
+    ----
+    subscripts:
+        方程字符串（去空白后进键）。
+    operands:
+        操作数序列；只读 ``shape`` 与首个操作数 ``dtype``。
+
+    返回
+    ----
+    tuple[Any, ...]
+        不可变键；与 :func:`_topology_plan` 的缓存口径一致。CUDA 描述符不含
+        收缩顺序（顺序由原生步表决定），故键里没有 ``optimize``。
+
+    说明
+    ----
+    若方程/形状/dtype 任一变化即新键，避免把旧描述符用到不同结构上。
+    """
     return (
         ''.join(subscripts.split()),
         tuple(tuple(int(extent) for extent in operand.shape) for operand in operands),
@@ -513,6 +680,32 @@ def try_topology_apply(subscripts: Any, operands: Sequence[Any],
     "v2 通用执行器回落"这条路线可参数化。参数只为让 ``_api`` 对两个后端用同一个
     调用形状（否则 ``*_topology`` 会出现"一个吃、一个不吃"的签名分叉）。收下而
     不用，比假装它改变了什么更诚实；真要在 CUDA 上选次序，改的是步表生成端。
+
+    参数
+    ----
+    subscripts:
+        方程字符串（非字符串/被禁用时 fail closed）。
+    operands:
+        cupy 数组或 torch-CUDA 张量序列；必须同族、同 dtype、同设备。
+    out:
+        可选输出缓冲；本入口只接受 ``cupy.ndarray``（即使操作数为 torch-CUDA
+        张量，也须传入 cupy 缓冲），且要求 dtype 一致、C 连续、与操作数同设备。
+    offsets:
+        必须为 ``None``（cupy 视图 ``data.ptr`` 已含字节偏移）。
+    optimize:
+        为签名兼容保留，本入口不使用（见上）。
+
+    返回
+    ----
+    Any | None
+        成功返回原生输出（写 ``LAST_INFO['path']='cuda_topology'``），否则
+        返回 ``None`` 并把原因写进 :data:`LAST_FAILURE`（命中负缓存则标注
+        ``negative-cache hit``）。
+
+    异常
+    ----
+    本函数按契约**不抛异常**；所有原生/编码异常被捕获并转成 ``None``，
+    由上层决定报错或回落。
     """
     LAST_INFO.clear()
     if not enabled() or not isinstance(subscripts, str):
@@ -628,15 +821,45 @@ class convert_to:
     """
 
     def __init__(self, low):
+        """保存目标计算 dtype（进入上下文时才写入线程局部状态）。
+
+        参数
+        ----
+        low:
+            低精度计算 dtype（``np.dtype`` 可接受的形式），归一化为 ``np.dtype``。
+
+        说明
+        ----
+        这里只保存配置与占位 ``_previous``；不修改任何全局/线程状态。
+        """
         self.low = np.dtype(low)
         self._previous = None
 
     def __enter__(self):
+        """进入上下文：记录原线程局部值并把计算 dtype 设为 ``low``。
+
+        返回
+        ----
+        convert_to
+            实例自身，供 ``with ... as conv`` 使用。
+        """
         self._previous = getattr(_LOCAL, "convert_low", None)
         _LOCAL.convert_low = self.low
         return self
 
     def __exit__(self, *exc):
+        """退出上下文：恢复进入前的线程局部计算 dtype（异常路径同样恢复）。
+
+        参数
+        ----
+        *exc:
+            上下文协议传入的异常信息；不抑制任何异常。
+
+        返回
+        ----
+        bool
+            恒为 ``False``。
+        """
         _LOCAL.convert_low = self._previous
         return False
 
@@ -673,6 +896,16 @@ def dedicated_dtypes() -> tuple[np.dtype, ...]:
     是否齐备返回 bit 掩码，这里据此裁剪。缺符号的 dtype 不进白名单，
     ``try_dedicated`` 对它返回 ``None`` 并说明原因（fail open，回落通用路径）。
     库缺失或查询入口缺失时返回空元组 —— 此时本入口本来就不可用。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    tuple[np.dtype, ...]
+        原生能力掩码允许的 dtype 子集（顺序按 ``_DEDICATED_DECLARED_DTYPES``）；
+        首次调用才做库加载与查询，结果在进程内缓存（失败也缓存为空元组）。
     """
     global _dedicated_dtypes
     if _dedicated_dtypes is not None:
@@ -730,6 +963,21 @@ def _plan_fallback_reason(dtype: Any, stats: dict[str, int]) -> str | None:
 
 
 def _query_dedicated_dtypes() -> tuple[np.dtype, ...]:
+    """向原生查一次能力掩码，返回本机 dedicated 入口真正支持的 dtype 元组。
+
+    返回
+    ----
+    tuple[np.dtype, ...]
+        从 ``_DEDICATED_DECLARED_DTYPES`` 中按 ``qcd_cuda_dedicated_dtypes()``
+        返回的 bit 掩码裁剪出的 dtype；缺库/缺符号/查询失败时返回空元组。
+
+    说明
+    ----
+    先调用 ``_bind_host_cublas()`` 绑宿主自己的 libcublas，避免归档绝对
+    RUNPATH 拉进第二份；随后 ``ctypes.CDLL`` 打开原生库并设置查询函数签名
+    （无参、返回 int）。任何异常静默按"入口不可用"处理，不向调用方抛出。
+    结果由 :func:`dedicated_dtypes` 缓存，首次后才付这次加载代价。
+    """
     try:
         from ._native import _cuda_library_path
         from .cuda._program import _bind_host_cublas
@@ -756,6 +1004,19 @@ _ENTRY_LOCK = threading.Lock()
 
 
 def _function_dedicated():
+    """惰性加载并绑定 CUDA dedicated 入口符号 ``qcd_cuda_dedicated_apply``。
+
+    返回
+    ----
+    Any | None
+        成功时为已绑定 argtypes/restype 的 ctypes 函数；缺库/缺符号返回 ``None``
+        （并置 ``_failed_dedicated``，之后不再重试）。
+
+    说明
+    ----
+    锁内调用 :func:`_function_dedicated_locked`，双重检查保证加载/绑定只发生
+    一次；加载期间不阻塞已缓存的快速路径（先无锁读缓存）。
+    """
     global _entry_dedicated, _failed_dedicated
     if _entry_dedicated is not None or _failed_dedicated:
         return _entry_dedicated
@@ -764,6 +1025,19 @@ def _function_dedicated():
 
 
 def _function_dedicated_locked():
+    """在 ``_ENTRY_LOCK`` 持有下完成 dedicated 入口的加载、签名绑定与缓存。
+
+    返回
+    ----
+    Any | None
+        绑定好的 ctypes 入口函数；加载/查符号失败返回 ``None``。
+
+    说明
+    ----
+    调用方必须已持 ``_ENTRY_LOCK``。先 ``_bind_host_cublas()`` 再打开原生库，
+    取 ``qcd_cuda_dedicated_apply`` 并设置 7 个参数类型（含末尾 void* 上下文）
+    与 int 返回值；失败置 ``_failed_dedicated = True`` 静默回落。
+    """
     global _entry_dedicated, _failed_dedicated
     if _entry_dedicated is not None or _failed_dedicated:
         return _entry_dedicated
@@ -819,7 +1093,27 @@ def _function_fused_convert():
 
 
 def fused_c128_to_c64_gemm(a: Any, b: Any, c: Any, m: int, n: int, k: int) -> bool:
-    """C[M,N] c64 = A[M,K] c128 @ B[N,K]^T c128；成功返回 True，不支持 False。"""
+    """C[M,N] c64 = A[M,K] c128 @ B[N,K]^T c128；成功返回 True，不支持 False。
+
+    参数
+    ----
+    a / b / c:
+        设备张量（cupy 或 torch-CUDA）；``a``/``b`` 为 complex128 输入，
+        ``c`` 为 complex64 输出（行主序，按 ``_device_ptr`` 取设备指针）。
+    m / n / k:
+        GEMM 维度（均经 ``int()`` 传给原生，须非负且与张量布局相符）。
+
+    返回
+    ----
+    bool
+        原生调用返回 status==0 时为 ``True``；缺符号/旧归档、指针获取失败或
+        原生返回非 0 时一律 ``False``（调用方回落通用路径，绝不抛异常）。
+
+    说明
+    ----
+    该融合核在 shared 内边读 c128 边窄化，省掉整份 c64 转换副本（``mixed``
+    的 GPU 输入主导首步使用）；入口加载为幂等单次，可从旧归档缺失静默回落。
+    """
     entry = _function_fused_convert()
     if entry is None:
         return False
@@ -866,7 +1160,27 @@ def _function_batched_basis():
 
 def batched_basis_c128_contract(a: Any, b: Any, c: Any, batch: int, m: int,
                                 n: int, k: int) -> bool:
-    """C[n,batch,m] = A[batch,m,k] @ B[n,batch,k]^T（均 c128）；成功 True。"""
+    """C[n,batch,m] = A[batch,m,k] @ B[n,batch,k]^T（均 c128）；成功 True。
+
+    参数
+    ----
+    a / b / c:
+        complex128 设备张量；``a`` 形状 ``(batch, m, k)``、``b`` 形状
+        ``(n, batch, k)``、``c`` 形状 ``(n, batch, m)``（行主序）。
+    batch / m / n / k:
+        各轴尺寸（``int()`` 后下发）。
+
+    返回
+    ----
+    bool
+        原生 status==0 返回 ``True``；缺符号/指针异常/非 0 返回 ``False``，
+        调用方据此回退原路径。
+
+    说明
+    ----
+    面向格点 QCD 色基顶点收缩（如 ``zyxcd,nzyxd->nzyxc``）的批处理小矩阵乘；
+    不符形状或非 CUDA 后端不会进入本入口（由 ``_mixed`` 侧预判）。
+    """
     entry = _function_batched_basis()
     if entry is None:
         return False
@@ -913,7 +1227,27 @@ def _function_inner_contract():
 
 def inner_c128_contract(a: Any, b: Any, c: Any, rows_a: int, rows_b: int,
                         k: int) -> bool:
-    """C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T（c128 row-major）；成功 True。"""
+    """C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T（c128 row-major）；成功 True。
+
+    参数
+    ----
+    a / b / c:
+        complex128 设备张量；``a`` 形状 ``(rows_a, k)``、``b`` 形状
+        ``(rows_b, k)``、``c`` 形状 ``(rows_a, rows_b)``。
+    rows_a / rows_b / k:
+        矩阵维度（``int()`` 下发；须与张量实际布局一致）。
+
+    返回
+    ----
+    bool
+        status==0 为 ``True``；缺符号/异常/非 0 为 ``False``（fail-open，
+        调用方保持回落路径）。
+
+    说明
+    ----
+    面向 GPU 小输出重叠内积（如 ``nzyxc,mzyxc->nm``）的 8×8 tile 内积核；
+    只处理双精度复数布局，是否进入由调用方形状预判。
+    """
     entry = _function_inner_contract()
     if entry is None:
         return False
@@ -964,6 +1298,29 @@ def try_dedicated(subscripts: Any, operands: Sequence[Any], out: Any = None,
     在 :func:`convert_to` 上下文里（``mixed`` 的低精度段）：操作数仍是双精度，原生
     按 ``plan_dtype``（c64/f32）规划与执行，并在 pack 时逐元素窄化；返回值写回源
     dtype。见 ``_CONVERT_DTYPE_IDS``。
+
+    参数
+    ----
+    subscripts:
+        方程字符串；非字符串/被禁用 fail closed 返回 ``None``。
+    operands:
+        cupy 数组或 torch-CUDA 张量序列（同族同 dtype 同设备），可处于
+        :func:`convert_to` 上下文内以启用 pack 期窄化。
+    out:
+        可选输出缓冲（cupy 或 torch 张量）；形状/dtype/连续性由原生校验。
+    optimize:
+        规划器取值，默认 ``"auto"``（在 auto/greedy 等候选间按步表 FLOPs
+        择优）；与 KUPL 侧共享步表编码与缓存口径。
+
+    返回
+    ----
+    Any | None
+        成功返回结果数组（写 ``LAST_INFO``）；``None`` 表示未执行（写
+        :data:`LAST_FAILURE`，调用方回落通用路径），不抛异常。
+
+    异常
+    ----
+    本函数按契约**不抛异常**；原生/编码/设备校验异常均捕获为失败原因。
     """
     LAST_INFO.clear()
     if not enabled() or not isinstance(subscripts, str):

@@ -1,8 +1,30 @@
 """拓扑步表生成器的共享层：语料枚举、路径求解与角色形状约定。
 
+定位与职责
+----------
+``topology_steps_gen.py``（以及未来的表生成器）需要同一套上游输入：
+1) 按固定顺序读取 8638 条语料方程；
+2) 用统一形状源（:data:`ROLE_SHAPES`）给每个标签绑定轴长；
+3) 在该形状上跑同一路径优化器（生成期固定 ``auto``），把路径映射成
+   各后端需要的槽位/池位置表示。
+本模块收拢这三段，两个后端只保留输出格式层（KUPL ``.inc`` 字节码步表、
+CUDA ``.h`` 活表位置对）。
+
 KUPL 与 CUDA 两张表的**输出格式**完全不同（``.inc`` 字节码步表 vs ``.h`` 活表
 位置对），但它们吃同一份语料、用同一套路径求解。本模块收这两段；两个后端只剩
 格式层，见 :mod:`pyqcd.einsum.topology_steps_gen`。
+
+核心公开 API
+------------
+* :func:`equations` —— 按文件顺序返回语料方程列表（去重前）。
+* :func:`parse` —— 把单条方程拆成 ``(输入项列表, 输出项字符串)``。
+* :func:`role_name` / :func:`role_shape` / :func:`role_sizes` —— 角色名归一、
+  规范形状查询与标签尺寸绑定。
+* :func:`solve_path` —— 在绑定尺寸上规划路径，并返回每步的池位置/槽位/项。
+* :func:`solve_pairs` —— CUDA 口径：各步两个存活表位置的无序（升序）对。
+* 常量：:data:`MAX_KERNELS`（8638）、:data:`DEFAULT_SHAPE_SOURCE`（``"roles"``）、
+  :data:`KUPL_OPTIMIZE` / :data:`CUDA_OPTIMIZE`（均 ``"auto"``）、
+  :data:`ROLE_SHAPES`（四类角色规范形状）。
 
 形状源**只有一个**：:data:`ROLE_SHAPES`（用户硬性约定，见下），默认
 ``shape_source="roles"``、由 :func:`role_sizes` 落地，**整个** 8638 条语料都走它。
@@ -56,6 +78,43 @@ KUPL 与 CUDA 两张表的**输出格式**完全不同（``.inc`` 字节码步�
 cblas 调用约定），CUDA ``.h`` 是 ``int8`` 活表位置对（只有顺序，由参数化执行器在
 运行期展开 cuBLAS）。粒度不同，任何"从一张表推出另一张"的想法都不成立；能复用的
 只有本模块的"语料枚举 + 路径求解"上游，格式层必须各写各的。
+
+数据流与依赖
+------------
+生成器入口（开发期脚本，不在运行期热路径）导入本模块；:func:`equations` 惰性
+导入测试包里的 ``_parse_equations`` 作为语料唯一解析实现（因此运行期
+``import pyqcd.einsum`` 不会拉起测试包）；:func:`solve_path` 调用
+``pyqcd.einsum.contract_path(..., shapes=True, optimize=optimize)`` 得到路径后，
+把每步映射为槽位信息；下游 ``topology_steps_gen`` 再把槽位/池位置写成各后端格式。
+
+约定与边界
+----------
+* 所有标签必须由 :func:`role_sizes` 绑定；:func:`solve_path` 的 ``sizes`` 为必填，
+  缺任何标签会抛 ``AssertionError``（带方程与缺失标签名），**没有**静默退回等长
+  形状的兜底分支（该分支已随 ``--shape-source uniform`` 删除）；
+* 生成期 ``optimize`` 缺省为 ``"auto"``，但 ``solve_path`` 不做名字面校验，调用方
+  传任意 ``contract_path`` 支持的优化器都会透传；
+* :func:`solve_path` 只支持二元步骤；遇到一元规划（如 1 个操作数）会在
+  ``len(inds) != 2`` 处抛 ``AssertionError("... unary planner step is unsupported")``；
+* 规划器结果与"池镜像"不一致（说明路径与方程不同步）会以 ``AssertionError``
+  中止；最终池不是 ``[out]`` 也抛 ``AssertionError``；
+* :func:`role_sizes` 对不同角色共享同一标签时要求绑定的长度一致，否则
+  ``ValueError``（不猜）；``peram`` 项轴数必须等于其规范形状维数（4），否则
+  ``ValueError``；
+* 本模块无缓存/无全局可变状态（语料每次调用重新枚举，生成期可接受）。
+
+最小使用示例（仅文档）
+----------------------
+>>> from pyqcd.einsum._topology_gen_common import parse, role_name, role_sizes, ROLE_SHAPES
+>>> parse("ij,jk->ik")
+(['ij', 'jk'], 'ik')
+>>> role_name("C * gamma_BH"), ROLE_SHAPES[role_name("gamma")]
+('gamma', (4, 4))
+>>> sizes = role_sizes(["ab", "ac"], ["gamma", "gamma"])
+>>> sizes
+{'a': 4, 'b': 4, 'c': 4}
+>>> role_sizes(["abcd"], ["peram_u"])
+{'a': 4, 'b': 4, 'c': 100, 'd': 100}
 """
 
 from __future__ import annotations
@@ -91,6 +150,26 @@ _ROLE_PREFIXES = ("peram", "gamma", "VDV", "VVV")
 def equations(include_momentum: bool = True) -> list[str]:
     """按文件顺序返回语料方程（去重前）。
 
+    参数
+    ----
+    include_momentum:
+        是否包含带动量标签的附录形态方程（原样传给
+        ``_parse_equations``；缺省 ``True`` 即全语料）。
+
+    返回
+    ----
+    list[str]:
+        语料方程字符串列表（顺序与源文件一致，可能含重复；由调用方去重/
+        计数）。
+
+    异常
+    -------
+    ImportError:
+        运行环境中无 ``pyqcd.testing`` 测试包（语料解析器位于该包内）；
+        生成器是开发期工具，这是允许的依赖方向。
+
+    备注
+    ----
     委托测试包的 ``_parse_equations``：那是本库语料解析的**唯一**实现，另写一份
     必然与 ``_wick_tasklist`` 和两张表漂移。惰性 import —— 生成器是开发期工具，
     正常 ``import pyqcd.einsum`` 不会把测试包拖进来。
@@ -101,7 +180,24 @@ def equations(include_momentum: bool = True) -> list[str]:
 
 
 def parse(equation: str) -> tuple[list[str], str]:
-    """方程 → (操作数项列表, 输出项)。"""
+    """把单条方程拆成输入项列表与输出项字符串。
+
+    参数
+    ----
+    equation:
+        形如 ``"ij,jk->ik"`` 的完整方程；必须恰有一个 ``->``（本函数只按一次
+        ``split`` 解包，缺少/多个 ``->`` 会抛 ``ValueError``）。
+
+    返回
+    ----
+    tuple[list[str], str]:
+        ``(左侧逗号分隔的项列表, 右侧输出项)``；项内字符保持原样（空白不会
+        在此处清理，语料本身不含空白）。
+
+    备注
+    ----
+    仅做最朴素的切分，不做合法性校验；重方程/带空格输入由调用方保证。
+    """
     lhs, rhs = equation.split("->")
     return lhs.split(","), rhs
 
@@ -113,25 +209,61 @@ def solve_path(equation: str,
                *,
                optimize: str = CUDA_OPTIMIZE,
                ) -> tuple[list[dict[str, Any]], list[str], str]:
-    """镜像一次收缩，返回每步的两侧项、输出项与源槽位。
+    """在绑定好尺寸的方程上规划路径，返回每步的槽位信息、项列表与输出。
 
-    ``sizes`` **必须**给出每个 label 的长度，收缩序就在该形状上定型
-    （调用方传 :func:`role_sizes` 的结果，即 ``ROLE_SHAPES`` 口径）。
-    早先还有一条"``sizes`` 缺省时退回等长探针"的分支，已随
-    ``--shape-source uniform`` 一起**删除**：探针形状与生产形状的收缩序没有可比性，
-    静默兜底只会让"忘记绑定 roles"变成看不见的行为。
+    参数
+    ----
+    equation:
+        完整方程字符串（与 :func:`parse` 同格式）。
+    sizes:
+        标签 -> 轴长的完整映射（必填；通常来自 :func:`role_sizes`）。缺少任一
+        标签会以 ``AssertionError`` 报错，不会退回等长探针形状。
+    optimize:
+        生成期优化器名，缺省 :data:`CUDA_OPTIMIZE`（``"auto"``）；原样传给
+        ``contract_path``。
 
-    每步的键：
+    返回
+    ----
+    tuple[list[dict[str, Any]], list[str], str]:
+        ``(steps, terms, out)``：
 
-    * ``pool``：本步两个操作数在**当前池**里的位置（``contraction_list`` 的
-      ``inds`` 原值，池每步删旧项、末尾追加新项）；CUDA 表要的就是这个；
-    * ``a_src``/``b_src``/``dst``：KUPL 的槽位口径——非负数表示原始操作数下标，
-      负数表示中间槽 ``-1-slot``，``dst=-1`` 表示最终输出缓冲区；
-    * ``left``/``right``/``out``：该步等价 einsum 的三段项。
+        * ``terms``：方程输入项列表（顺序同方程）；
+        * ``out``：输出项字符串；
+        * ``steps``：每步记录字典，键为：
 
-    ``optimize`` 缺省取 :data:`CUDA_OPTIMIZE`（两个后端生成侧统一为 ``"auto"``）。
-    这只是**生成期**的取值，用户侧 ``optimize`` 的可写集合是 7 个叶子、
-    不含 ``auto``（见模块文档）。
+          - ``"pool"``：``(i, j)``，本步两个操作数在**当前池**中的位置
+            （``contraction_list`` 的 ``inds`` 原值；池每步删旧项、末尾追加
+            新项）；CUDA 表要的就是这个；
+          - ``"a_src"``/``"b_src"``：KUPL 槽位口径——非负数是原始操作数下标，
+            负数是中间槽 ``-1-slot``；
+          - ``"dst"``：本步结果存放槽；非最后一步为从 0 递增的新中间槽号，
+            最后一步固定 ``-1``（最终输出缓冲区）；
+          - ``"left"``/``"right"``/``"out"``：该步等价 einsum 的三段项。
+
+    异常
+    -------
+    AssertionError:
+        ``sizes`` 缺标签（消息带方程与标签名）；某步规划器给出非二元步骤
+        （unary planner step is unsupported）；池镜像项与规划器方程不一致；
+        最终池不等于 ``[out]``。
+    ValueError:
+        方程解析/路径规划内部错误（由 ``contract_path`` 抛出）。
+
+    流程细节
+    --------
+    1. 把每个 term 的每个字符按 ``sizes`` 换成轴长元组，调
+       ``contract_path(equation, *shapes, shapes=True, optimize=optimize)``；
+    2. 用两个与输入等长的并行列表 ``pool_terms``（项字符串）与 ``pool_slots``
+       （槽位编号，初始为 ``0..n-1``）镜像当前存活操作数；
+    3. 对每个规划步骤：校验 ``len(inds)==2``；取 ``einsum_str`` 的左右项与输出
+       并校验池中对应项一致；读/删除旧槽位；分配新槽位（最后一步 ``-1``）；
+       追加新项与新槽位（新槽位编码为 ``-1-dst``）；
+    4. 校验终态池只剩输出项。
+
+    备注
+    ----
+    ``optimize`` 只是**生成期**的取值，用户侧 ``optimize`` 的可写集合是 7 个
+    叶子、不含 ``auto``（见模块文档）。
     """
     terms, out = parse(equation)
     try:
@@ -140,8 +272,10 @@ def solve_path(equation: str,
         raise AssertionError(
             f"{equation}: label {missing.args[0]!r} has no size; "
             f"the corpus roles must bind every label") from None
+    # 规划器只看各轴相对长度；shapes=True 表示传入的是形状元组而非数组。
     _, info = contract_path(equation, *shapes, shapes=True, optimize=optimize)
 
+    # 池镜像：pool_terms[i] 是当前第 i 个存活操作数的项，pool_slots[i] 是其槽位。
     pool_terms = list(terms)
     pool_slots = list(range(len(terms)))
     next_slot = 0
@@ -153,9 +287,11 @@ def solve_path(equation: str,
         tmp = left.split(",")
         if len(inds) != 2:
             raise AssertionError(f"{equation}: unary planner step is unsupported")
+        # 规划器给出的项顺序必须与 inds 顺序下的池镜像一致（防不同步）。
         if [pool_terms[index] for index in inds] != tmp:
             raise AssertionError(f"{equation}: pool mirror disagrees with the planner step")
         a_slot, b_slot = pool_slots[inds[0]], pool_slots[inds[1]]
+        # 降序删除旧池项（否则小下标先删会让大下标左移）。
         for index in sorted(inds, reverse=True):
             del pool_terms[index]
             del pool_slots[index]
@@ -168,6 +304,7 @@ def solve_path(equation: str,
                       "a_src": a_slot, "b_src": b_slot, "dst": dst})
         pool_terms.append(result)
         # 中间槽在 KUPL 的步表里编码成 -1-slot：非负数一律表示操作数下标。
+        # 最后一步 dst=-1 时该表达式给出 0，但循环已结束、该槽位不会被消费。
         pool_slots.append(-1 - dst)
     if pool_terms != [out]:
         raise AssertionError(f"{equation}: the path does not end on the equation output")
@@ -179,12 +316,29 @@ def solve_pairs(equation: str,
                 *,
                 optimize: str = CUDA_OPTIMIZE,
                 ) -> tuple[tuple[int, int], ...]:
-    """CUDA 表口径：每步两个活表位置的无序对（升序）。
+    """CUDA 表口径：返回每步两个存活表位置的无序对（升序）。
 
-    与 :func:`solve_path` 的 ``pool`` 同源，只是收成 ``(min, max)``——C++ 侧
-    ``kQcdTopoOrderN[]`` 就是这种对，去重后按字典序聚合。
+    参数
+    ----
+    equation:
+        完整方程字符串。
+    sizes:
+        标签 -> 轴长映射（必填，``ROLE_SHAPES`` 口径；等长探针分支已删除）。
+    optimize:
+        生成期优化器（缺省 :data:`CUDA_OPTIMIZE`）。
 
-    ``sizes`` 必填（``ROLE_SHAPES`` 口径）；等长探针分支已删除。
+    返回
+    ----
+    tuple[tuple[int, int], ...]:
+        每步 ``(min(pool_i, pool_j), max(pool_i, pool_j))`` 的元组；与
+        :func:`solve_path` 的 ``pool`` 同源，只是收成无序对——C++ 侧
+        ``kQcdTopoOrderN[]`` 就是这种对，去重后按字典序聚合。
+
+    异常
+    -------
+    AssertionError:
+        :func:`solve_path` 的断言失败，或步数不等于 ``len(terms)-1``
+        （路径未完整收缩所有输入）。
     """
     steps, terms, _out = solve_path(equation, sizes, optimize=optimize)
     if len(steps) != len(terms) - 1:
@@ -193,7 +347,30 @@ def solve_pairs(equation: str,
 
 
 def role_name(role: str) -> str:
-    """角色名归一：去空白与 ``C *`` 前缀（``C * gamma_BH`` → ``gamma``）。"""
+    """把角色字符串归一到四类规范前缀名。
+
+    参数
+    ----
+    role:
+        角色名/表达式，如 ``"peram_u"``、``"C * gamma_BH"``、``"VDV"``、
+        ``"VVV_sink"``。
+
+    返回
+    ----
+    str:
+        去掉全部空白与 ``"C*"`` 前缀后，按 :data:`_ROLE_PREFIXES` 顺序匹配
+        得到的 ``"peram"``/``"gamma"``/``"VDV"``/``"VVV"`` 之一。
+
+    异常
+    -------
+    ValueError:
+        不属于任何已知角色前缀（前缀区分大小写，仅接受上述四种）。
+
+    备注
+    ----
+    ``role.replace(" ", "")`` 顺带允许 ``"C * gamma"`` 这类带空格的乘法前缀
+    写法；剥离前缀后只返回规范名，不保留后缀。
+    """
     text = role.replace(" ", "")
     if text.startswith("C*"):
         text = text[2:]
@@ -206,7 +383,24 @@ def role_name(role: str) -> str:
 
 
 def role_shape(role: str) -> tuple[int, ...]:
-    """角色的规范形状（:data:`ROLE_SHAPES`）。"""
+    """返回角色的规范形状（查 :data:`ROLE_SHAPES`）。
+
+    参数
+    ----
+    role:
+        角色字符串（先经 :func:`role_name` 归一）。
+
+    返回
+    ----
+    tuple[int, ...]:
+        ``peram=(4,4,100,100)``、``gamma=(4,4)``、``VDV=(100,100)``、
+        ``VVV=(100,100,100,100)``。
+
+    异常
+    -------
+    ValueError:
+        未知角色（由 :func:`role_name` 抛出）。
+    """
     return ROLE_SHAPES[role_name(role)]
 
 
@@ -226,14 +420,42 @@ def role_sizes(terms: Sequence[str], roles: Sequence[str]) -> dict[str, int]:
     3. 同一 label 被钉成两个不同长度、或 ``peram`` 的轴数不是 4（语料形态变了）
        即报错——不猜。
 
-    返回的 ``sizes`` 供 ``contract_path(..., shapes=True)`` 定型收缩序：序只取决于
-    各轴长**相对**大小，因此这张表就是步表排序的唯一依据。
+    参数
+    ----
+    terms:
+        各操作数的索引项字符串序列（与 ``roles`` 等长）。
+    roles:
+        与 ``terms`` 一一对应的角色名（允许 ``"peram_u"``/``"C * gamma_*"``
+        形态；只有 ``role.startswith("peram")`` 判断按原始字符串，其余经
+        :func:`role_shape` → :func:`role_name` 归一）。
+
+    返回
+    ----
+    dict[str, int]:
+        ``label -> 轴长`` 的完整映射（去重后），供
+        ``contract_path(..., shapes=True)`` 定型收缩序：序只取决于各轴长
+        **相对**大小，因此这张表就是步表排序的唯一依据。
+
+    异常
+    -------
+    ValueError:
+        ``len(terms) != len(roles)``；小张量角色的规范形状并非各轴等长；
+        ``peram`` 项轴数与其规范维数不符；同一 label 被不同角色/位置绑定为
+        不同长度；未知角色名。
+
+    备注
+    ----
+    第 1 类角色（非 ``peram``）按"每个标签都取形状第 0 轴长度"绑定，这等价于
+    其规范形状各轴同长的要求（若未来改成异形小张量会在此直接报错，而不是悄悄
+    错绑）。第 2 类 ``peram`` 才按位置逐个标签绑定。
     """
     if len(terms) != len(roles):
         raise ValueError(f"{len(roles)} roles for {len(terms)} operands")
     sizes: dict[str, int] = {}
 
     def bind(label: str, extent: int, role: str) -> None:
+        """把 ``label`` 绑定到 ``extent``；已在别的角色绑定为不同长度则抛 ``ValueError``。"""
+        # setdefault 只在首次出现时设置；后续出现必须给同一长度（否则不猜）。
         known = sizes.setdefault(label, extent)
         if known != extent:
             raise ValueError(

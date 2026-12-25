@@ -85,6 +85,36 @@ O(incidence) 的判定：
   当成等价；
 * 不做代数化简（如把 ``ij,jk->ik`` 合并成矩阵乘），那是改变计划的范畴；
 * 映射完全由**符号层面**推导，不需要知道张量形状。
+
+API / 数据流速览
+----------------
+* :class:`Equivalence`（frozen dataclass）是唯一的结果载体：
+  ``equation`` + ``operand_order`` + ``operand_permutations`` +
+  ``output_permutation`` + ``description`` + ``kind``；:meth:`Equivalence.as_dict`
+  给出 JSON/报告友好的列表形式。
+* :func:`normalize_equation` 是热路径入口（默认走语料索引 + 构造式同构，
+  结果按原始方程字符串缓存；含 ``probe=`` 或非字符串时绕过缓存）。返回
+  ``None`` 表示没有可用映射，调用方照旧运行。
+* :func:`find_equivalents` 给人工/工具列出结构规范样式与语料命中写法；
+  :func:`explain` 给 ``verify_specialized`` / CLI 输出完整报告（不读开关，
+  关闭时附 ``disabled=True``）。
+* 内部流程：:func:`_split` 去空白并校验 → :class:`_Shape` 算桶键/轴序指纹 →
+  :func:`_index` / :func:`_census` 分桶 → :func:`_match` 构造
+  ``(操作数双射, 标签双射)`` → :func:`_build` 合成三字段并做符号回放自检 →
+  :func:`_select_mapping` 零代价优先排序。所有缓存由 :class:`._cache.LRUCache`
+  管理（``equivalence.normalize`` 等），本模块自身不加锁。
+
+最小示例::
+
+    from pyqcd.einsum import _equivalence as eq
+    mapping = eq.normalize_equation("ac,em->")
+    if mapping is not None:
+        print(mapping.equation, mapping.operand_order, mapping.operand_permutations)
+    print(eq.explain("ac,em->"))       # 报告：是否改写、改写内容、张量调整
+
+边界：只做"纯重排"等价（位置 / 操作数轴序 / 输出轴序及其复合），不做代数化简、
+不改数值约定；开关关闭只影响查询报告与自动施加入口，不影响 ``contract()`` 的
+其他执行路径。
 """
 
 from __future__ import annotations
@@ -176,6 +206,22 @@ def enabled() -> bool:
     """等价映射是否启用（默认开启，``PYQCD_EINSUM_EQUIVALENCE=0`` 关闭）。
 
     在**调用时**读环境变量（不在 import 时求值），因此同进程内改环境变量即时生效。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    bool
+        环境变量 ``PYQCD_EINSUM_EQUIVALENCE`` 去空白、小写后不属于
+        ``0/false/off/no`` 时为 ``True``；缺省为 ``True``。
+
+    说明
+    ----
+    这是硬闸：关闭时 :func:`normalize_equation` 直接返回 ``None`` 且零缓存读写，
+    :func:`find_equivalents` 返回 ``[]``；:func:`explain` 不读此开关，只在报告里
+    标注 ``disabled``。
     """
     return os.environ.get(EQUIVALENCE_ENV, "1").strip().lower() not in (
         "0", "false", "off", "no")
@@ -193,6 +239,17 @@ def as_equivalence_enabled(value: bool | None = None) -> bool:
     于是"闸关了"表现为干净的不施加，而不是靠下游返回 ``None`` 偶然兜住。两层问的
     不是同一件事（"要不要自动施加" vs "本层是否存在"）：本层关掉时
     :func:`normalize_equation` 只会给 ``None``，硬压过去也只是白跑一次。
+
+    参数
+    ----
+    value:
+        调用方显式传入的三态值；``None`` 表示未指定，读取环境变量。
+
+    返回
+    ----
+    bool
+        显式值按 ``bool(value)``；``None`` 时读 ``PYQCD_EINSUM_AS_EQUIVALENCE``
+        （缺省开启，``0/false/off/no`` 关闭）。
     """
     if value is not None:
         return bool(value)
@@ -241,6 +298,26 @@ class Equivalence:
     kind: str = ""
 
     def as_dict(self) -> dict[str, Any]:
+        """把映射转成 JSON / 报告友好的字典（把元组字段展开成列表）。
+
+        参数
+        ----
+        无。
+
+        返回
+        ----
+        dict[str, Any]
+            含键 ``equation`` / ``operand_order`` / ``operand_permutations`` /
+            ``output_permutation`` / ``description`` / ``kind``。``operand_order``
+            与 ``output_permutation`` 为 ``None`` 或 ``list[int]``；``operand_
+            permutations`` 为 ``None`` 或逐项 ``None``/``list[int]`` 的列表。
+            本函数不改变映射本体（dataclass 为 frozen）。
+
+        说明
+        ----
+        ``operand_permutations`` 为空元组时输出 ``None``（与旧版报告 schema 对齐）；
+        其余字段原样透传，不做额外推导。
+        """
         return {
             "equation": self.equation,
             "operand_order": (None if self.operand_order is None
@@ -349,10 +426,39 @@ class _Shape:
     __slots__ = ("terms", "out", "sig", "classes", "key", "pairs", "axis_key")
 
     def __init__(self, terms: Sequence[Sequence[str]], out: Sequence[str]) -> None:
+        """由已解析的指标段计算结构描述（一次遍历得到全部不变量）。
+
+        参数
+        ----
+        terms:
+            各操作数的指标序列（每个元素是标签字符序列，可含重复标签）。
+        out:
+            输出段指标序列；必须已由 :func:`_split` 校验过无重复。
+
+        返回
+        ----
+        None（实例本身通过 ``__slots__`` 保存 ``terms`` / ``out`` / ``sig`` /
+        ``classes`` / ``key`` / ``pairs`` / ``axis_key``）。
+
+        说明
+        ----
+        1. 冻结 ``terms`` / ``out`` 为元组；
+        2. 调 :func:`_census` 得每个标签出现重数与标签对共现计数；
+        3. 把每标签的共现计数按伙伴归桶，算出 ``sig``（重数、是否在输出、
+           零共现伙伴数、非零共现重数多重集）；
+        4. 由操作数内各标签 ``sig`` 算 ``classes``，并哈希出字母/次序无关的
+           ``key``；
+        5. ``axis_key`` 保留轴序敏感指纹用于"零代价映射"预筛。
+
+        不变量：``key`` 对字母改名、操作数次序、操作数内轴序、输出轴序均不变；
+        ``axis_key`` 对操作数内轴序与输出轴序敏感。复杂度 O(incidence + Σ Σ|term|²)。
+        """
         self.terms = tuple(tuple(term) for term in terms)
         self.out = tuple(out)
         output = set(self.out)
         degree, pairs = _census(self.terms)
+        # partners[label] 收集该标签**有非零共现**的每个伙伴的共现重数；
+        # 用 len(...) 即得非零伙伴数，用 total-1-len 即得零共现伙伴数。
         partners: dict[str, list[int]] = {}
         for (left, _right), count in pairs.items():
             bucket = partners.get(left)
@@ -362,17 +468,22 @@ class _Shape:
                 bucket.append(count)
         total = len(degree)
         self.pairs = pairs
+        # 每个标签的结构签名：(出现重数, 是否在输出, 零共现伙伴数, 非零共现多重集)。
+        # 这里天然对字母名与整体次序不敏感，是桶键与剪枝的共同基石。
         self.sig = {
             label: (count,
                     1 if label in output else 0,
                     total - 1 - len(partners.get(label) or ()),
                     tuple(sorted(partners.get(label) or ())))
             for label, count in degree.items()}
+        # 操作数类只由 (秩, 内部标签签名多重集) 决定，因此对操作数内轴序不敏感。
         self.classes = tuple(
             (len(term), tuple(sorted(self.sig[label] for label in term)))
             for term in self.terms)
+        # 结构键取哈希整数以节省索引内存；碰撞由后续构造式同构 + 符号回放兜住。
         self.key = hash((tuple(sorted(self.classes)),
                          tuple(sorted(self.sig[label] for label in self.out))))
+        # 零代价筛选指纹：操作数内轴序与输出轴序均保留，故比 self.sig 更"严"。
         self.axis_key = (
             tuple(sorted(tuple(self.sig[label] for label in term)
                          for term in self.terms)),
@@ -457,6 +568,21 @@ def _match(target: _Shape, query: _Shape,
         return available
 
     def consistent(query_label: str, target_label: str) -> bool:
+        """新增标签配对是否与已有部分映射的共现计数相容（剪枝必要条件）。
+
+        参数
+        ----
+        query_label:
+            query 侧待配对标签。
+        target_label:
+            target 侧候选标签。
+
+        返回
+        ----
+        bool
+            对 ``sigma`` 中每个已配对的 ``(other_query, other_target)``，两组
+            标签在各自方程里的共现次数都相等时为 ``True``；否则 ``False``。
+        """
         for other_query, other_target in sigma.items():
             if (query.pairs.get((query_label, other_query), 0)
                     != target.pairs.get((target_label, other_target), 0)):
@@ -464,6 +590,22 @@ def _match(target: _Shape, query: _Shape,
         return True
 
     def options(query_index: int, target_index: int) -> tuple[tuple[str, str], ...]:
+        """枚举把 query 操作数标签映射到 target 操作数标签的可行配对元组。
+
+        参数
+        ----
+        query_index:
+            已按 ``order`` 选中的 query 操作数下标。
+        target_index:
+            候选 target 操作数下标。
+
+        返回
+        ----
+        tuple[tuple[str, str], ...]
+            每个元素是一组可行 ``(query_label, target_label)`` 配对（仅含当前
+            未映射的自由标签），已由已映射标签的重数与自由标签的签名/重数过滤；
+            受 ``_MAX_LABEL_OPTIONS`` 上限截断，并按"同名对最多"排序。
+        """
         query_counts = Counter(query.terms[query_index])
         target_counts = Counter(target.terms[target_index])
         for query_label, count in query_counts.items():
@@ -493,6 +635,25 @@ def _match(target: _Shape, query: _Shape,
         return tuple(found)
 
     def search(depth: int) -> tuple[dict[int, int], dict[str, str]] | None:
+        """回溯搜索第 ``depth`` 个 query 操作数的目标配对与标签双射。
+
+        参数
+        ----
+        depth:
+            当前已处理到的 ``order`` 位置（递归深度）。
+
+        返回
+        ----
+        tuple[dict[int, int], dict[str, str]] | None
+            成功时返回 ``(pi, sigma)``：``pi`` 为 query→target 操作数双射，
+            ``sigma`` 为 query→target 标签双射，且通过输出段必要条件；回溯
+            节点数超过 ``budget`` 或找不到同构时返回 ``None``（只漏判不误判）。
+
+        说明
+        ----
+        每层按 :func:`options` 生成的配对尝试；已用 target 下标集合 ``used``
+        与 ``sigma``/``reverse`` 保证双射；失败时回滚局部新增配对。
+        """
         nonlocal nodes
         nodes += 1
         if nodes > budget:
@@ -908,10 +1069,13 @@ def _normalize(equation: str, probe: Any,
     if probe is None:
         from . import _specialize
 
+        # 先确认是否已命中语料：已命中就无需改写，直接给 identity 映射。
         if _specialize.match(equation, use=use) is not None:
             return Equivalence(equation=equation,
                                description="无需改写：本身已命中",
                                kind="identity")
+        # 未命中：按结构桶取候选。桶内同时含结构同构但排布不同的语料条目，
+        # 排序只影响"挑哪条改写"（对齐度优先、序号兜底），不影响正确性。
         query = _Shape(query_terms, query_out)
         entries = _index().get(query.key, ())
         if len(entries) > 1:
@@ -921,6 +1085,7 @@ def _normalize(equation: str, probe: Any,
                 item[0]))
         return _select_mapping(entries, query_terms, query_out, query)
 
+    # 显式 probe 路径：先测原方程，再按有界候选枚举（不查语料索引）。
     try:
         if probe(equation):
             return Equivalence(equation=equation,
@@ -973,6 +1138,29 @@ def normalize_equation(equation: str,
 
     关闭（``PYQCD_EINSUM_EQUIVALENCE=0``）时直接返回 ``None``：零查询、零枚举、
     **也零缓存读写**——统计不因这个被关掉的入口而变动。
+
+    参数
+    ----
+    equation:
+        待改写方程字符串；非字符串返回 ``None``（不抛异常）。
+    probe:
+        可选自定义目标判定 ``callable(equation) -> bool``；非 ``None`` 时跳过
+        语料索引/结果缓存，走有界改写枚举。
+    use:
+        缓存总开关三态覆盖（``None`` 跟随 ``PYQCD_EINSUM_CACHE``，缺省开启）；
+        ``False`` 时本次既不读也不写 ``equivalence.normalize`` 缓存，但映射
+        仍照常给出。
+
+    返回
+    ----
+    Equivalence | None
+        命中的等价映射（含改写方程与张量调整字段）；无法落到已知形式、非法
+        输入或总开关关闭时返回 ``None``。
+
+    异常
+    ----
+    不抛异常（非法输入与探测异常均收成 ``None``）；调用方需自行判断
+    ``PYQCD_EINSUM_EQUIVALENCE`` 开关语义时用 :func:`enabled`。
     """
     if not enabled():
         return None
@@ -1013,6 +1201,19 @@ def find_equivalents(equation: str, limit: int = 8) -> list[dict[str, Any]]:
     排序、标签按结构名次重编号）与②命中语料的那条写法（若存在）。条数是常数级，
     与元数无关；``limit`` 只截断返回。关闭（``PYQCD_EINSUM_EQUIVALENCE=0``）时
     返回 ``[]``。
+
+    参数
+    ----
+    equation:
+        输入方程字符串；语法非法（无法 :func:`_split`）时返回空列表。
+    limit:
+        最多返回的条目数（默认 8；负数经 ``max(0, limit)`` 归零）。
+
+    返回
+    ----
+    list[dict[str, Any]]
+        每项为 :meth:`Equivalence.as_dict` 的结果；至多 2 项（规范样式 +
+        语料命中映射），两者实际写法相同时可能只有 1 项或空。
     """
     if not enabled():
         return []
@@ -1042,6 +1243,23 @@ def explain(equation: str, probe: Any = None) -> dict[str, Any]:
     已经决定要查，真正的开关由 :func:`normalize_equation` / :func:`find_equivalents`
     与两个 CLI 的门负责（它们读同一个环境变量）。开关关闭时这里只是额外标一个
     ``disabled=True`` 与 :data:`DISABLED_REASON`，报告本身仍然如实。
+
+    参数
+    ----
+    equation:
+        待分析的方程字符串（非法输入由 :func:`_normalize` 返回 ``None``，
+        报告里写 ``reason``）。
+    probe:
+        可选自定义目标判定 ``callable(equation) -> bool``；给出时退回有界改写
+        枚举（与 :func:`normalize_equation` 相同口径）。
+
+    返回
+    ----
+    dict[str, Any]
+        至少含 ``equation`` / ``rewritten`` 两项；有映射时并入
+        :meth:`Equivalence.as_dict` 全部字段；无映射或 ``kind == "identity"``
+        时写 ``reason``；开关关闭时追加 ``disabled=True`` /
+        ``disabled_reason``。
     """
     normalized = _normalize(equation, probe)
     report: dict[str, Any] = {

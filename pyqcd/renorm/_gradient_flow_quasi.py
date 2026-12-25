@@ -1,10 +1,16 @@
 """
 一圈梯度流 OPE -> MS-bar 准算符转换。
 
+本模块在 PyQCD 物理链中的定位
+----------------------------
 本模块对应 ``refer/donghx/Gradient_Flow_GluonPDF/gluon_flow_to_quasi.py``。
 它只做有限流 bare OPE 的端点小流时间转换，不做 LaMET/PDF 匹配、软因子、
-快度演化或连续极限外推。
+快度演化或连续极限外推。它是 ``_tmd.full_channel_tmd_ope_time`` 产出的
+schema-v2 数组与后续匹配/报告之间的**端点转换诊断层**，支持显式 legacy
+路径以复现历史产物，但默认 fail-closed（z=0 填 NaN）。
 
+物理公式与约定
+--------------
 对非零分离 ``z>0``，Wilson 线方向平行/垂直的端点系数采用
 
     c_parallel = 1,
@@ -27,6 +33,68 @@
 默认对 ``z=0`` 输出 NaN；legacy 端点因子和局域 spin-2 转换都必须显式选择。
 输入和输出轴均为
 ``(field_projection, channel, z_orientation, component, z, t)``。
+
+单位约定：``tau = t/a²`` 无量纲，``a_fm``、``mu_gev`` 分别以 fm 与 GeV 输入；
+内部用 ``GEV_FM = 5.067730716`` GeV·fm（≈1/0.19732698）换算
+``t_gev = tau * (a_fm * GEV_FM)²``（GeV⁻²），``z_gev = index_z · a_fm · GEV_FM``
+（GeV⁻¹）。耦合 ``alpha_s`` 为**真耦合**（非 A_s），核内显式写
+``alpha_s*CA/(4π)``；``endpoint_order=2`` 改调 ``_nnlo.gluon_endpoint_factor``
+（U/H 段），并复用 ``_nnlo.flow_log`` 的 CODATA ħc。通道定义：
+channel 0 为 unpolarized 组合 ``Mtiti − Mijij``，channel 1 为 helicity；
+component 0 为组合项，1/2 分别为 ``Mtiti`` 与 ``Mijij``。组合在乘完因子后
+由分量 1±2 重建（``helicity_physical`` 取差 = T−S，legacy 取和 = T+S）。
+``kappa_F`` 可选绝对场归一化标度，平方后作用于 bilocal；只有当完整验证
+证据齐备（全 True 窗口、物理 helicity、非 legacy z=0、非空 provenance）时
+才允许 ``physical_acceptance=True``，否则抛错。
+
+公开 API 一览
+-------------
+- ``coefficients(tau, a_fm, mu_gev, alpha_s, ca=CA)``：
+  返回 ``(c_parallel, c_perp, delta_m_GeV, t_GeV⁻²)``。
+- ``local_spin2_coefficients(...)``：返回 ``(C_loc, 2−C_loc, t_GeV⁻²)``。
+- ``match_one(arr, tau, a_fm, mu_gev, alpha_s, ca=CA, ...)``：
+  对 schema-v2 OPE 施加端点转换并返回 ``(matched, metadata)``。
+- ``FLOW_TO_QUASI_SCHEMA/FLOW_TO_QUASI_STATUS/Z0_POLICIES/HELICITY_MODES/GEV_FM/CA/EULER_GAMMA``：
+  协议与常数。
+- 兼容别名：``gradient_flow_to_quasi_coefficients = coefficients``，
+  ``match_gradient_flow_ope_to_quasi = match_one``。
+
+数据流 / 上下游依赖
+-------------------
+- 上游：``numpy``、``math``；``endpoint_order=2`` 延迟导入 ``_const.Nf`` 与
+  ``_nnlo.flow_log/gluon_endpoint_factor``。
+- 下游：TMD 工作流/测试在构造 OPE 后调用 ``match_one``；``__init__``
+  re-export 公开入口与别名。输入数组由 ``_tmd.full_channel_tmd_ope_time``
+  组织为六轴复数张量。
+
+最小使用示例（文档示意，不自动执行）
+------------------------------------
+>>> matched, meta = match_one(
+...     ope_schema_v2, tau=1.0, a_fm=0.105, mu_gev=2.0, alpha_s=0.296,
+...     z0_policy='spin2_local', window_mask=mask,
+...     kappa_F=1.0, absolute_normalization_validated=True,
+...     normalization_provenance='docs/...', physical_acceptance=True)
+
+注意事项 / 设计边界
+-------------------
+- ``z0_policy``：``nan``（默认，z=0 输出 NaN）、``reject``（直接拒绝输入）、
+  ``spin2_local``（局域自旋 2 转换，仅用于 unpolarized 组合）、
+  ``legacy_endpoint``（显式复现旧非局域端点）。``legacy_z0=True`` 仅为
+  ``legacy_endpoint`` 的显式布尔别名，传其他显式 policy 会冲突报错。
+- ``helicity_mode``：``helicity_physical``（T−S）或
+  ``legacy_plus_combined``（T+S，仅诊断）；``legacy_plus_combined=True``
+  为旧别名，与显式模式冲突时报错。
+- ``endpoint_order``：只接受 1 或 2（拒绝 bool）。order=1 为历史“重求和”
+  ``1/c²`` 和 ``1/(c∥c⊥)`` 且与默认路径逐位冻结；order=2 为严格二圈级数逆
+  ``1−c₁a_s+(c₁²−c₂)a_s²``。两者差 O(a_s²)，不可混用于同一张表。
+- ``window_mask`` 形状须为 ``(z,)`` 或完整六轴；False 位置最终置 NaN。
+  窗口 ``all_valid`` 为 ``mask is not None and np.all(mask)``。
+- 输入必须 6 维、复数可转 complex128、有限；channel 轴必须为 2、component
+  轴至少 3；各轴长度 >0。``legacy_endpoint`` 分支不会自动修改数据，只在
+  metadata 标注（调用方需理解该路径使用非局域端点外推 z=0 的风险）。
+- ``normalization_provenance`` 只有 ``physical_acceptance=True`` 时才要求
+  非空字符串；默认 None 允许非物理诊断调用。
+- 输出 metadata 键较多且为下游报告契约；修改默认路径会破坏冻结基线测试。
 """
 from __future__ import annotations
 
@@ -61,6 +129,12 @@ _HELICITY_MODE_ALIASES = {
 
 
 def _finite_real(name, value):
+    """把输入校验为有限实数并返回 Python float。
+
+    拒绝 bool/np.bool_（防止 True 被当作 1 混入动量/耦合），只接受
+    int/float/numpy 实数标量；非有限值（NaN/inf）抛 ``ValueError``。
+    本函数只负责数值域检查，不检查正负（由调用方按物理含义另行约束）。
+    """
     if (isinstance(value, (bool, np.bool_))
             or not isinstance(value, (int, float, np.integer, np.floating))):
         raise ValueError(f"{name} 必须是有限实数")
@@ -71,7 +145,36 @@ def _finite_real(name, value):
 
 
 def coefficients(tau, a_fm, mu_gev, alpha_s, ca=CA):
-    """返回 ``(c_parallel, c_perp, delta_m_GeV, t_GeV_minus2)``。"""
+    """返回 ``(c_parallel, c_perp, delta_m_GeV, t_GeV_minus2)``。
+
+    实现一圈非局域 Wilson 线端点系数：
+    ``c_parallel = 1``；
+    ``c_perp = 1 + α_s C_A/(4π) · ln(2 μ² t e^{γ_E})``；
+    ``delta_m = −α_s C_A/(4π) · sqrt(2π/t)``（GeV）。
+
+    参数
+    ----
+    tau : float
+        无量纲流时间 ``t/a²``，必须有限正数。
+    a_fm : float
+        格距（fm），必须有限正数；与 ``GEV_FM`` 相乘换算 t（GeV⁻²）。
+    mu_gev : float
+        重整化标度 μ（GeV），必须有限正数。
+    alpha_s : float
+        真耦合 ``α_s``（非 A_s），必须有限且非负。
+    ca : float, 可选
+        伴随 Casimir ``C_A``，默认 3.0，必须有限实标量。
+
+    返回
+    ----
+    tuple ``(c_parallel, c_perp, delta_m, t_gev)``：前两项无量纲，
+    ``delta_m`` 单位 GeV（因 ``sqrt(1/t)``），``t_gev = tau(a_fm·GEV_FM)²``
+    单位 GeV⁻²。
+
+    异常
+    ----
+    ValueError: 任一输入为非有限实数/布尔，或 tau/a_fm/mu≤0，或 alpha_s<0。
+    """
     tau = _finite_real("tau", tau)
     a_fm = _finite_real("a_fm", a_fm)
     mu_gev = _finite_real("mu_gev", mu_gev)
@@ -97,6 +200,16 @@ def local_spin2_coefficients(tau, a_fm, mu_gev, alpha_s, ca=CA):
 
     公式只来自 donghx 的局域 spin-2 conversion。它在当前接口中只应用于
     unpolarized 的物理组合 ``Mtiti-Mijij``；其它局部分量保持不可判定。
+
+    公式
+    ----
+    ``C_loc = 1 + α_s C_A/(4π) · [(11/3)(ln(2μ²t)+γ_E) + 7/3]``；
+    ``R_loc,MS = (2 − C_loc) R_loc,flow``，因此返回第二项 ``2−C_loc``。
+
+    参数/返回值同 :func:`coefficients`：``tau`` 无量纲、``a_fm`` 以 fm、
+    ``mu_gev`` 以 GeV；内部复用 ``coefficients`` 求 ``t_gev``（GeV⁻²）。
+    返回 ``(C_loc, 2.0−C_loc, t_gev)``。本函数再次对 alpha_s/ca/mu_gev
+    做有限性校验（与 coefficients 一致）。
     """
     _, _, _, t_gev = coefficients(
         tau, a_fm, mu_gev, alpha_s, ca
@@ -114,6 +227,11 @@ def local_spin2_coefficients(tau, a_fm, mu_gev, alpha_s, ca=CA):
 
 
 def _normalize_choice(name, value, aliases):
+    """把策略/模式字符串按别名表规范化为标准名；非法值报错并列出可选值。
+
+    ``value`` 必须是 ``str``，经 ``aliases[value]`` 映射；未命中时抛出
+    ``ValueError``，错误信息包含去重后的合法标准名（保持插入顺序）。
+    """
     if not isinstance(value, str):
         raise ValueError(f"{name} 必须是字符串")
     try:
@@ -124,6 +242,14 @@ def _normalize_choice(name, value, aliases):
 
 
 def _broadcast_window_mask(window_mask, shape):
+    """把窗口掩码规范为可广播到完整六轴 OPE 形状的布尔数组。
+
+    支持两种输入形状：
+    - ``(nz,)``：仅按 z 轴给窗，扩展成 ``(1,1,1,1,nz,1)`` 以便广播；
+    - 与 OPE ``shape`` 完全相同的六轴 mask。
+    其它形状或非布尔 dtype 抛 ``ValueError``。校验后 dtype 必须恰为
+    ``np.dtype(bool)``（整数/浮点掩码不被静默转换）。
+    """
     mask = np.asarray(window_mask)
     if mask.shape == (shape[4],):
         mask = mask.reshape((1, 1, 1, 1, shape[4], 1))
@@ -174,7 +300,38 @@ def match_one(arr, tau, a_fm, mu_gev, alpha_s, ca=CA, *,
 
     Returns:
         ``(matched, metadata)``。metadata 将 scheme conversion、window
-        validity 和 physical acceptance 分开报告。
+        validity 和 physical acceptance 分开报告。``matched`` 为与输入同形
+        ``(projection,channel,orientation,component,z,t)`` 的 complex128 数组：
+        - 所有非局域 z 乘 ``exp(−delta_m·|z|)`` 与通道端点因子
+          （channel 0 unpolarized / channel 1 helicity）；
+        - ``kappa_F`` 给出时全体再乘 ``kappa_F²``（局域 spin2 分支单独乘，
+          因为局部点来自原始 array 而不是已乘因子的 out）；
+        - component 0 由 component 1±2 重算；helicity_physical 用差，
+          legacy_plus_combined 用和；
+        - ``window_mask`` 的 False 位置最终置 NaN。
+
+    Raises:
+        ValueError: 策略/模式非法或布尔标志类型错误；``physical_acceptance``
+            所需条件未满足（缺 kappa_F / 缺 window_mask / mask 非全 True /
+            仍用 legacy T+S 或 legacy z=0 / 未标记绝对归一化已验证 /
+            provenance 为空 / z0_policy 不是 spin2_local）；输入不是 6 轴、
+            channel≠2、component<3、空轴、含非有限值；kappa_F 非正；
+            ``endpoint_order`` 非 1/2 或为 bool。
+
+    Notes:
+        - 校验顺序：策略归一化 → 标志冲突检查 → 数组形状/有限性 → kappa_F/
+          mask → physical_acceptance 的强门控 → 才能进入数值转换。
+        - ``legacy_z0=True`` 与显式非 ``nan`` 的 ``z0_policy`` 冲突；若同时
+          传 ``legacy_z0=True`` 且默认 ``nan``，会被改成 ``legacy_endpoint``。
+        - ``spin2_local`` 只改 projection_index（优先 1，即若有两个投影，
+          假定第 2 个是 traceless 连接场投影；只有一个投影时用 0），其余
+          投影的 z=0 保持 NaN。
+        - ``physical_acceptance`` 只是声明/门控，不会自动执行物理近似；
+          默认诊断值 ``"physical_acceptance": False``，报告不得据此宣称
+          已完成完整 LaMET 匹配。
+        - metadata 中 ``scheme_conversion`` 按 endpoint_order 与是否给
+          kappa_F 分四种字符串；``two_loop`` 仅为端点两圈，匹配核缺口仍在。
+        - 所有 dtype 均转为 ``np.complex128`` 再运算；输出也保持 complex128。
     """
     z0_policy = _normalize_choice(
         "z0_policy", z0_policy, _Z0_POLICY_ALIASES

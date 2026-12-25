@@ -1,3 +1,72 @@
+/*
+ * ============================================================================
+ * apply_contract.cpp — KUPL(CPU) 数值执行引擎（version-2 计划 / compiled
+ *                      context / sandwich 与 batch-dot 快路径）
+ * ============================================================================
+ *
+ * 一、文件职责
+ *   实现冻结 C ABI 的数值入口与 compiled-context 扩展：
+ *     * `applyContractQcd`：解析 version-2 计划并执行；
+ *     * `applyCompileQcd` / `applyCompiledQcd` / `applyDestroyQcd`：
+ *       解析计划一次、缓存解析结果，重复执行时复用解析后的 `ExecutionPlan`；
+ *     * 内部 `execute_parsed_contract` 也被声明于 `einsum_topology.h`，供其他
+ *       TU 认识其签名（拓扑入口本身只走编译期步表，不再调用本函数）。
+ *   数值实现为自包含 CPU 执行器：pack/unpack（转置拷贝）、一元归约、
+ *   batched GEMM（动态加载 CBLAS/OpenBLAS）、M=N=1 的 batch-dot 快路径以及
+ *   4×4 gamma sandwich 融合快路径。
+ *
+ * 二、在原生收缩栈中的位置与 Python 对应
+ *   - 计划解析：共享 `einsum_runtime.h` / `src/runtime.cpp`；计划字节由
+ *     `pyqcd/einsum/_native_plan.py` 生成。
+ *   - 规划：`applyPlanQcd`（`apply_plan.cpp` + `plan_core.cpp`）。
+ *   - 固定步表执行器：`dedicated_apply.cpp`（`qcd_kupl_dedicated_apply`），
+ *     与本文件共享同一套 BLAS 发现/线程约定，但步表由
+ *     `_kernel_kupl.py::_dedicated_plan` 展开。
+ *   - 拓扑步表执行器：`topology_apply.cpp`（`qcd_kupl_topology_apply`）。
+ *   - Python 调用侧：
+ *       * `pyqcd/einsum/_native.py::execute/compile`；
+ *       * `pyqcd/einsum/kupl/einsum.py::execute` / `compile_program`（ctypes
+ *         绑定 `applyContractQcd` 与三入口）；
+ *       * `pyqcd/einsum/cuda/einsum.pyx::contract_plan` 在 CUDA 库上走对应
+ *         实现（本文件只属于 KUPL `.so`，不参与 CUDA 构建）。
+ *
+ * 三、ABI / 数据布局 / 错误码
+ *   - `applyContractQcd(plan, tensors, out, params)`：四个参数都是 int64 地址。
+ *     `plan` 指向 version-2 字节流；`tensors` 指向 `int64_t[num_inputs]` 地址表
+ *     （每项是主机缓冲地址）；`out` 指向 `int64_t[1]`（输出主机缓冲地址）；
+ *     `params` 必须非空但当前实现不消费其内容（保留以对齐冻结 ABI）。
+ *     注意 Cython/ctypes 传的是“地址的地址”：地址表本身也在调用方内存中。
+ *   - compiled context：`applyCompileQcd(plan, params, out_context)` 把不透明
+ *     堆指针写入 `int64_t* out_context`；`applyCompiledQcd(context, tensors,
+ *     out, params)` 解引用该指针；`applyDestroyQcd(context)` 释放并清零 magic。
+ *     上下文带魔数 `0x5143454b55504c58`（与 CUDA 不同），禁止跨后端传递。
+ *   - 数据按 C 行主序连续；复数使用交错 `(re, im)` 对（`std::complex` 仅用于
+ *     类型宽度/语义）。dtype_id 为 0..3 四类 IEEE 精度，混合精度在此不处理。
+ *   - 状态码：0 成功；1 参数/计划/形状校验失败；2 内存不足；3 内部错误。
+ *     fail-closed：任何非 0 返回都不保证 `out` 完整。
+ *   - 调试环境变量：`PYQCD_EINSUM_TRACE`（非空即打印步骤/耗时）、
+ *     `PYQCD_EINSUM_DISABLE_FUSED`（强制关闭 4×4 sandwich 融合路径，用于
+ *     A/B 对照）、`PYQCD_EINSUM_CBLAS_LIB`（指定 CBLAS/OpenBLAS 动态库路径）。
+ *
+ * 四、关键实现与注意事项
+ *   - CBLAS 通过 `dlopen`/`dlsym` 动态发现（见 `load_cblas`），同时支持
+ *     LP64（`cblas_*gemm`）与 SciPy/ILP64（`scipy_cblas_*gemm64_`）符号；
+ *     不需要链接期 BLAS 头，但运行时必须能找到至少四个 GEMM 符号。
+ *   - 大缓冲由进程级 `BufferPool` 复用（>=512 KiB 且总缓存 <=1 GiB），避免每次
+ *     调用重复 mmap/缺页；池只增不缩是性能设计，不是泄漏。
+ *   - `transpose_copy` 合并相邻连续轴、把源步长 1 的轴移入内层，按元素宽度
+ *     （16/8/4 字节）选固定宽度拷贝，并对大张量按 OpenMP 切分；`reduce_values`
+ *     与 `execute_unary` 处理一元转置/归约（不做并行）。
+ *   - `execute_pair` 会在左右交换中选需要 pack 较少的一侧（`pack_score`）；
+ *     `m==n==1` 走 `batched_dot_values` 不分配 pack；`k==0` 直接清零结果；
+ *     其他走 `batched_gemm`（left `[B,M,K]`、right `[B,N,K]`，CBLAS 使用
+ *     transpose-B）。
+ *   - sandwich 快路径识别 `ab,...bce,cd->...dae` 两步收缩，绕过中间 tmatmul；
+ *     仅接受无标签、形状精确匹配、4×4 gamma 且未设置关闭开关的输入。
+ *   - 入口内所有异常在 C ABI 边界捕获；内部辅助函数通过 bool 返回并保持
+ *     输出不变性。无全局 CPU 数值状态；CBLAS 句柄/函数表在 `call_once` 后只读。
+ */
+
 #include "einsum_define.h"
 #include "einsum_runtime.h"
 
@@ -32,6 +101,8 @@ using pyqcd_einsum::PairPlan;
 using pyqcd_einsum::TensorMeta;
 using pyqcd_einsum::UnaryPlan;
 
+/* 诊断开关：`PYQCD_EINSUM_TRACE` 存在即开启（每次调用现读环境变量，便于
+ * 同一进程内切换调试）。关闭时不进入计时/打印分支。 */
 bool trace_enabled() {
     static const bool enabled = std::getenv("PYQCD_EINSUM_TRACE") != nullptr;
     return enabled;
@@ -42,10 +113,14 @@ double elapsed_ms(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(elapsed).count();
 }
 
+/* CBLAS 枚举值硬编码（与 cblas.h 的 CblasRowMajor/CblasNoTrans/CblasTrans
+ * 数值一致），避免本 TU 包含 BLAS 头或依赖链接期库。 */
 constexpr int kCblasRowMajor = 101;
 constexpr int kCblasNoTrans = 111;
 constexpr int kCblasTrans = 112;
 
+/* ABI 地址（int64）-> 类型指针；0 地址视为 nullptr，由调用方在解引用前做
+ * 校验。注意此处不校验地址区间/对齐，调用方需自行保证。 */
 template <typename Type>
 const Type* as_const_pointer(int64_t address) {
     if (address == 0) {
@@ -62,6 +137,9 @@ Type* as_pointer(int64_t address) {
     return reinterpret_cast<Type*>(static_cast<std::intptr_t>(address));
 }
 
+/* 以下一组 checked_* / valid_shape / scalar_size / element_size 为数值内核
+ * 的安全基础：乘法/字节数/形状乘积全部检查负值与 int64/size_t 溢出；失败
+ * 返回 false 或 0，由上层映射为 QCD_STATUS_INVALID。复数元素宽度 = 2×实部。 */
 bool checked_mul(int64_t left, int64_t right, int64_t* result) {
     if (left < 0 || right < 0 ||
         (left != 0 && right > std::numeric_limits<int64_t>::max() / left)) {
@@ -131,7 +209,11 @@ int64_t label_position(const std::vector<int32_t>& labels, int32_t label) {
 }
 
 /* Recycles the large step buffers: a fresh 256 MiB mapping costs ~90 ms of
- * first-touch page faults, and a single E1 call maps about 1 GiB. */
+ * first-touch page faults, and a single E1 call maps about 1 GiB.
+ * 中文：进程级主机缓冲池。`acquire` 优先复用大小落在 [bytes, 2*bytes] 的最
+ * 小块（最佳适配），否则 `posix_memalign(64, bytes)` 新分配；`release` 只
+ * 回收 >=512 KiB 且总缓存不超过 1 GiB 的块，其余直接 free。内部互斥量保护，
+ * 只增不缩（进程退出析构释放）。这是性能缓存，不是内存泄漏；不保证清零。 */
 class BufferPool {
   public:
     BufferPool() = default;
@@ -202,11 +284,14 @@ class BufferPool {
     std::size_t cached_ = 0;
 };
 
+/* 进程级单例（首次使用构造）；C++11 局部静态初始化线程安全。 */
 BufferPool& buffer_pool() {
     static BufferPool pool;
     return pool;
 }
 
+/* RAII 缓冲句柄：持有 `BufferPool` 借出的内存，析构时归还；支持 move 不支持
+ * 拷贝。`allocate(0)` 合法（data 为空）；实际分配失败返回 false。 */
 class Buffer {
   public:
     Buffer() = default;
@@ -259,6 +344,12 @@ class Buffer {
     std::size_t bytes_ = 0;
 };
 
+/* 执行期活表中的一个槽位：
+ *   - 输入槽 data() 返回 external（调用方指针），不拥有内存；
+ *   - 中间/结果槽由 execute_unary/execute_pair 分配 `storage` 并置
+ *     `owns_storage=true`，data() 返回池缓冲；
+ *   - `labels`/`shape` 记录已知元数据（`has_labels` 区分“已有标签”与刚分配的
+ *     无标签槽）；`resolve_input` 用预期标签与槽位已记录标签比对。 */
 struct SlotData {
     const uint8_t* external = nullptr;
     Buffer storage;
@@ -272,6 +363,9 @@ struct SlotData {
     }
 };
 
+/* CBLAS 函数指针签名：LP64 用 int 长度（cblas_*gemm），ILP64/SciPy 用
+ * int64_t（scipy_cblas_*gemm64_）。复数版 alpha/beta 以 void* 指向本精度
+ * 复常量；所有函数均为行主序（RowMajor）+ 3 个显式 trans 参数形态。 */
 using SgemmFn = void (*)(int, int, int, int, int, int, float, const void*, int, const void*, int,
                          float, void*, int);
 using DgemmFn = void (*)(int, int, int, int, int, int, double, const void*, int, const void*,
@@ -291,6 +385,9 @@ using Zgemm64Fn = void (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
                            const void*, const void*, int64_t, const void*, int64_t,
                            const void*, void*, int64_t);
 
+/* 动态解析出的 CBLAS 能力表：保留 dlopen 句柄（防止卸载）、8 个函数指针
+ * （32/64 位各四个精度）与 ILP64 标志。`complete()` 要求某组长度的四个精度
+ * 全部齐备（当前 `batched_gemm` 也依赖四个符号齐全，即使某次只用一个 dtype）。 */
 struct CblasApi {
     void* handle = nullptr;
     SgemmFn sgemm = nullptr;
@@ -312,6 +409,8 @@ struct CblasApi {
     }
 };
 
+/* dlsym 绑定辅助：dlsym 返回 void*，按 POSIX 用 memcpy 写入函数指针，避免
+ * 直接函数指针转换的未定义行为；符号缺失时把目标置 nullptr 返回 false。 */
 template <typename Function>
 bool bind_symbol(void* handle, const char* name, Function* function) {
     *function = nullptr;
@@ -341,6 +440,16 @@ bool bind_cblas64(void* handle, CblasApi* api) {
     return ready;
 }
 
+/* CBLAS 动态发现顺序：
+ *   1. 若设置了 `PYQCD_EINSUM_CBLAS_LIB`，先 dlopen 该路径（支持 SciPy
+ *      ILP64 符号或普通 cblas 符号，二选一绑定成功即用）；
+ *   2. 尝试进程内已加载符号 `RTLD_DEFAULT`（例如 Python 已导入 numpy/cupy
+ *      带入的 OpenBLAS）；
+ *   3. 依次 dlopen `libcblas.so.3`、`libcblas.so`、`libopenblas.so.0`、
+ *      `libopenblas.so`、macOS 的 `.dylib` 变体。
+ * 失败时不 dlclose 成功句柄（保持符号可解析）；全部失败返回空 API，后续
+ * `complete()` 为 false，GEMM 路径 fail-closed。注意 KUPL 构建期 `make.sh`
+ * 已强制要求 BLAS 可发现，此处仍保留运行期探测以支持环境切换。 */
 CblasApi load_cblas() {
     CblasApi api;
     const char* requested = std::getenv("PYQCD_EINSUM_CBLAS_LIB");
@@ -390,6 +499,8 @@ bool allocate_buffer(Buffer* buffer, int64_t count, int32_t dtype_id) {
     return checked_bytes(count, element_size(dtype_id), &bytes) && buffer->allocate(bytes);
 }
 
+/* 计划内形状必须严格等于 sizes[label]（用于步骤输出元数据）；与下面的
+ * `validate_actual_shape` 不同，这里不允许 size-1 广播。 */
 bool shape_matches_symbols(const TensorMeta& tensor, const std::vector<int64_t>& sizes) {
     if (tensor.labels.size() != tensor.shape.size()) {
         return false;
@@ -404,6 +515,8 @@ bool shape_matches_symbols(const TensorMeta& tensor, const std::vector<int64_t>&
     return true;
 }
 
+/* 实际张量形状校验：逐轴要求 label 合法且实际 extent == sizes[label] 或 1
+ * （允许 size-1 广播）；不接受负 extent 或其它不等长。 */
 bool validate_actual_shape(const TensorMeta& tensor, const std::vector<int64_t>& sizes) {
     if (tensor.labels.size() != tensor.shape.size()) {
         return false;
@@ -422,6 +535,9 @@ bool validate_actual_shape(const TensorMeta& tensor, const std::vector<int64_t>&
     return true;
 }
 
+/* 把活表槽位与计划期望元数据合并成“实际张量元数据”：若槽位已知标签必须与
+ * expected 一致；形状必须与 expected rank 相同（值由调用方实际张量决定），
+ * 再经 validate_actual_shape 检查广播/尺寸。用于逐步执行前解析输入槽。 */
 bool resolve_input(const SlotData& slot, const TensorMeta& expected,
                    const std::vector<int64_t>& sizes, TensorMeta* actual) {
     if (slot.has_labels && !tensors_match(slot.labels, expected.labels)) {
@@ -436,13 +552,19 @@ bool resolve_input(const SlotData& slot, const TensorMeta& expected,
 }
 
 /* One loop level of a strided copy: ``destination`` advances by the element
- * size, ``source`` by ``source_step`` elements. */
+ * size, ``source`` by ``source_step`` elements.
+ * 中文：转置拷贝循环的一级轴描述：`extent` 轴长；`source_step` 为源侧元素
+ * 步长（0 表示广播）；`dest_step` 为目的侧元素步长。`copy_axes_fixed` 按
+ * 增量里程计遍历，最内轴按步长分支做连续 memcpy / 广播 / strided copy。 */
 struct CopyAxis {
     int64_t extent = 1;
     int64_t source_step = 0;
     int64_t dest_step = 0;
 };
 
+/* 固定宽度拷贝字：16 字节（complex128）用两个 uint64；8/4 字节用
+ * uint64_t/uint32_t。`copy_axes_fixed` 对最内轴连续时直接 memcpy，步长 0 时
+ * 广播填充，其余按 step 搬运；固定宽度避免内部逐字节分支。 */
 struct alignas(16) Word128 {
     uint64_t low;
     uint64_t high;
@@ -543,6 +665,18 @@ void copy_axes_generic(uint8_t* output, const uint8_t* input,
     }
 }
 
+/* 通用转置/打包拷贝（pack = 沿轴重排到 C 连续目的布局）：
+ *   - `destination_to_source[dest_axis]` 给出目的第 i 轴来自源张量的物理轴；
+ *     要求映射是合法排列（每个源轴恰出现一次）且轴长一致或源轴为 1；
+ *   - 先计算目的字节数并按需从 `BufferPool` 分配；
+ *   - 把源步长/目的步长组成 `CopyAxis`，折叠相邻可合并轴（源步长延续且目的
+ *     连续），加入广播步长 0；若最内层源步长不是 1，尝试把源步长 1 的轴
+ *     交换到次内层（倒数第二）以改善读局部性；
+ *   - 小元素按 item_size 选择 16/8/4 字节固定宽度路径，其它走 generic；
+ *   - 目的元素数 >=32768 时按 `destination_count/65536` 限线程（避免小张量
+ *     OpenMP 启动开销），在 `outer` 维度瓜分（或 `outer==0` 时沿唯一内轴切分）。
+ * 成功返回 true；源形状/映射不合法、分配失败或源为空而需读取时返回 false。
+ * 不要求 source 与 destination 重叠（本函数不处理叠层，调用方保证分开）。 */
 bool transpose_copy(const uint8_t* source, const std::vector<int64_t>& source_shape,
                     const std::vector<int64_t>& destination_shape,
                     const std::vector<int32_t>& destination_to_source, std::size_t item_size,
@@ -721,6 +855,8 @@ bool transpose_copy(const uint8_t* source, const std::vector<int64_t>& source_sh
     return true;
 }
 
+/* pack 语义别名：把源张量按 `packed_axes`（目的轴 -> 源轴）重排成
+ * `packed_shape` 连续缓冲；直接转调 `transpose_copy`。 */
 bool pack_tensor(const uint8_t* source, const std::vector<int64_t>& source_shape,
                  const std::vector<int64_t>& packed_shape,
                  const std::vector<int32_t>& packed_axes, std::size_t item_size,
@@ -728,6 +864,11 @@ bool pack_tensor(const uint8_t* source, const std::vector<int64_t>& source_shape
     return transpose_copy(source, source_shape, packed_shape, packed_axes, item_size, packed);
 }
 
+/* 一元归约实际计算：对输出坐标 `output_index` 逐项初始化源基址，再遍历全部
+ * 归约坐标累加到目的（调用前已清零）。`Scalar` 为 double/float，`Complex`
+ * 为 true 时源/目的按 [re, im] 两个通道分别累加，实虚部无交叉项（纯求和）。
+ * 采用坐标取模解码（输出/归约各做一次里程计）而非增量步长，实现简单但
+ * 每元素有除法；结果与顺序无关（加法），精度与存储类型一致（不额外升档）。 */
 template <typename Scalar, bool Complex>
 void reduce_values(const uint8_t* source, uint8_t* destination,
                    const std::vector<int64_t>& source_shape,
@@ -783,6 +924,15 @@ void reduce_values(const uint8_t* source, uint8_t* destination,
     }
 }
 
+/* 一元步骤执行（转置或归约）：
+ *   1. `analyze_unary` 推导输出->输入轴映射与是否归约；同时校验输入实际形状；
+ *   2. 为输出分配池缓冲（零元素时直接返回带标签的空槽）；
+ *   3. 建立 `output_to_source`（输出轴 -> 输入轴）并校验源 extent 为等长或 1；
+ *   4. 收集输出中不存在的输入轴作为归约轴；清零目的缓冲后按 dtype 分派
+ *      `reduce_values<Real, Complex>` 的实数/复数实例；
+ *   5. 结果写入 `SlotData`（owns_storage=true、labels/shape/has_labels）。
+ * 该路径覆盖纯转置（归约轴为空，reduce_values 只拷贝每个输出元素一次）与
+ * 归约；不做 OpenMP 并行。 */
 bool execute_unary(const SlotData& slot, const TensorMeta& input, const TensorMeta& output,
                    const std::vector<int64_t>& sizes, int32_t dtype_id, SlotData* result) {
     UnaryPlan plan;
@@ -877,6 +1027,14 @@ bool execute_unary(const SlotData& slot, const TensorMeta& input, const TensorMe
     return true;
 }
 
+/* 规范 batched GEMM：逐 batch 调用动态加载的 CBLAS：
+ *   A 为 row-major [B,M,K]（NoTrans），B 为 [B,N,K]（Trans），C=[B,M,N]（NoTrans）；
+ *   复数 alpha=(1,0)、beta=(0,0)，CBLAS 参数用 4 个 double/float 数组表示；
+ *   指针按 batch 偏移 `m_k` / `n_k` / `m_n`（元素数），复数实际按 2× 实部宽度
+ *   偏移（`2*batch*m_k` 等）。若已绑定 ILP64 符号则走 `*gemm64`，否则走
+ *   32 位 `*gemm`；`plan.m/n/k` 必须 <= INT_MAX 且 api.complete() 为真。
+ *   返回 false 表示符号缺失/尺寸越界/未知 dtype（调用方映射为 INVALID）。
+ *   注意本函数不校验 `plan.batches` 与数组实际长度（由 execute_pair 负责）。 */
 bool batched_gemm(int32_t dtype_id, const PairPlan& plan, const uint8_t* left,
                   const uint8_t* right, Buffer* output) {
     const CblasApi& api = cblas_api();
@@ -978,6 +1136,13 @@ bool batched_gemm(int32_t dtype_id, const PairPlan& plan, const uint8_t* left,
     }
 }
 
+/* M=N=1 的 batch-dot 快路径（对应大批量内积/单个收缩轴）：
+ *   - 只接受 canonical 已 packed 的形状（left_perm/right_perm 给出 batch 与
+ *     sum 轴的源步长）；对每个 batch 遍历 `plan.k` 个归约元素，手工计算
+ *     复数乘法（实部 ac-bd、虚部 ad+bc）或实数乘积，累加到 real/imag；
+ *   - 输出连续写为 `[batch][channels]`；不分配 pack、不调用 1×1 GEMM；
+ *   - 不并行、不升精度累加（T=float 时按 float 累加，与旧实现一致）。
+ * 调用方需保证 k>0 与目录/形状合法（k==0 由 execute_pair 直接清零）。 */
 template <typename Real, bool Complex>
 void batched_dot_values(const Real* left, const std::vector<int64_t>& left_shape,
                         const std::vector<int32_t>& left_perm,
@@ -1061,6 +1226,19 @@ void batched_dot_values(const Real* left, const std::vector<int64_t>& left_shape
     }
 }
 
+/* 二元步骤执行（本 TU 数值核心）：
+ *   1. 校验两侧实际形状；分别以 (left,right) 与 (right,left) 调用
+ *      `analyze_pair`，在都可行时选 `pack_score`（需 pack 的侧数）更小者——
+ *      交换只改变谁做 left/right，收缩语义等价；只在 direct 不可行时才用
+ *      swapped；
+ *   2. 计算 packed/output 元素数（要求 canonical 总数 == 输出总数）；
+ *   3. 分配 canonical 输出缓冲；`k==0` 时直接清零；`m==n==1` 且 k!=0 时走
+ *      `batched_dot_values`，跳过两侧 pack；
+ *   4. 否则按 `left_is_packed`/`right_is_packed` 分配并 pack 输入，调用
+ *      `batched_gemm`；trace 开启时打印 pack/GEMM 维度与耗时；
+ *   5. 若 `output_is_packed`，再用 `transpose_copy` 把 canonical [B,M,N] 重排
+ *      到实际输出轴序，否则直接接管 canonical Buffer；写回 `SlotData` 元数据。
+ * 失败返回 false，不保证 result 已写。 */
 bool execute_pair(const SlotData& left_slot, const SlotData& right_slot, const TensorMeta& left,
                   const TensorMeta& right, const TensorMeta& output,
                   const std::vector<int64_t>& sizes, int32_t dtype_id, SlotData* result) {
@@ -1249,6 +1427,10 @@ bool execute_pair(const SlotData& left_slot, const SlotData& right_slot, const T
     return true;
 }
 
+/* 校验一个步骤的 `positions`：数量可为 1（一元）或 2（二元，由调用方按
+ * positions.size() 分支）；位置必须在 `[0, active_count)` 且互不重复；
+ * 输出 `*descending` 为降序排列的副本，供调用方按“先删大下标再删小下标”
+ * 更新活表（与计划生成端/`runtime.cpp` 语义一致）。 */
 bool valid_positions(const ExecutionStep& step, std::size_t active_count,
                      std::vector<int32_t>* descending) {
     *descending = step.positions;
@@ -1321,6 +1503,11 @@ bool sandwich_extent(const std::vector<int64_t>& sizes, int32_t label, int64_t* 
     return true;
 }
 
+/* 识别恰好 3 输入、2 步的 4×4 gamma sandwich 拓扑。无论先缩左 gamma（消去
+ * b，先产 ...c e a）还是先缩右 gamma（消去 c，先产 ...b e d），只要最终输出
+ * 严格为 `[prefix..., d, a, e]` 且两侧 gamma 分别为 (a,b)/(c,d) 两个 4×4
+ * 标量张量，就把几何填入 `SandwichGeometry` 并返回 true。匹配不要求中间体
+ * 实际被物化；任何广播、额外轴、轴序不符或非 4×4 都返回 false（回落通用）。 */
 bool match_sandwich(const ExecutionPlan& execution, SandwichGeometry* geometry) {
     if (execution.num_inputs != 3 || execution.steps.size() != 2) {
         return false;
@@ -1516,7 +1703,15 @@ constexpr int kSandwichBlock = 8;
 /* Prefix counts below this stay serial to avoid OpenMP start-up cost. */
 constexpr int64_t kSandwichParallelPrefix = 16;
 
-/* ``Complex`` means ``Real`` scalars interleaved as (real, imaginary) pairs. */
+/* ``Complex`` means ``Real`` scalars interleaved as (real, imaginary) pairs.
+ * 中文：4×4 sandwich 融合内核（数值路径）：
+ *   输入 tensor 布局 [prefix][b][c][e]（b,c 各 4），左 gamma [a][b]，
+ *   右 gamma [c][d]；输出直接写 [prefix][d][a][e]。
+ *   - Stage 1：middle[b][d] = Σ_c tensor[b][c][e] * gamma2[c][d]；
+ *   - Stage 2：out[d][a][e] = Σ_b gamma1[a][b] * middle[b][d][e]；
+ * 外层按 prefix 维度并行（>=16 才开 OpenMP），内层每次处理 8 条 lane（e 轴）
+ * 以复用 gamma 系数；复数按交错实虚对手工乘加，实数走简化路径。两个 gamma
+ * 在进入 prefix 循环前已载入寄存器数组。 */
 template <typename Real, bool Complex>
 void sandwich4_values(const Real* __restrict__ tensor,
                       const Real* __restrict__ left_matrix,
@@ -1657,6 +1852,9 @@ void sandwich4_values(const Real* __restrict__ tensor,
     }
 }
 
+/* 快路径三态结果：not_matched（不满足匹配，继续通用执行）；success（已把
+ * 最终结果直接写入 out）；failure（匹配成功但输入形状/空指针/dtype 非法，
+ * 整个调用必须 fail closed 返回 INVALID）。 */
 enum class FastPathResult { not_matched, success, failure };
 
 // specialize=False 时由 Python 侧设置该变量，强制走通用多步路径以便 A/B 对照。
@@ -1665,6 +1863,12 @@ bool fused_paths_disabled() {
     return std::getenv("PYQCD_EINSUM_DISABLE_FUSED") != nullptr;
 }
 
+/* 尝试 sandwich 融合：先看 `PYQCD_EINSUM_DISABLE_FUSED`（每次现读，便于
+ * 同进程 A/B），再 match_sandwich 匹配；从活表解引用 tensor/left/right 槽位，
+ * 只接受尚未带标签、形状与匹配几何逐项相等、指针非空的原始操作数（广播或
+ * 已物化操作数返回 not_matched 走通用路径）。按 dtype 实例化
+ * `sandwich4_values<Real, Complex>` 的实数/复数版本直接写 `output`；trace
+ * 开启时输出几何与耗时。 */
 FastPathResult try_sandwich_fast_path(const ExecutionPlan& execution,
                                       const std::vector<SlotData>& active,
                                       uint8_t* output) {
@@ -1738,6 +1942,19 @@ FastPathResult try_sandwich_fast_path(const ExecutionPlan& execution,
 
 namespace pyqcd_einsum {
 
+/* 执行一条已解析的 version-2 计划（内部核心，也被声明于 einsum_topology.h）：
+ *   - 参数：`tensors_address` 指向 int64 地址数组（每项是主机操作数缓冲地址），
+ *     `out_address` 指向 int64[1]（主机输出地址）；两个地址表都必须非空；
+ *   - 初始化活表 `active`：输入槽 external 指向地址、shape 取自计划输入形状；
+ *     负形状/乘积溢出/非零元素但空指针都判 INVALID；
+ *   - 先尝试 sandwich 快路径；not_matched 才逐步执行；failure 直接 INVALID；
+ *   - 每步校验 positions 与输出元数据，按 arity=1 调 `execute_unary`、arity=2
+ *     调 `execute_pair`（先 resolve_input 解析实际槽位）；
+ *   - 按降序位置从活表删除被消费槽并把结果压到表尾；
+ *   - 结束时活表必须恰剩一个槽且标签严格等于 `execution.output_labels`，
+ *     形状按 `sizes` 回填校验，最后 `memmove` 到最终输出（调用方提供输出
+ *     缓冲；memmove 语义允许与输入缓冲重叠时仍正确）。
+ * 返回 0 成功或 1/2/3 状态码。 */
 int execute_parsed_contract(const ExecutionPlan& execution, long long tensors_address,
                             long long out_address) {
     const int64_t* tensor_addresses =
@@ -1851,6 +2068,8 @@ int execute_parsed_contract(const ExecutionPlan& execution, long long tensors_ad
 
 namespace {
 
+/* `applyContractQcd` 内部：校验 plan/params 地址非空、解析 version-2 计划，
+ * 再交给 `execute_parsed_contract`。`params` 当前仅要求非空（保留 ABI 参数）。 */
 int execute_contract(long long plan_address, long long tensors_address, long long out_address,
                      long long params_address) {
     const void* serialized = as_const_pointer<void>(static_cast<int64_t>(plan_address));
@@ -1867,13 +2086,24 @@ int execute_contract(long long plan_address, long long tensors_address, long lon
     return execute_parsed_contract(execution, tensors_address, out_address);
 }
 
+/* compiled context：只缓存解析后的不可变 `ExecutionPlan`（不复用数值缓冲、
+ * 不缓存输入指针；每次执行仍用局部 SlotData 与 BufferPool）。魔数
+ * `0x5143454b55504c58`（"QCEKUPLX"）与 CUDA 的 context 魔数不同，防止跨后端
+ * 误用。释放由 `applyDestroyQcd` 通过 `delete` 完成。 */
 struct CompiledContext {
     uint64_t magic = 0x5143454b55504c58ULL;  // "QCEKUPLX", distinct from CUDA.
     ExecutionPlan execution;
 };
 
+/* 保护 context 生命周期：execute 取 shared_lock（允许多线程并发执行同一
+ * 只读计划），destroy 取 unique_lock（等待所有执行退出后删除）。注意这不能
+ * 防止调用方在 destroy 之后继续使用旧句柄——那是调用方生命周期责任。 */
 std::shared_mutex context_lifecycle_mutex;
 
+/* `applyCompileQcd` 内部：要求 plan/params/out_context 三个地址非空；
+ * 解析计划并拒绝空输入/空步骤，把堆上分配的 `CompiledContext*` 作为 int64
+ * 写入 `*out_context`。`params` 当前不消费（只要求非空）。分配失败抛出
+ * bad_alloc，由 C ABI 包装层转状态码 2。 */
 int compile_contract(long long plan_address, long long params_address, long long out_context) {
     const void* serialized = as_const_pointer<void>(static_cast<int64_t>(plan_address));
     const int32_t* params = as_const_pointer<int32_t>(static_cast<int64_t>(params_address));
@@ -1892,6 +2122,9 @@ int compile_contract(long long plan_address, long long params_address, long long
     return QCD_STATUS_OK;
 }
 
+/* `applyCompiledQcd` 内部：共享锁下校验 context 魔数，再复用缓存的
+ * `ExecutionPlan` 执行；`tensors_address`/`out_address` 的语义与
+ * `execute_contract` 相同。`params` 只检查非空。 */
 int execute_compiled(long long context_address, long long tensors_address, long long out_address,
                      long long params_address) {
     std::shared_lock<std::shared_mutex> lifecycle(context_lifecycle_mutex);
@@ -1904,6 +2137,8 @@ int execute_compiled(long long context_address, long long tensors_address, long 
     return execute_parsed_contract(context->execution, tensors_address, out_address);
 }
 
+/* `applyDestroyQcd` 内部：唯一锁下校验魔数、清零魔数并 `delete`；空句柄或
+ * 错误魔数静默忽略（幂等）。 */
 void destroy_compiled(long long context_address) {
     std::unique_lock<std::shared_mutex> lifecycle(context_lifecycle_mutex);
     auto* context = as_pointer<CompiledContext>(static_cast<int64_t>(context_address));
@@ -1916,6 +2151,9 @@ void destroy_compiled(long long context_address) {
 
 }  // namespace
 
+/* 导出：`applyContractQcd(plan, tensors, out, params)`。
+ * 地址表语义见文件头；异常边界把 bad_alloc/length_error 映射为 2，其它异常
+ * 映射为 3。每次调用都会重新解析计划（需要复用解析结果时用 compiled 三入口）。 */
 extern "C" QCD_EINSUM_API int applyContractQcd(long long plan, long long tensors, long long out,
                                                 long long params) {
     try {
@@ -1929,6 +2167,8 @@ extern "C" QCD_EINSUM_API int applyContractQcd(long long plan, long long tensors
     }
 }
 
+/* 导出：编译计划为不透明上下文句柄，成功时 `*out_context` 为堆地址；
+ * 失败不修改输出（`compile_contract` 仅在成功时写 destination）。 */
 extern "C" QCD_EINSUM_API int applyCompileQcd(long long plan, long long params,
                                                long long out_context) {
     try {
@@ -1940,6 +2180,7 @@ extern "C" QCD_EINSUM_API int applyCompileQcd(long long plan, long long params,
     }
 }
 
+/* 导出：用已编译上下文执行；上下文必须由本 KUPL 库产生且仍存活。 */
 extern "C" QCD_EINSUM_API int applyCompiledQcd(long long context, long long tensors,
                                                 long long out, long long params) {
     try {
@@ -1953,6 +2194,7 @@ extern "C" QCD_EINSUM_API int applyCompiledQcd(long long context, long long tens
     }
 }
 
+/* 导出：销毁上下文；返回 void，任何内部异常被吞掉（析构失败不影响调用方）。 */
 extern "C" QCD_EINSUM_API void applyDestroyQcd(long long context) {
     try {
         destroy_compiled(context);

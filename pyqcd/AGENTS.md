@@ -48,3 +48,13 @@
 - 不做逐点 for 循环求逆/矩阵运算（批量 einsum）。
 - 不改动 `refer/`；冻结基线位于
   `pyqcd/testing/regression/baselines/legacy_pipeline/`。
+
+## 开发者上手（2026-12-25）
+
+- 首次阅读：`skills/pyqcd-onboarding/SKILL.md` 及其 `references/module-map.md`
+  （模块→文件→关键 API）、`references/api-cheatsheet.md`（可复制示例）、
+  `references/quickstart.md`（环境/测试/排障）。
+- 每个生产模块的文件头 docstring 说明该文件在物理链中的定位、公式/约定、公开 API、
+  数据流、最小示例与注意事项；公开函数/类 docstring 说明参数（形状/单位）、返回值、
+  异常与数值约定；修改实现时同步维护。
+- 生产代码与原生 `cpp/` 注释均以简体中文为主；测试契约与冻结基线以 `pyqcd/testing/` 为准。

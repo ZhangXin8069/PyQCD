@@ -14,6 +14,161 @@ test9 扩展图表：补充与 test0/plots 和 test6/1_result 相同类型的所
 
 统计：sem/resample/cov_mat 复用 _disconnected；拟合复用 _proton_energy.energy_model；
 图表复用 _plots.DEFAULT_PLOT_COLORS / plot_errbar / plot_scatter。
+
+模块定位
+--------
+``pyqcd/analysis/_extended_plots.py`` 是 test9/TMD-PDF 工作流的**扩展出图
+适配层**，把已有 TMD-PDF 产物（每动量 2pt HDF5、TMD ratio npy、c0/chi2/fit
+npz/png）转换成两类历史风格图：
+1. ``generate_correlator_style_plots`` —— test0/plots 风格三图 + test0
+   ``analysis/disconnected`` 风格 c0/chi2/ratio 图（数据存在与拟合状态门
+   满足才出图）；
+2. ``generate_energy_style_plots`` —— test6/1_result 风格：每个动量目录下
+   7 张有效质量/拟合图、``1_fit_data.npz``、``2_fit_report.txt`` 与
+   ``verify_report.txt``。
+本模块不实现拟合器或统计底层，而是复用 ``_disconnected`` 的
+``resample/sem/cov_mat/fit_status_from_samples/aggregate_fit_statuses``、
+``_fitter`` 的 ``FitParams/fit/covariance_*_rank/fit_identifiability`` 与
+``_proton_energy`` 的 ``energy_model/energy_model_jacobian``；matplotlib 在
+各函数内延迟导入并强制 ``Agg`` 后端（无显示环境可跑）。不 import ``refer/``
+或 ``pyqcd.testing``。
+
+物理背景与数据约定
+------------------
+* **TMD artifact 布局**（``tmd_root``）：
+  - 两点函数数据：``<tmd_root>/data/conf<cid>/corr_pp_<tag>_<cid>.h5``
+    （缺失时回退同名 ``.npy``）；标签 ``<tag>`` 为精确三位动量
+    ``Pxyz``（``^P[0-9]{3}$``，如 ``P200``/``P000``）。HDF5 读取器
+    ``pyqcd.tools._io.load_tensor_h5`` 可能返回 torch 张量（转为 CPU
+    numpy）；两者都取 ``np.real(...).ravel()`` 并补齐/截断到 ``NT=72``。
+    注意本模块将三位中的第一位当作 ``pz``（如 ``P200 -> 2``），并按
+    ``p_phys=(2π·pz/NX)·(FM2GEV/ALttc)`` 估计期望能量（NX=24，
+    FM2GEV=0.1973269804，ALttc=0.1053 fm）。
+  - TMD ratio：``<tmd_root>/analysis/tmd_ratio/ratio_proton_<tag>.npy``
+    （或 ``analysis_b/tmd_ratio/`` 回退）；约定形状
+    ``(Nsample, dt, dtau, nz, nb)``，读出后取 ``mean(axis=0)`` 作中心、
+    ``sem(..., jackknife=True)`` 作逐点误差。ratio 图取
+    ``dt=10``（若时间轴<=10 则取末索引）、``z_pick=6``（nz<=6 用
+    ``nz//2``）、``b=0``；仅当文件存在且 5 维非空全 finite 才接受。
+  - 中心拟合产物：``analysis/tmd_ratio/0_fit_data_<tag>.npz`` 必须带
+    scalar ``fit_status``（``identifiable``/``prior_constrained`` 才允许画
+    c0/chi2）；``c0_mean_<tag>.npy``（形状 ``(nz, nb)`` 或 ``(nz,)``，
+    ``b=0`` 切片）；对应 ``c0_err_<tag>.npy``（由文件名
+    ``c0_mean -> c0_err`` 替换得到，缺失则以零误差画）。
+* **test6 风格有效质量与拟合**：``generate_energy_style_plots`` 对每动量
+  tag 直接取 ``_load_corr2_raw`` 读入的 ``raw`` 前 ``DT_MAX=20`` 列作为
+  per-conf ``(Nconf, 20)`` 的 ``C(dt)``（不再在函数内做 source 展开/ti
+  平均，按上游 test9 产物已给出 per-conf C(t) 处理）；``Nconf=raw.shape[0]``，
+  对 ``raw`` 做 delete-one jackknife（``resample(..., jackknife=True)``）
+  并取 ``np.abs``；首项先取 ``real`` 再 ``abs``。拟合窗固定
+  ``dt∈[3,7]``（5 个点，列到 ``x_coor``），模型复用
+  ``_proton_energy.energy_model``（四参数 ``c0,c1,E0,dE``，``p0`` 默认
+  ``0.6,0.6,1.5,0.4``），``FitParams(svdcut=1e-6, jacobian=
+  energy_model_jacobian)``。有效质量绘图曲线用
+  ``mass = log(|C(t)|/|C(t+1)|)``（无 GeV 换算；GeV 图乘
+  ``unit=FM2GEV/ALttc``）。
+* **立方等价类**：``generate_energy_style_plots`` 在全部已加载动量中找
+  ``pz²+py²+px²`` 相同的 tag 作为等价类，按方向选择第一个非零分量：
+  ``x`` 优先第三位非零、``y`` 第二位非零、``z`` 第一位非零（源码变量名
+  ``qz,qy,qx`` 从 tag 第 1/2/3 个字符取），无匹配回退等价类首个 tag；
+  用于生成 x/y/z/ave 四组 corr2/meff 对比。该选择是启发式的（不是严格
+  的 Wigner 旋转），注释与图题需按实际 tag 解释；等价成员缺失时回退
+  当前 tag 或等价首个，因此多个方向可能重复同一数据（物理预期/限制，
+  不人为加偏移）。
+* **命名冲突与 Pz6 安全门**：输出目录先尝试
+  ``<out_base>/1_result/L24x72/Pz<pz_val>``；若已存在且含
+  ``corr2_ave.npy``（历史产物占用），改用 ``Pz<pz_val>_<tag>`` 后缀避免
+  覆盖。任何请求的动量缺少原始数据时 ``generate_energy_style_plots``
+  **拒绝继续并抛 FileNotFoundError**（若缺失 tag 第一位为 6 给出专门
+  "Pz6 momentum data is missing" 信息，否则通用信息）；结束后再检查
+  是否请求了 Pz6 但输出目录不存在，存在则抛错，未请求则记录拒绝复制
+  其他动量的日志（fail-closed，绝不拿别的动量冒充 Pz6）。
+* **状态门/失败关闭**：c0/chi2 图只接受 scalar ``fit_status`` 属于
+  (identifiable, prior_constrained)；缺失、非 scalar、npz 读失败或
+  c0 非 finite 时跳过并记录（保留真实跳过理由，不画假图）。energy
+  风格同样先算 rank/identifiability 状态；状态非
+  identifiable/prior_constrained 时已写 ``1_fit_data.npz`` 与
+  ``2_fit_report.txt``（含 NaN/状态），但跳过 7 图和 verify_report；
+  Nconf<2 时不把无 jackknife 协方差的输入送入 fit，而直接生成全 NaN
+  拟合结果与失败状态。
+
+主要公开 API
+------------
+* :func:`generate_correlator_style_plots(tmd_root, out_root, conf_ids,
+  momentum_tags, logger=print)` — 生成 test0 风格图与
+  analysis/disconnected 图/汇总。
+* :func:`generate_energy_style_plots(tmd_root, out_base, conf_ids,
+  momentum_tags, logger=print)` — 生成 test6 风格每动量目录（7 图+npz+
+  报告+verify_report）。
+内部辅助：``_parse_momentum_tag``（严格解析 Pxyz）、``_load_corr2_raw``
+（读取/清洗并补齐 2pt 数据）、``_jackknife_corr2_and_meff``（源码内
+历史辅助，实际只返回 corr2 jack 数组）、``_meff_from_corr2``（log
+有效质量曲线）。
+
+数据流与上下游
+--------------
+上游：由 ``pyqcd/testing/tmd/extended_plots.py``、测试契约
+（``_statistics_edge_contract``、``_fit_status_propagation_contract``、
+``_analysis_safety_contract``）及手动 test9_1 工作流调用；读取 TMD-PDF
+artifact 目录与固定 ``pipeline._config`` 常量 ``NT/NX/ALttc/FM2GEV/
+ENSEMBLE``。下游：在 ``out_root/plots``、``out_root/data/analysis``、
+``out_root/analysis/disconnected`` 或 ``out_base/1_result/L24x72/Pz*``
+下写 png/npz/txt/npy；本模块函数均返回 ``None``，靠文件系统产物与日志
+交互，不做回归断言（断言在调用方/测试层）。
+
+最小使用示例
+------------
+>>> generate_correlator_style_plots(                 # doctest: +SKIP
+...     tmd_root="pyqcd/testing/tmd/artifacts/initial_run",
+...     out_root="data/tmp/extended", conf_ids=[1000],
+...     momentum_tags=["P200", "P400"])
+>>> generate_energy_style_plots(                     # doctest: +SKIP
+...     tmd_root="pyqcd/testing/tmd/artifacts/initial_run",
+...     out_base="data/tmp/extended_energy", conf_ids=[1000],
+...     momentum_tags=["P200", "P400", "P600"])
+>>> _parse_momentum_tag("P200")
+(2, 0, 0)
+
+注意事项与边界
+--------------
+* 数据 IO 错误边界：``_load_corr2_raw`` 中只有 h5 读取的 torch 转换
+  被 try/except 包裹，``load_tensor_h5``/``np.load`` 的 OSError 会
+  向上抛；缺失 conf 文件只是跳过并累加 ``missing``（最后用硬编码
+  ``print`` 发 ``[warn]`` 而不是 ``logger``）。若所有 conf 都缺失，该
+  tag 不出现在返回字典中，``generate_energy_style_plots`` 因缺失 tag
+  抛 FileNotFoundError，``generate_correlator_style_plots`` 仅在
+  ``corr_raw_dict`` 为空时记录 ERROR 并返回（部分 tag 缺失则静默跳过
+  该 tag 的 meff/ratio 处理）。
+* 时间轴长度：h5/npy 读取后统一补齐/截断到 ``NT=72``（不足补 0，超出
+  截断）；``generate_energy_style_plots`` 取前 ``DT_MAX=20``，要求至少
+  20 列。``_jackknife_corr2_and_meff`` 假设原始每行长度恰为 ``NT``，
+  否则 roll 赋值形状不匹配报 ValueError。
+* ``generate_correlator_style_plots``：``ratio_3pt_all_channels.png``
+  取 ``meff_results`` 前 4 个通道与 ratio_results 交集构建 2×2 网格；
+  Pz=0（``P000``）先被排除，全无时回退全部有 ratio 的通道；全缺失则
+  不画该图（不生成常数假图）。c0/chi2 图循环 ``cand_tags[:2]``，其中
+  ``cand_tags`` 固定优先列表再回退前两个 tag；复制的 ratio png 若源
+  存在；最后尝试把 ``*_P200.png`` 复制为无后缀汇总图（仅当目标不存在）。
+  ``ratio_3pt_all_channels.png`` 图题写死 ``z=6,b=0``（即使实际
+  ``z_pick`` 不同于 6，因 nz<=6 回退用 nz//2；属源码固定标题约定）。
+* ``generate_energy_style_plots``：``Nsample=Nconf`` 且固定
+  ``jack=True``；若 ``Nconf<2`` 对每个方向走全 NaN fit 结果但随后
+  ``fit_status`` 非 identifiable 而跳过 7 图；写上
+  ``verify_report.txt`` 只在通过状态门后执行。每 tag 循环内会重新
+  读同一 ``corr_raw_dict`` 并计算当前 tag 的 x/y/z/ave 方向数据，
+  ``corr2_ave.npy`` 写入当前目录。重复运行若目录已有
+  ``corr2_ave.npy`` 会改用带 tag 后缀目录，所以不会覆盖旧产物。
+* 图中数值：``mass`` 为格点 ``log(|C(t)|/|C(t+1)|)``（``np.roll(-1)``
+  使最后一点回绕到首点）；``eff_mass_GeV`` 与各 GeV 图乘
+  ``FM2GEV/ALttc``；``meff_corr.png`` 用 ``cov_mat`` 的 3×3 协方差
+  转相关矩阵，零对角用 1e-30 防除零；``meff_hist.png`` 直方图 bin 数
+  ``int(sqrt(Nsample))``，左右面板分别为 ``mass[:, dt_ref]`` 与
+  ``fits["E0"]``。``dt_ref=(FIT_DT_START+FIT_DT_END)//2=5``。
+* 并发/资源：全部 matplotlib 函数延迟导入并 Agg；每个 fig 保存后
+  ``plt.close(fig)``，但 ``generate_energy_style_plots`` 会为每个 tag
+  打开多个 figure（顺序关闭），内存峰值随图像数量/组态数增长；无全局
+  缓存/状态。输出目录由 ``os.makedirs(..., exist_ok=True)`` 创建，文件
+  可被重复运行覆盖（除 Pz 目录冲突后缀逻辑）。
 """
 from __future__ import annotations
 
@@ -44,11 +199,29 @@ from ._proton_energy import energy_model, energy_model_jacobian
 from ..pipeline._config import NT, NX, ALttc, FM2GEV, ENSEMBLE
 
 
+# 严格三位 Pxyz 标签：fullmatch + \Z，拒绝前缀/后缀/空白。
 _MOMENTUM_TAG_RE = re.compile(r"P([0-9])([0-9])([0-9])\Z")
 
 
 def _parse_momentum_tag(tag):
-    """Parse an exact ``Pxyz`` momentum label or fail closed."""
+    """Parse an exact ``Pxyz`` momentum label or fail closed.
+
+    Args:
+        tag: 必须为 ``str``；匹配正则 ``P([0-9])([0-9])([0-9])\\Z``（等价
+            于整串恰为 P 后跟三位 0-9 数字，不允许多余前后缀/空白）。
+    Returns:
+        ``tuple[int, int, int]``：三个捕获组按出现顺序转 int，即
+        ``(d0, d1, d2)``；本模块后续代码将 ``d0`` 作为 ``pz``
+        （例如 ``P200 -> pz=2``），``d1/d2`` 作为 ``py/px`` 用于等价类
+        方向匹配。接受 ``P000`` 到 ``P999``，不做动量物理范围检查。
+    Raises:
+        TypeError: ``tag`` 不是 ``str``（消息含类型名）。
+        ValueError: 不匹配精确 ``Pxyz`` 格式（如 ``P2``、``P2000``、
+            ``p200``、带空格或非数字）。
+    Notes:
+        正则使用 ``fullmatch``，即使模式带 ``\\Z`` 也确保整串匹配；
+        解析失败不允许回退/猜测，以 fail-closed 方式阻止错误动量目录。
+    """
     if not isinstance(tag, str):
         raise TypeError(f"momentum tag must be a string, got {type(tag).__name__}")
     match = _MOMENTUM_TAG_RE.fullmatch(tag)
@@ -63,7 +236,42 @@ def _parse_momentum_tag(tag):
 # ---------------------------------------------------------------------
 
 def _load_corr2_raw(tmd_root: str, conf_ids, momentum_tags):
-    """Read ``data/conf*/corr_pp_<tag>_<cid>.h5`` into stacked samples."""
+    """Read ``data/conf*/corr_pp_<tag>_<cid>.h5`` into stacked samples.
+
+    Args:
+        tmd_root: TMD-PDF 产物根目录；文件路径固定为
+            ``<tmd_root>/data/conf<cid>/corr_pp_<tag>_<cid>.h5``，
+            缺失时回退同名 ``.npy``。``_parse_momentum_tag(tag)`` 先对所有
+            momentum_tags 校验（非法立即 TypeError/ValueError，不做 IO）。
+            ``momentum_tags`` 应为可迭代的 Pxyz 字符串序列。
+        conf_ids: 组态 ID 序列；按顺序尝试读取，每个 conf 独立判断。
+        momentum_tags: 动量标签序列（每个标签只保留实际找到的 conf）。
+    Returns:
+        dict ``{tag: ndarray}``：仅包含至少读到 1 个 conf 数据的 tag；
+        数组形状 ``(n_loaded, NT)``（``NT=72`` 来自 ``pipeline._config``），
+        float64/复数经 ``np.real`` 后的实数。每个 conf 的数组被
+        ``.real.ravel()`` 成一维，再派长为 ``NT``（不足右侧补 0，超出
+        截断）。若 HDF5 加载器返回 torch.Tensor，先 ``detach().cpu()
+        .numpy()`` 再处理。完全无可用 conf 的 tag 不写入返回字典，并
+        用硬编码 ``print`` 输出 ``[warn] tag ...: missing/total corr
+        missing``（不受调用方 logger 控制）。
+    Raises:
+        TypeError/ValueError: 非法 momentum tag（来自 ``_parse_momentum_tag``）。
+        OSError/异常: 文件存在但 ``load_tensor_h5``/``np.load`` 读失败时
+            传播；torch 导入/转换的异常在 try/except Exception 内被忽略
+            （若对象仍是 torch tensor，后续 ``np.asarray`` 可能失败）。
+    Notes:
+        * 处理优先级：``.h5`` 存在则只用 h5（不再看 .npy）；否则尝试
+          ``.npy``。两者皆无才累加 ``missing``。h5 分支只在长度 != NT
+          时 padding/截断；npy 分支总是经 tmp zeros 复制前 min(NT,len)。
+        * 取 ``real`` 会丢弃虚部（核子两点函数通常实/相位约定已处理）；
+          数组未做归一化、未去均值/求平均，直接返回原始时间序列。
+        * 部分配置缺失时仍返回不完整 ``(n_loaded, NT)``，调用方
+          （``generate_*``）用 ``raw.shape[0]`` 作为实际 Nconf 继续，
+          可能使 jackknife 样本数与原始 conf_ids 不同；调用方需注意。
+        * 之所以放在分析模块而非 IO 模块：这是 test9 扩展图的适配读取
+          逻辑，保留历史 h5/npy 双格式与补零行为以复现旧图表。
+    """
     from ..tools._io import load_tensor_h5
     for tag in momentum_tags:
         _parse_momentum_tag(tag)
@@ -72,6 +280,7 @@ def _load_corr2_raw(tmd_root: str, conf_ids, momentum_tags):
         stack = []
         missing = 0
         for cid in conf_ids:
+            # 优先读取 HDF5；路径按 conf<cid> 分目录、文件名含 tag 与 cid。
             p = os.path.join(tmd_root, "data", f"conf{cid}", f"corr_pp_{tag}_{cid}.h5")
             if os.path.exists(p):
                 arr = load_tensor_h5(p)
@@ -82,6 +291,7 @@ def _load_corr2_raw(tmd_root: str, conf_ids, momentum_tags):
                         arr = arr.detach().cpu().numpy()
                 except Exception:
                     pass
+                # 取实部并拉平；任何多余轴都被消除，随后统一到 NT。
                 arr = np.asarray(arr).real.ravel()
                 # ensure Nt=72
                 if arr.shape[0] != NT:
@@ -95,14 +305,17 @@ def _load_corr2_raw(tmd_root: str, conf_ids, momentum_tags):
                 p2 = os.path.join(tmd_root, "data", f"conf{cid}", f"corr_pp_{tag}_{cid}.npy")
                 if os.path.exists(p2):
                     arr = np.load(p2).real.ravel()
+                    # npy 分支同样补零/截断到 NT（经 tmp 复制前 min 个元素）。
                     tmp = np.zeros(NT)
                     tmp[:min(NT, arr.shape[0])] = arr[:min(NT, arr.shape[0])]
                     stack.append(tmp)
                 else:
                     missing += 1
         if stack:
+            # 仅堆叠实际存在的 conf；缺失 conf 会让 Nconf 小于 len(conf_ids)。
             data[tag] = np.stack(stack)  # (Nconf, Nt)
         if missing:
+            # 注意这里使用 print 而非 logger（历史行为保持）。
             print(f"[warn] tag {tag}: {missing}/{len(conf_ids)} corr missing")
     return data
 
@@ -112,8 +325,45 @@ def _jackknife_corr2_and_meff(corr_raw, conf_ids, dt_max=20):
 
     复用 _proton_energy.compute_corr2 的相对时间逻辑，但此处 corr_raw 已是 per-conf (Nt,) 的 C(t)，
     需先构造 (Nconf, Nt, Nt) 循环矩阵再 ti 平均，与 test6/main.py 的 compute_corr2 一致。
+
+    详细说明（重要：实际返回值）
+    ----------------------------
+    Args:
+        corr_raw: 形状 ``(Nconf, NT)`` 的实数/可 ``real`` 数组（每行一个
+            组态的时间序列 ``C(t)``；行数至少 ``len(conf_ids)``；每行必须
+            长度 ``NT``（由 ``_corr`` 的第 2/3 轴固定为 ``NT=72``）；若某
+            行长度不足/超出，循环里 ``np.roll(...)[...]`` 赋值会由 NumPy
+            报形状错误）。``conf_ids`` 的长度决定 ``Nconf`` 与循环外行数。
+        conf_ids: 组态 ID 序列；实际只用于 ``Nconf=len(conf_ids)``，未
+            用来索引 corr_raw（要求 corr_raw 行顺序/数量与之一致）。
+        dt_max: 输出相对时间长度（默认 20）；应 <= NT；构造 ``_corr2_rel``
+            第三维为 dt_max，随后 mean 后得到 ``(Nconf, dt_max)``。
+    Returns:
+        ``corr2_jack``：形状 ``(Nconf, dt_max)`` 的数组（``resample``
+        jackknife 伪值的 ``.real``；若 Nconf==1 则填 NaN）。**注意**：
+        尽管函数名含 ``and_meff`` 且原 docstring 提到 meff，本实现并
+        未返回 meff，也未在函数内调用 ``_meff_from_corr2``；调用者需要
+        有效质量时应另行调用 ``_meff_from_corr2(corr2_jack)``（或改走
+        ``generate_energy_style_plots`` 的绘图链）。
+    Raises:
+        ValueError: ``corr_raw`` 行长度不匹配 ``NT`` 导致 roll 赋值失败；
+            ``resample`` 对空/非法轴抛出的 ValueError；``corr_raw`` 行数
+            少于/多于 Nconf 时循环索引/形状问题由 NumPy 抛出。
+    Notes:
+        * 内部步骤（照源码如实描述）：先对每个 conf 构造
+          ``_corr[i, :, ti] = np.roll(arr, -ti)``（源码注释意为此举按
+          ``t_src=ti`` 展开；``roll(-ti)`` 把 index t 变成 ``arr[(t+ti)%NT]``），
+          再对每个 ti 取 ``np.roll(_corr[:, :, ti], shift=-ti, axis=1)
+          [:, :dt_max]``（注意两次 roll 都是 ``-ti``，并非一正一负），
+          随后沿 ti 轴平均得到 ``_corr2_ave``，最后对 ``_corr2_ave`` 做
+          delete-one jackknife（``resample``）取实部输出。
+        * 源码里 ``jack_samples = resample(raw, ...)`` 计算后未使用
+          （冗余兼容操作，保留不改）。
+        * ``_corr2_ave`` 是逐组态在 ti 上的平均值（对 C 做循环平均），
+          结果单位与输入相同；不做归一化、不乘 fm2GeV/a。
     """
     Nconf = len(conf_ids)
+    # 展开为循环矩阵 (conf, t_sink, t_src)；用 np.roll 实现平移不变 C(t)。
     _corr = np.zeros((Nconf, NT, NT), dtype=np.complex128)
     for i, arr in enumerate(corr_raw):
         # _corr[i, t_sink, t_src] = C((t_sink - t_src) mod Nt)
@@ -127,13 +377,33 @@ def _jackknife_corr2_and_meff(corr_raw, conf_ids, dt_max=20):
     for ti in range(NT):
         _corr2_rel[:, ti, :] = np.roll(_corr[:, :, ti], shift=-ti, axis=1)[:, :dt_max]
     _corr2_ave = _corr2_rel.mean(axis=1)  # (Nconf, dt_max)
-    # jackknife
+    # jackknife：输出 (Nconf, dt_max) 伪值，仅取实部（本函数未返回 meff）。
     corr2_jack = resample(_corr2_ave, jackknife=True, Nsample=Nconf).real  # (Nsample,Nt)
     return corr2_jack
 
 
 def _meff_from_corr2(corr2_jack):
-    """meff = log(|C(t)|/|C(t+1)|) , shape (Nsample, dt_max)."""
+    """meff = log(|C(t)|/|C(t+1)|) , shape (Nsample, dt_max).
+
+    Args:
+        corr2_jack: 形状 ``(Nsample, n_tsep)`` 的两点函数重采样数组（可
+            实数/复数）；通常为 ``_jackknife_corr2_and_meff`` 输出或
+            ``generate_energy_style_plots`` 中的 ``corr2_dict[d]``。
+    Returns:
+        同形状数组：``np.log(np.abs(corr2_jack) / np.abs(np.roll(
+        corr2_jack, shift=-1, axis=1)))``。分母用负向 roll -1 取下一时间
+        点（末索引回绕到第 0 点）；结果无 ``FM2GEV/ALttc`` 因子，为格点
+        单位/无量纲的 log 比值（通常有效质量 = 该值，因为正关联函数
+        递减使 |C(t)|/|C(t+1)|>1）。
+    Raises:
+        无显式异常；除法零/NaN/Inf 由 NumPy 产生（可能发 RuntimeWarning）。
+    Notes:
+        * 不检查输入 finite/形状；不返回误差（误差需由 ``sem`` 对返回
+          曲线再算）；不含 cosh/log 分支选择（固定 log 型）。
+        * 与 ``generate_energy_style_plots`` 内联的
+          ``mass[d] = np.log(np.abs(c)/np.abs(np.roll(c,-1,axis=1)))``
+          公式一致；最后一点因周期回绕可能受周期边界影响。
+    """
     return np.log(np.abs(corr2_jack) / np.abs(np.roll(corr2_jack, shift=-1, axis=1)))
 
 
@@ -148,6 +418,62 @@ def generate_correlator_style_plots(
     test9 的 nucleon 2pt 替代 pion/proton 双强子；动量标签作为 channel。
     ratio 图只消费已有 TMD ratio artifact 的真实 R(τ)；缺失时显式跳过。
     c0/chi2 图还要求同一 central fit artifact 带有可接受的显式状态。
+
+    详细 Args/返回/异常/产物
+    ------------------------
+    Args:
+        tmd_root: TMD-PDF 产物根目录（含 ``data/conf*/corr_pp_*`` 与
+            ``analysis[/_b]/tmd_ratio/...``）。
+        out_root: 新图表/数据输出根目录；函数创建
+            ``<out_root>/plots``、``<out_root>/analysis/disconnected``、
+            ``<out_root>/data/analysis``。
+        conf_ids: 组态 ID 序列（传给 ``_load_corr2_raw``，并用于图题
+            Nconf；不参与拟合之外的索引重建）。
+        momentum_tags: 动量标签（Pxyz 序列）；非法标签在加载时抛
+            TypeError/ValueError。
+        logger: 日志函数，默认 ``print``；用于保存/跳过/错误提示。
+    Returns:
+        ``None``。副作用写文件：
+        * ``<out_root>/plots/meff_all_channels.png``、
+          ``correlators_all_channels.png``（前 4 个可用 tag 的 2×2 对比）；
+          ``ratio_3pt_all_channels.png``（若至少一个真实 TMD ratio 通道）；
+        * ``<out_root>/data/analysis/meff_proton_<tag>_{mean,err}.npy``、
+          ``corr_proton_<tag>_{mean,err}.npy``（逐 tag）；
+        * ``<out_root>/analysis/disconnected/c0_proton_<tag>.png``、
+          ``chi2_proton_<tag>.png``、``ratio_proton_<tag>.png``（复制源 png）
+          以及尝试的 ``c0/chi2/ratio_proton.png`` 无后缀副本（取 P200）。
+    Raises:
+        TypeError/ValueError: ``_parse_momentum_tag`` 校验失败。
+        OSError: 读写/保存文件失败或 h5/npy 加载失败。
+        ValueError: 内部数组形状不合法（如 resample/拟合/列堆叠）；
+            TMD ratio 的格式异常在 try 内被捕获并记录 unavailable。
+    Notes:
+        * 数据缺失：``_load_corr2_raw`` 返回空字典时记录 ERROR 后直接
+          返回（不创建 plots/data/analysis 以外的文件）。部分 tag 缺失
+          时仅对可用 tag 生成 meff/corr 文件；ratio 缺失逐个记录 skip。
+        * meff 通道：每 tag 用 ``Jackknife(raw)`` + ``_analyse.meff``
+          （log 型，含 FM2GEV/ALttc 换算）得到 GeV 有效质量；平台窗先
+          [6,min(NT-2,12))、mask finite & err>0 & m>0.01 权重
+          1/(err²+1e-10)，不足 2 点回退 [2,min(8,NT-1))（无 m>0.01
+          条件）；E0/E0_err 为加权均值/1/sqrt(Σw)，mask 空则 NaN。
+          E_exp 按 pz=第一位数字：pz=0 为 1.0 GeV（固定质量参考），
+          否则 sqrt(1.0²+p_phys²)；``dev`` 占位为 0.0（本函数未计算
+          dev 数值，与 ``_correlators`` 不同）。
+        * ratio 读取：只接受 5 维且 shape[0]>0 且全 finite 的
+          ``ratio_proton_<tag>.npy``；取 ``dt=min(10,dt_axis-1)`` 的
+          ``R(tau)`` 与 ``sem(...)``，z 取 ``6 if nz>6 else nz//2``，
+          b=0；异常（OSError/ValueError/IndexError）记录 unavailable
+          reason。Pz=0 的 P000 先排除以保持物理动量图意义。
+        * c0/chi2：``fit_npz`` 读取的 ``fit_status`` 必须为 scalar 且
+          in (identifiable, prior_constrained)，否则记录 skip；``c0``
+          取 ``c0_mean_<tag>.npy`` 的 b=0 切片，误差若 ``c0_err_*.npy``
+          存在否则零误差；chi2 必须来自同一 fit_data.npz 的 ``"chi2"``
+          且 ndim>=2/shape0>0/all finite，取 ``mean(axis=0)`` 的 b=0
+          切片画散点（ylim 0..2、hline 1）。ratio png 只复制源存在者。
+        * 安全/状态：所有图都会跳过而非用占位/假数据；logger 记录原因；
+          本函数不返回状态或校验结果，调用方/契约需检查产物文件存在与
+          内容。``fit_data`` NpzFile 在每条路径正确 close（continue 前）。
+        * 详见模块 docstring 的布局、等价类和输出命名约定。
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -164,6 +490,7 @@ def generate_correlator_style_plots(
     if not corr_raw_dict:
         logger("[ERROR] 无 corr 数据，无法生成 test0 style plots")
         return
+    # 注意：下面逐 tag 生成 meff 结果并先写 data/analysis 的 npy 兼容文件。
 
     # 构造 meff_results 供 plot_meff_results 调用（模拟 pipeline._steps 的结构）
     meff_results = {}
@@ -174,6 +501,7 @@ def generate_correlator_style_plots(
         # 用 Jackknife 样本计算 meff，再求 mean/err
         # 先对 raw 做 jackknife sample
         jack_samples = resample(raw, jackknife=True, Nsample=Nconf)  # (Nsample, Nt)
+        # （jack_samples 仅为兼容/历史保留，后续实际用 Jackknife 类重算）
         # effective mass: log for pion-like, cosh for proton?  test9 均为 nucleon proton → log/cosh 均可，此处用 log (与 test6 一致)
         # 同时计算 corr mean/err: jack_samples mean
         from ..analysis._analyse import Jackknife, meff as _meff
@@ -188,10 +516,12 @@ def generate_correlator_style_plots(
         merr_GeV = merr
         # 平台窗：proton 6-12, pion 5-18，这里统一 6-12
         ps, pe = 6, min(NT - 2, 12)
+        # 平台窗 [6,min(NT-2,12))；不足 2 点回退 [2,min(8,NT-1))（放宽 >0.01 门）。
         mask = np.isfinite(mmean[ps:pe]) & (merr[ps:pe] > 0) & (mmean[ps:pe] > 0.01)
         if np.sum(mask) < 2:
             ps, pe = 2, min(8, NT - 1)
             mask = np.isfinite(mmean[ps:pe]) & (merr[ps:pe] > 0)
+        # 误差加权平均；mask 空时显式给 NaN 防止除零。
         w = 1.0 / (merr[ps:pe][mask] ** 2 + 1e-10)
         E0 = float(np.sum(mmean[ps:pe][mask] * w) / np.sum(w)) if np.sum(mask) else float(np.nan)
         E0_err = float(1 / np.sqrt(np.sum(w))) if np.sum(mask) else float(np.nan)
@@ -281,9 +611,10 @@ def generate_correlator_style_plots(
     plt.close(fig)
     logger(f"  Saved {os.path.join(pdir, 'correlators_all_channels.png')}")
 
-    # --- ratio_3pt_all_channels.png ---
+    # ratio_3pt_all_channels.png ---
     # 使用已有 TMD ratio 的 R(tau)；缺失时必须显式跳过，不能用 R=1
     # 冒充数据。数组约定为 (Nsample, dt, dtau, nz, nb)。
+    # 逐 tag 先查 analysis/tmd_ratio，再查 analysis_b 回退路径。
     ratio_results = {}
     unavailable_ratio_tags = []
     for tag in momentum_tags:
@@ -299,10 +630,12 @@ def generate_correlator_style_plots(
             continue
         try:
             arr = np.asarray(np.load(p))
+            # 5D 非空全 finite 才作为真实 ratio；否则记录 unavailable 并跳过。
             if (arr.ndim != 5 or arr.shape[0] == 0
                     or not np.isfinite(arr).all()):
                 raise ValueError("invalid shape or non-finite values")
             rm = arr.mean(axis=0)  # (dt, dtau, nz, nb)
+            # 固定取较早/中部 t_sep 切片（单样本由 sem 返回 NaN，这里在 n=1 时置零差）。
             dt = 10 if rm.shape[0] > 10 else rm.shape[0] - 1
             nz = rm.shape[2]
             if dt < 0 or nz == 0 or rm.shape[3] == 0:
@@ -385,6 +718,7 @@ def generate_correlator_style_plots(
             except (OSError, ValueError) as error:
                 fit_reason = f"central fit artifact is unreadable: {error}"
 
+        # 状态门：只有中心拟合有显式可辨识状态才允许读取并绘制 c0/chi2。
         if fit_status not in ("identifiable", "prior_constrained"):
             logger(f"  {tag} c0/chi2 skipped: fit status unavailable "
                    f"({fit_reason})")
@@ -481,6 +815,74 @@ def generate_energy_style_plots(
     out_base 为 test9_1 根目录（包含 1_result）。
     每个 Pz 对应一个 momentum_tag 的 pz 值 (P000->0, P200->2, P400->4, P020->2 等需解析)
     仅生成输入标签真实对应的 Pz 目录；Pz6 缺失时绝不复制其他动量冒充。
+
+    详细 Args/返回/异常/产物
+    ------------------------
+    Args:
+        tmd_root: TMD-PDF 产物根目录（读取 ``data/conf*/corr_pp_*``）。
+        out_base: 输出根目录，将在其下创建
+            ``1_result/L24x72/Pz<pz_val>[_<tag>]/``（已有旧目录冲突时
+            加 ``_<tag>`` 后缀）。
+        conf_ids: 组态 ID 序列；用于加载与 Nconf 标签（实际 Nconf 取
+            ``raw.shape[0]`` 即成功读取组态数）。
+        momentum_tags: 请求的动量标签序列；所有标签都必须有至少一个
+            成功读取的数据，否则抛 FileNotFoundError（不生成部分）。
+        logger: 日志函数，默认 ``print``。
+    Returns:
+        ``None``。每个动量输出目录写：
+        * ``corr2_{x,y,z,ave}.npy``（形状 ``(Nconf,20)`` 的
+          ``|jackknife C(dt)|``）；
+        * ``1_fit_data.npz``（逐方向 ``c0,c1,E0,dE,chi2`` 样本数组、
+          ``fit_status_<dir>``、``effective_rank_<dir>``、
+          ``sample_rank_<dir>``、``required_rank_<dir>=4``、
+          ``fit_reason_<dir>``，以及聚合标量 ``fit_status/fit_reason/
+          effective_rank/sample_rank/required_rank``）；
+        * ``2_fit_report.txt``（ASCII 表格+每方向状态/秩/拟合摘要）；
+        * 仅在聚合状态为 identifiable/prior_constrained 时另写 7 图：
+          ``eff_mass.png``、``sem_comparison.png``、``eff_mass_GeV.png``、
+          ``eff_mass_fit_dirs.png``、``corr2_raw.png``、``meff_corr.png``、
+          ``meff_hist.png``，以及 ``verify_report.txt``。
+    Raises:
+        TypeError/ValueError: 非法 momentum tag；或内部拟合/数值/绘图
+            参数异常（如列数不足 DT_MAX、resample 形状问题）。
+        FileNotFoundError: 任意请求 tag 无数据；缺失 tag 第一位为 6 时
+            错误信息为 "Pz6 momentum data is missing..."，否则
+            "no correlation data found for momentum tag(s): ..."；循环结束
+            若请求过 Pz6 但 ``Pz6`` 目录不存在也抛 "Pz6 was requested
+            but no Pz6 output was generated"。
+        OSError: 文件读写/保存失败。
+    Notes:
+        * 流程：解析所有 tag -> 读所有 corr -> 缺失检查 -> 每 tag：
+          计算当前 tag 的 corr2（ave）及立方等价类 x/y/z 方向数据 ->
+          保存 corr2 -> 四方向拟合（窗 [3,7]，5 数据点，模型
+          energy_model，FitParams p0={c0:0.6,c1:0.6,E0:1.5,dE:0.4},
+          svdcut=1e-6,jacobian=energy_model_jacobian）-> 写 npz/report
+          -> 若聚合状态不通过则 logger 并 continue（不画 7 图/不写
+          verify_report）-> 画 7 图 + verify_report。
+        * 状态门：Nconf<2 时不调用 ``fit``，直接构造全 NaN 结果与
+          failure_reason "Nconf={Nconf} cannot support delete-one
+          jackknife covariance" 并走 fit_status_from_samples；否则
+          ``fit`` 后计算 covariance_effective_rank(svdcut=1e-6) 与
+          sample_rank，并用 fit_identifiability(Ndata=5, n_params=4,
+          effective_rank, sample_rank, has_prior) 门 +
+          fit_status_from_samples(last_fit)。``has_prior`` 当前默认
+          False（fitpa.prior 为空）。
+        * 每方向拟合的 y 为 ``corr2_dict[d][:, dt]`` 按 dt∈[3..7]
+          组成的 ``(Nsample, 5)``；注意 x/y/z 方向由等价类启发式选 tag
+          （可能重复同一 raw），``ave`` 固定用当前 tag 的 ``corr2``。
+        * 绘图单位：``mass=log(|C(t)|/|C(t+1)|)`` 格点单位；GeV 图乘
+          ``unit=FM2GEV/ALttc``（≈1.874 GeV）；拟合带对应 [3,7]；
+          ``sem`` 固定 jackknife=True（即使 Nsample 与 Nconf 不同）；
+          ``eff_mass.png`` y 轴动态以拟合 E0_ave 为中心；
+          ``meff_corr.png`` 用温度 t_ref=5 的 x/y/z 三方向 3×3 相关矩阵；
+          ``meff_hist.png`` 左右分别画 mass[:,5] 与 fits[d]["E0"] 直方图。
+        * 命名冲突：若 ``Pz<pz_val>`` 已存在且内有 ``corr2_ave.npy``，
+          自动改用 ``Pz<pz_val>_<tag>``；不会覆盖已有目录内容。循环末尾
+          校验请求的 Pz6 目录存在，否则报错；未请求 Pz6 时只打印拒绝
+          复制其他动量的日志。
+        * 本函数每 tag 重新使用同一 corr_raw_dict，不缓存 meff/mass
+          之外结果；输出全部为真实数据/状态，不完整协方差或失败拟合
+          不会生成 7 图（但保留 NaN/状态 npz 与 report 供审计）。
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -514,7 +916,7 @@ def generate_energy_style_plots(
 
     # 为每个 tag 单独生成目录
     for tag, raw in corr_raw_dict.items():
-        # 保持与 test9 定义：Pxyz 的 x 分量是 Pz。
+        # 保持与 test9 定义：Pxyz 的第一位数字作为 Pz 目录标签。
         pz_val = _parse_momentum_tag(tag)[0]
         out_dir = os.path.join(base_out, f"Pz{pz_val}")
         # 若已存在同 Pz 多 tag (如 P200 和 P020 都是 Pz2 但不同方向)，则加后缀以区分
@@ -547,7 +949,7 @@ def generate_energy_style_plots(
         # 计算当前 tag 的 |P|^2
         pz, py, px = _parse_momentum_tag(tag)
         psq = pz*pz + py*py + px*px
-        # 寻找等价类
+        # 寻找等价类：|P|² 相同的动量 tag；缓存值 raw 供方向选择。
         equiv = []
         for t, raw2 in corr_raw_dict.items():
             qz, qy, qx = _parse_momentum_tag(t)
@@ -567,10 +969,10 @@ def generate_energy_style_plots(
                 elif axis=="z" and qz!=0:
                     candidates.append((t,r))
             if candidates:
-                # 取第一个，按 tag 排序稳定
+                # 取 tag 字典序第一个，保证方向选择稳定。
                 candidates.sort()
                 return candidates[0][1]
-            # 回退：取等价类第一个
+            # 回退：取等价类第一个（可能重复本身/另一方向）。
             if equiv:
                 equiv.sort()
                 return equiv[0][1]
@@ -637,6 +1039,7 @@ def generate_energy_style_plots(
                     res, None, has_prior=has_prior,
                     failure_reason=fit_reason)
             else:
+                # 正常路径：四方向逐样本 lsqfit；再用协方差秩门 + 最后拟合标注定状态。
                 res, cov, cond, last_fit = fit(
                     sub,
                     x_coor,
@@ -680,6 +1083,7 @@ def generate_energy_style_plots(
             save_dict[f"required_rank_{d}"] = np.asarray(
                 len(p0), dtype=np.int64)
             save_dict[f"fit_reason_{d}"] = np.asarray(fit_reasons[d])
+        # 跨 x/y/z/ave 聚合状态：只有四方向全部过门才整体可辨识；失败也写文件。
         fit_status, fit_reason = aggregate_fit_statuses(
             statuses.values(), fit_reasons.values())
         save_dict.update({
@@ -735,6 +1139,7 @@ def generate_energy_style_plots(
             continue
 
         # 绘图使用拟合结果；统计不可辨识或拟合失败时已在上方落盘并跳过。
+        # 有效质量曲线 mass[d](t)=log|C(t)/C(t+1)|，后续 GeV 图再乘 unit。
         mass = {}
         for d, c in corr2_dict.items():
             mass[d] = np.log(np.abs(c) / np.abs(np.roll(c, -1, axis=1)))

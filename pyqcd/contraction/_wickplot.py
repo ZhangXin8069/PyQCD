@@ -1,8 +1,86 @@
 """Wick 缩并图 QC 可视化（整合 lqcddb autowick.plot_figure_wick）。
 
-对 wick_contraction 产出的 result_dict 画缩并示意图：夸克节点、传播子
-箭头、γ 矩阵虚线、束缚态分隔与时间轴，全部视觉参数随图复杂度自适应。
-2pt/3pt/4pt+ 通用。纯 matplotlib，无物理计算。
+模块定位
+--------
+``_wickplot`` 是 ``pyqcd.contraction`` 的可视化/QC 辅助模块：消费
+``wick_contraction`` 返回的单个结果 dict，画出学术示意图式的 Wick
+缩并图，帮助人工核对缩并配对、费米子符号、时间区间归属与 γ/V 结构。
+它不做物理计算、不读写物理数据；全部绘制基于 ``matplotlib``（可选
+依赖，安装 ``pip install "pyqcd[plot]"``），并强制使用无交互 ``AGG``
+后端以便无显示环境/批处理生成图。
+
+物理/图形内容
+-------------
+图中每个强子时间区间（由 ``'|'`` 分隔符成对定义）画为一个带颜色的
+圆角背景区（Sink、Current 1..N、Source），每个夸克/反夸克画为带颜色
+的圆节点（味色表 ``QC``；反夸克显示上划线 ``\\bar{q}``），节点上方
+标注 ``[label] R n``（label 为收缩字母、R 为 S/C/K 区间标记）。传播子
+（peram）画为带箭头的弧线（从源端指向汇端/按两端位置自动定向，端点
+收缩到圆边界），γ 矩阵画为连接两个相邻夸克节点的橙色虚线并带
+``Γ`` 标签，VVV/VDV 顶点画为带名称的圆角标签，另画时间方向箭头、
+粒子分隔虚线、图例与左下角收缩指标/分量/符号信息框。
+
+自适应缩放
+----------
+所有视觉尺寸（圆半径 ``RAD``、间距 ``DY``/``PAD``、线宽、字号、
+箭头头部、偏移等）统一乘以由复杂度导出的 ``scale``::
+
+    complexity = max(n_quarks, 6) * (1 + 0.15 * (n_regions - 1))
+    scale = clip(8.0 / complexity, 0.75, 1.0)
+
+即夸克/区间越多，元素越小（下限 0.75 防止过小），使 2pt/3pt/4pt+
+多粒子算符在同一画布逻辑下保持可读；画布尺寸也随 scale/夸克数缩放。
+区域 x 位置与当前插入区 x 布局按 2pt/3pt+ 分别动态计算；y 位置按
+区间内夸克顺序堆叠，当前插入区整体下移以免与源/汇重叠。
+
+公开 API
+--------
+* ``plot_figure_wick(result_dict, diagram_index=0, Cpt='2pt',
+  plot_text=True)``：绘制单张 Wick 图并返回 ``(fig, ax)``。
+
+上下游与调用方
+--------------
+* 上游：``wick_contraction`` 的结果 dict（必须含 ``result_name``、
+  ``result_sign``、``result_indx``、``quark_pos``、``peram``、
+  ``gamma_pos``、``sep_pos``、``source_operators``、``sink_operators``、
+  ``curr_operators`` 等键）；matplotlib（延迟导入）。
+* 下游：``pyqcd.contraction.__init__`` 导出 ``plot_figure_wick``；
+  QC/文档工具、测试脚本在需要检查缩并结构时调用并保存 figure；
+  分析/物理生产链不依赖本模块。
+* 数据流：纯字典 → matplotlib figure/axes（内存对象）；函数本身不
+  ``savefig``（调用方自行保存/关闭），不修改 ``result_dict``。
+
+最小使用示例（仅作文档说明）
+============================
+.. code-block:: python
+
+    from pyqcd.contraction import wick_contraction, plot_figure_wick
+    w = wick_contraction(
+        ["|", "u", "gamma_5", "d^d", "|"],
+        ["|", "u^d", "gamma_5", "d", "|"], Cpt="2pt")
+    fig, ax = plot_figure_wick(w, diagram_index=0, Cpt="2pt")
+    fig.savefig("wick_2pt.png", dpi=200, bbox_inches="tight")
+
+注意事项/边界
+--------------
+1. ``result_dict`` 必须为 dict 且含函数内 ``required`` 列出的 10 个
+   键，否则抛 ``KeyError``（消息列出缺失键并提示来自
+   ``pyqcd.contraction.wick_contraction``）。
+2. 缺少 matplotlib 时抛 ``ImportError``，消息给出
+   ``pip install "pyqcd[plot]"`` 提示（而非裸 ModuleNotFoundError）。
+3. 函数调用 ``matplotlib.use('AGG')`` 设置全局后端（在导入 pyplot 前），
+   对当前进程的交互式绘图环境有副作用——适合批处理/QC；返回的
+   ``fig, ax`` 由调用方负责 ``plt.close(fig)`` 释放。
+4. ``Cpt`` 只区分 ``'2pt'`` 与其余（用于布局与标题/标签后缀）；
+   ``'3pt'``/``'4pt'`` 等走非 2pt 布局，当前插入区数
+   ``n_cur = max(0, n_regions - num_source_intervals -
+   num_sink_intervals)``。
+5. ``diagram_index`` 用于索引 ``result_sign``/``peram``/
+   ``result_indx``/``result_name``；越界会由列表索引抛 ``IndexError``。
+6. ``plot_text=False`` 跳过 γ/顶点文字标注（仍画节点、传播子、区域、
+   图例/信息框）；用于减少拥挤图。坐标/色表仅作示意，不表达物理
+   度量。
+7. 该模块不写文件、不做物理计算；不含依赖 ``refer``/``testing``。
 """
 from typing import Literal
 
@@ -10,10 +88,72 @@ import numpy as np
 
 
 def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4pt']='2pt', plot_text:Literal[True, False] = True):
-    """**Wick contraction diagram** — fully general for 2pt/3pt/4pt+.
+    """绘制一张 Wick 缩并示意图（2pt/3pt/4pt+ 通用，全部参数自适应）。
 
+    **Wick contraction diagram** — fully general for 2pt/3pt/4pt+.
     All visual parameters scale automatically with diagram complexity.
     Requires matplotlib: ``pip install "pyqcd[plot]"``.
+
+    图形包含：时间区间背景（Sink/Current/Source）、夸克与反夸克节点、
+    传播子箭头弧线、γ 矩阵虚线（橙色）、VVV/VDV 顶点标签、粒子分隔
+    虚线、时间方向箭头、图例、左下信息框（收缩索引/分量/符号）以及
+    标题；所有尺寸按 ``scale`` 统一缩放。
+
+    Parameters
+    ----------
+    result_dict : dict
+        ``wick_contraction`` 返回的单图结果字典。必需键：
+        ``result_name``、``result_sign``、``result_indx``、
+        ``quark_pos``、``peram``、``gamma_pos``、``sep_pos``、
+        ``source_operators``、``sink_operators``、``curr_operators``。
+        此外函数在开头直接读取 ``V``（顶点列表，虽未列入预检
+        ``required`` 元组，缺失会在 ``result_dict['V']`` 处抛
+        ``KeyError``；即使 ``plot_text=False`` 也会读取）。
+        各字段按该模块约定解析（``quark_pos`` 元素为
+        ``(pos, qtype, label)``；``peram`` 条目含
+        ``[q_pos, aq_pos, type, label4, (t_q,t_aq)]``；``gamma_pos``
+        条目含 ``(*cut, gidx, time)``；``V`` 为顶点列表等）。
+    diagram_index : int, default 0
+        选择字典中哪张图（索引 ``result_sign``/``peram``/
+        ``result_indx``/``result_name``）。
+    Cpt : {'2pt','3pt','4pt'}, default ``'2pt'``
+        关联类型；仅 ``'2pt'`` 走专门的 2pt 二区布局与 ``'2-pt'``
+        标题标签，其余走多区（含 Current）布局并标 ``f'{n_regions}-pt'``
+        （实际用于标题的 ``tag`` 变量在函数中计算但未使用，标题使用
+        ``Cpt`` 原串）。
+    plot_text : bool, default True
+        为 False 时跳过 γ 虚线/标签与 VVV/VDV 顶点文字绘制（仍画其余
+        元素），用于减少拥挤。
+
+    Returns
+    -------
+    tuple[matplotlib.figure.Figure, matplotlib.axes.Axes]
+        ``(fig, ax)``；调用方负责保存/关闭（函数不写文件）。
+
+    Raises
+    ------
+    KeyError
+        ``result_dict`` 不是 dict 或缺少必需键；错误消息列出缺失键。
+    ImportError
+        未安装 matplotlib；提示 ``pip install "pyqcd[plot]"``。
+    IndexError
+        ``diagram_index`` 超出各 per-diagram 列表范围。
+
+    Notes
+    -----
+    * 函数在导图前调用 ``matplotlib.use('AGG')`` 设置无交互后端（在
+      import pyplot 之前），适合批处理/服务器；之后 ``plt.subplots``
+      创建画布，``plt.tight_layout()`` 后返回。
+    * 布局：x 方向 Sink 区在左、Source 区在右、Current 区居中（2pt
+      时只有 Sink/Source）；y 方向按区间内夸克列表逐点堆叠，Current
+      区整体从 ``base_h + 2*scale`` 起并逐区间下移。
+    * 传播子箭头端点在圆边界上（按两端圆心的单位向量内缩 RAD）；若
+      两节点距离小于 ``2*RAD + 0.01*scale`` 则跳过箭头（避免退化）。
+      箭头颜色从 8 色 ``PC`` 循环取。
+    * γ 标签下标由 ``gname.replace('gamma_','').split('_')`` 拼成；
+      若 γ 名不是 ``gamma_*`` 形式仍会生成标签（替换无效果）。
+    * ``plot_text=False`` 时 VVV/VDV 也不画；图例仅包含出现过的味。
+    * 纯 QC/示意；坐标位置、颜色、线宽不表达任何物理量。
     """
     required = (
         'result_name', 'result_sign', 'result_indx', 'quark_pos', 'peram',
@@ -39,6 +179,7 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
     import matplotlib.pyplot as plt
 
     # ── Pre-compute structure to determine scale ───────────────────
+    # 取出当前 diagram_index 的符号、peram 列表、einsum 串与 components 名。
     quark_pos  = result_dict['quark_pos']
     gamma_pos  = result_dict['gamma_pos']
     V_info     = result_dict['V']
@@ -51,16 +192,20 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
     is_2pt = (Cpt == '2pt')
 
     # ── Region intervals ───────────────────────────────────────────
+    # 每两个 | 之间构成一个时间区间；先排序再配对成 (low, high)。
     sorted_sep = sorted(sep_pos)
     intervals = [(sorted_sep[i], sorted_sep[i + 1])
                  for i in range(0, len(sorted_sep), 2)]
     n_regions = len(intervals)
 
+    # 由 sink/source 算符中 | 的个数推断两端区间数；剩余为 current 区间。
     num_source_intervals = len([0 for x in result_dict['source_operators'] if x == '|']) // 2
     num_sink_intervals   = len([0 for x in result_dict['sink_operators']   if x == '|']) // 2
     n_cur = max(0, n_regions - num_source_intervals - num_sink_intervals)
 
     # ── Classify quarks into regions ───────────────────────────────
+    # 按夸克 token 位置落入的区间，分配到 sink（前）/current（中）/
+    # source（后）三组；组内按 token 位置升序以稳定节点顺序。
     src_quarks = []
     snk_quarks = []
     cur_quarks = [[] for _ in range(n_cur)]
@@ -84,6 +229,8 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
     # ── Scale factor — derived from diagram complexity ─────────────
     n_quarks = len(quark_pos)
     # More quarks / more regions → smaller base elements, but bounded
+    # 复杂度随夸克数与区间数（每多一区间 +15%）增长；scale 限制在
+    # [0.75, 1.0]，防止元素过小或过大。
     complexity = max(n_quarks, 6) * (1 + 0.15 * (n_regions - 1))
     scale = max(0.75, min(1.0, 8.0 / complexity))
 
@@ -141,6 +288,7 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
             letter_to_quark[ch] = (qtype, idx)
 
     def get_region(idx):
+        """按 token 位置 ``idx`` 返回其所属时间区间 ``(low, high)``，无则 None。"""
         for low, high in intervals:
             if low <= idx <= high:
                 return (low, high)
@@ -233,6 +381,7 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
 
     # ── Particle separator lines ───────────────────────────────────
     def get_particle_intervals(operators):
+        """由算符 token 列表中成对 ``'|'`` 返回各强子粒子区间位置对。"""
         sep_positions = [i for i, op in enumerate(operators) if op == '|']
         return [(sep_positions[i], sep_positions[i + 1])
                 for i in range(0, len(sep_positions), 2)]
@@ -245,6 +394,7 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
     source_offset  = curr_offset + len(result_dict['curr_operators'])
 
     def draw_particle_separator_lines(quarks, ys, region_x, particle_intervals, offset=0):
+        """在同一时间区内按粒子区间画水平虚线，分隔相邻强子节点组。"""
         if len(quarks) <= 1:
             return
 
@@ -278,6 +428,7 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
 
     # ── Helper: position by operator index ─────────────────────────
     def gq(qidx):
+        """按夸克 token 位置 ``qidx`` 返回其节点画布坐标 ``(x, y)``，未知返回 (None,None)。"""
         for i, (idx, _, _) in enumerate(src_quarks):
             if idx == qidx:
                 return SRC_X, src_ys[i]
@@ -292,12 +443,14 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
 
     # ── Draw quark nodes ───────────────────────────────────────────
     def display_name(qtype):
+        """把夸克 token 转为图中标签：反夸克 ``q^d`` → ``\\bar{q}``（LaTeX）。"""
         if '^d' in qtype:
             base = qtype.replace('^d', '')
             return r'$\bar{' + base + '}$'
         return qtype
 
     def draw_node(cx, cy, qtype, lbl, rlabel, ni):
+        """在画布 ``(cx,cy)`` 画一个夸克圆节点，并在上方标注编号/收缩字母。"""
         c = QC.get(qtype, '#95A5A6')
         ax.add_patch(plt.Circle((cx, cy), RAD, color=c,
                                 ec='#2C3E50', lw=LW_NODE, zorder=5))
@@ -387,6 +540,10 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
                     bbox=dict(boxstyle='round,pad=0.25', fc='#FDEDEC',
                               ec=col, alpha=0.95), zorder=8)
     # ── Build propagator list ──────────────────────────────────────
+    # peram 的 p[3] 是 4 字符组合标签 q_label[0]+aq_label[0]+
+    # q_label[1]+aq_label[1]；letter_to_quark 已把每个标签的两个字符
+    # 都映射到节点，因此取 pstr[0]（quark 端）与 pstr[1]（antiquark
+    # 端）定位传播子两端节点。
     quark_propagators = []
     for p in peram_list:
         pstr = p[3]
@@ -399,8 +556,10 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
         quark_propagators.append(dict(
             src_idx=si[1], snk_idx=ki[1],
             src_qtype=si[0], snk_qtype=ki[0]))
-        
+
     # ── Propagators — arrows land on circle boundaries ─────────────
+    # 每个传播子从源端圆心指向汇端圆心，但起止点各内缩一个圆半径，
+    # 使箭头恰好落在节点圆周上而不穿过圆内文字。
     PC = ['#2980B9', '#8E44AD', '#D35400', '#27AE60',
           '#C0392B', '#16A085', '#7F8C8D', '#F1C40F']
 
@@ -413,6 +572,7 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
 
         dist = np.sqrt((kx - sx)**2 + (ky - sy)**2)
         if dist < 2 * RAD + 0.01 * scale:
+            # 两圆几乎重叠/重合，画箭头会退化，直接跳过。
             continue
 
         # Unit direction vector (source center → sink center)
@@ -420,12 +580,15 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
         uy = (ky - sy) / dist
 
         # Arrow endpoints on circle boundaries
+        # 起点沿单位向量 +RAD，终点沿反方向 -RAD。
         start_x = sx + RAD * ux
         start_y = sy + RAD * uy
         end_x   = kx - RAD * ux
         end_y   = ky - RAD * uy
 
         # Arc curvature direction
+        # 根据箭头是否“逆着”从左向右布局决定弧线弯曲符号；弧度随
+        # 传播子序号在 0.20~0.32 间变化，避免多条弧线完全重叠。
         if kx < SNK_X + 1 * scale and sx > SRC_X - 1 * scale:
             rad = -(0.20 + 0.06 * (pi % 3))
         else:
@@ -439,6 +602,8 @@ def plot_figure_wick(result_dict, diagram_index=0, Cpt:Literal['2pt', '3pt', '4p
                     zorder=3)
 
     # ── Legend ─────────────────────────────────────────────────────
+    # 图例先列出现过的夸克味（按反夸克标记替换后的字母序），再附图例
+    # 线型：实线=传播子、橙虚线=γ、深色虚线=粒子分隔。
     seen = sorted(set(qt for _, qt, _ in quark_pos),
                   key=lambda x: x.replace('^d', 'z'))
     items = [patches.Patch(fc=QC.get(q, '#95A5A6'), ec='#2C3E50',

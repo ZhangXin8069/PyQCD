@@ -1,3 +1,68 @@
+/*
+ * ============================================================================
+ * dedicated_apply.cpp — KUPL(CPU)「固定步表 + 参数化执行器」
+ * ============================================================================
+ *
+ * 一、文件职责
+ *   实现 `qcd_kupl_dedicated_apply`：消费 Python 生成端展开好的 v1 步表
+ *   （格式见 `include/dedicated_apply.h`），逐步执行
+ *       pick two slots -> pack/convert -> cblas gemm -> unpack
+ *   不在原生侧解析符号、不做 path 搜索，也不逐步回调 Python。
+ *
+ * 二、在原生收缩栈中的位置与 Python 对应
+ *   - Python 生成端：`pyqcd/einsum/_kernel_kupl.py::_dedicated_plan` 负责把
+ *     一次 greedy/auto 收缩展开成步表字节；`try_dedicated` 通过
+ *     `kupl/einsum.py` ctypes 绑定本入口。
+ *   - `mixed` 路径：`_mixed.py` 用 `_kernel_kupl.convert_to` 让 ABI dtype 变成
+ *     `QCD_DTYPE_COMPLEX128_TO_COMPLEX64(4)` / `FLOAT64_TO_FLOAT32(5)`；本文件
+ *     在 `apply_dedicated` 把伪 dtype 翻译成计算 dtype + `ConvertSource`，
+ *     并在 pack 外部操作数时调用 `convert_gather.h` 的异宽 gather 逐元素
+ *     窄化（中间槽已是计算精度，不再转换）。
+ *   - 兄弟入口：KUPL `apply_contract.cpp`（version-2 计划通用执行器）、
+ *     `topology_apply.cpp`（编译期步表执行器）；CUDA 同构实现位于
+ *     `cpp/cuda/einsum/src/dedicated_apply.cu`，两者共享同一份 v1 格式与
+ *     Python 编码器。
+ *
+ * 三、输入 / ABI / 数据布局
+ *   - `steps/steps_len`：v1 步表字节流（见 dedicated_apply.h）；表头 8×int32，
+ *     其后为操作数/槽位/输出形状表与每条步记录；按本机字节序 memcpy 读取。
+ *   - `operands`：主机基地址数组（长度 n_operands），按 C 行主序连续；可含
+ *     size-1 广播轴（由步表轴长与 copy plan 的 step=0 表示）；不解释 stride。
+ *   - `out`：主机输出缓冲，C 行主序连续，由调用方按输出形状分配。
+ *   - `dtype_id`：0..3 四类 IEEE 精度，或 4/5 mixed 伪 id（表头仍按计算精度
+ *     1/3 编码）；复数按交错实虚 `[re, im]` 布局，与 numpy / C99 复数一致。
+ *   - 所有中间槽与 3 块 pack 缓冲（A/B/C）由本 TU 的进程级 `BlockPool` 在
+ *     调用开头一次性分配；步内不再 malloc/new。`PYQCD_EINSUM_DEDICATED_BASELINE=1`
+ *     可强制旧口径（不做 transA/B 直通、按规范序合并拷贝）做 A/B。
+ *   - 状态码：0 成功；1 参数/格式/形状/轴表/槽位校验失败；2 内存不足；
+ *     3 内部错误（异常兜底）；4 `QCD_DEDICATED_UNSUPPORTED`（dtype 不支持、
+ *     复数缺 cblas cgemm/zgemm 符号、表规模越界、中间槽重复写等，供上层
+ *     fail-open 回落通用路径）。
+ *
+ * 四、执行语义要点（与头文件一致）
+ *   - 每步输入是 `[batch][M][K]` 与 `[batch][K][N]` 的规范布局；解析期先判断
+ *     A/B 能否直接用源缓冲：恒等轴序（`kDirectPlain`）或组交换轴序
+ *     （`kDirectTrans`，用 BLAS transA/transB=1 吸收），否则必须 pack。C 侧
+ *     由 `c_axes` 决定是否 unpack；`dst_slot==-1` 只允许最后一步（写最终 out）。
+ *   - 拷贝循环按源步长优化（见 `build_copy_plan` / `choose_copy_plan`），
+ *     等长超立方体重排走 8×8 分块转置快路径（见 `run_copy_plan`）。
+ *   - GEMM 短路径与 `apply_contract.cpp` 对齐：`k==1` 纯缩放（按存储精度）；
+ *     `n==1`/`m==1` 广播归约用**双精度累加器**（`Accumulator<T>`），避免
+ *     cblas gemv 的 float 长链误差；小 M/K、大 N 有 OpenMP 行列并行；大 batch
+ *     且 batch>=OMP 线程数时启用 batch-parallel 并把 OpenBLAS 线程局部钉为 1。
+ *   - 诊断：`PYQCD_EINSUM_DEDICATED_TRACE=1` 时向 stderr 打印解析/分配耗时、
+ *     每步 pack/gemm/unpack 耗时与元素数、汇总；默认关闭，不进入计时分支。
+ *   - 入口内无持久可变状态（除进程级块池与 `std::call_once` 初始化的 CBLAS
+ *     函数表）；异常在 C ABI 边界捕获。
+ *
+ * 五、注意事项
+ *   - 步表解析即全量校验：任何轴表非排列、batch/M/N/K 与形状乘积不符、
+ *     未写先读/重复写槽位、尾随字节都返回 1 或 4，绝不部分执行。
+ *   - `force_pack`（mixed）会强制外部操作数走 pack，即使轴序恒等，以便获得
+ *     写转换缓冲的落点；同时清除 a_direct/b_direct 避免“已转置缓冲再叠转置”。
+ *   - 本文件与 `topology_apply.cpp` 一样不依赖 CUDA；仅 DLOPEN CBLAS。
+ */
+
 #include "dedicated_apply.h"
 #include "convert_gather.h"
 
@@ -81,6 +146,8 @@ double trace_ms(TraceClock::time_point begin, TraceClock::time_point end) {
 
 /* ------------------------------------------------------------------ 读取器 */
 
+/* 受限顺序读取器：校验剩余字节后再 memcpy 读取 int32/int64，不假设输入缓冲
+ * 对齐；`position()`/`bytes()` 供解析末尾判断尾随字节。 */
 class Reader {
   public:
     Reader(const void* data, std::size_t bytes)
@@ -213,6 +280,8 @@ BlockPool& block_pool() {
     return pool;
 }
 
+/* RAII 缓冲句柄：从 `block_pool()` 借出/归还；只可 move，不可拷贝。
+ * `allocate(0)` 不调用池，`data()` 返回空；分配失败返回 false（上层转 2）。 */
 class Buffer {
   public:
     Buffer() = default;
@@ -360,6 +429,10 @@ bool bind_symbol(void* handle, const char* name, Function* function) {
     return true;
 }
 
+/* 尝试绑定 LP64 CBLAS 符号：实数 sgemm/dgemm 必须存在（决定返回值），复数
+ * cgemm/zgemm 与 OpenBLAS 线程控制符号可缺失（缺复数时由 parse_table 按
+ * dtype 返回 UNSUPPORTED）。`get_num_threads`/`set_num_threads_local` 同时
+ * 兼容 scipy-openblas 与系统 OpenBLAS 的符号命名。 */
 bool bind_pair(void* handle, CblasApi* api) {
     const bool real = bind_symbol(handle, "cblas_sgemm", &api->sgemm) &&
                       bind_symbol(handle, "cblas_dgemm", &api->dgemm);
@@ -381,6 +454,9 @@ bool bind_pair(void* handle, CblasApi* api) {
     return real;
 }
 
+/* 尝试绑定 SciPy/ILP64 符号（`scipy_cblas_*gemm64_`，长度参数 int64），逻辑
+ * 同 bind_pair；成功时置 `api->ilp64=true`。用于 Python 环境里 SciPy 提供的
+ * 64 位 OpenBLAS（numpy 矩阵可能超过 LP64 的 2^31 索引）。 */
 bool bind_ilp64_pair(void* handle, CblasApi* api) {
     api->ilp64 = true;
     const bool real =
@@ -402,6 +478,11 @@ bool bind_ilp64_pair(void* handle, CblasApi* api) {
     return real;
 }
 
+/* CBLAS 发现顺序：`PYQCD_EINSUM_CBLAS_LIB` 指定库（先试 LP64 再试 ILP64）
+ * -> `RTLD_DEFAULT`（已加载符号）-> libcblas/libopenblas 的常见 soname。
+ * 与 `apply_contract.cpp::load_cblas` 同一口径；成功后的句柄不 dlclose。
+ * 注意：若指定库只导出实数符号，`bind_pair` 仍成功、复数 dtype 在解析阶段
+ * 判 UNSUPPORTED；若四个实数 sgemm/dgemm 缺失则视为不可用。 */
 CblasApi load_cblas() {
     const char* requested = std::getenv("PYQCD_EINSUM_CBLAS_LIB");
     if (requested != nullptr && requested[0] != '\0') {
@@ -1100,7 +1181,16 @@ void choose_copy_plan(const std::int64_t* source_steps,
  * 让源端连续读与目的端连续写都吃满 cache line。 */
 constexpr std::int64_t kTransposeTile = 32;
 
-/* 按 CopyPlan 执行 gather：外层里程计 + 内层 run。 */
+/* 按 CopyPlan 执行 gather：外层里程计 + 内层 run。
+ *   - `outer_rank==0`（单 run）直接 memcpy 或按源/目的步长线性写；
+ *   - 否则先算外层迭代总数，再用坐标里程计推进源/目的偏移；每次迭代内层
+ *     按 `inner_source_step`/`inner_destination_step` 分支：两侧连续 memcpy、
+ *     源连续目的跨步写、或双向跨步逐元素写；
+ *   - 等长超立方体（rank 2..4、所有轴长度 == inner 且 inner<=4096、非
+ *     memcpy_run）走 8×8×… 分块转置快路径：块内先按源布局读入连续
+ *     `block[8^rank]` 再按目的布局写出，改善大张量置换的 cache/带宽（下方
+ *     原有注释记录 seq=129 实测 87ms 的慢路径即由该快路径优化）。注意该
+ *     快路径只改变循环次序，不改变逐元素数值。 */
 template <typename T>
 void run_copy_plan(const T* source, T* destination, const CopyPlan& plan,
                    const std::int64_t* source_steps, const std::int64_t* destination_steps,
@@ -1133,7 +1223,9 @@ void run_copy_plan(const T* source, T* destination, const CopyPlan& plan,
     for (int index = 0; index < plan.outer_rank; ++index) {
         outer *= extents[plan.order[index]];
     }
-    /* 超立方体轴重排的分块转置快路。
+    /* 超立方体轴重排的分块转置快路（实现细节：只对 `plan.outer_rank+1` 在
+ * [2,4]、全部轴长相等且等于 `plan.inner`、`inner<=4096` 的置换启用；块边
+ * 8 元素，块容量 8^rank，源/目的步长各自重新排列后逐块搬运）。
      *
      * 实测场景（seq=129 最终步）：源 (w,m,q,a) 连续 → 目的 (a,q,m,w) 连续，
      * 四轴各 50，共 6.25M 元素 / 100 MB：
@@ -1275,7 +1367,10 @@ void run_copy_plan(const T* source, T* destination, const CopyPlan& plan,
 /* ------------------------------------------------------------------ GEMM */
 
 /* lda / ldb 由布局决定：NoTrans 时矩阵按 [M][K]（A）或 [K][N]（B）连续存放，
- * 主维分别是 k / n；转置时按 [K][M]（A）或 [N][K]（B）存放，主维是 m / k。 */
+ * 主维分别是 k / n；转置时按 [K][M]（A）或 [N][K]（B）存放，主维是 m / k。
+ * 行主序 CBLAS 调用：alpha=1、beta=0、ldc=cols；若绑定的是 ILP64 符号则
+ * 走 `*gemm_ilp64`（长度 int64），否则走 32 位版本。此组重载只做单精度/双
+ * 精度/复数 GEMM，不做短路径判断（短路径在 `gemm_block`）。 */
 void gemm_call(const CblasApi& api, int trans_a, int trans_b, int rows, int cols, int inner,
                const float* a, const float* b, float* c) {
     const int lda = trans_a != 0 ? rows : inner;
@@ -1516,6 +1611,22 @@ struct Slot {
     const std::uint8_t* data() const { return owned ? storage.data() : external; }
 };
 
+/* 步表执行核心（按计算元素类型 T 实例化）：
+ *   1. 检查该 dtype 的 BLAS 门（实数需 sgemm+dgemm；复数只需本精度 c/zgemm）；
+ *   2. 建 slots：外部操作数指向 operands[i]（live=true），中间槽一次性从
+ *      块池按 `table.slots[i]` 字节数分配（owned=true/live=false）；
+ *   3. 计算每步最大 A/B/C pack 元素数，一次性分配三块 pack 缓冲（步内不再
+ *      分配）；trace 开时打印分配耗时与每槽字节数；
+ *   4. 顺序执行每步：校验两个输入槽 live、目的中间槽未占用；把输入槽转为
+ *      `T*`；若 `pack_a/pack_b`：外部操作数且 `convert!=kNone` 时走
+ *      `convert_gather_void<T>`（异宽窄化），否则 `run_copy_plan`；然后
+ *      `m!=0 && n!=0` 时按 `k==0` memset 零 / `gemm_block` 计算；若 `pack_c`
+ *      再 `run_copy_plan` unpack 到真正目的（中间槽或最终 out）；
+ *   5. 每步结束把被消费的中间输入槽标记 dead、把目的中间槽标记 live；最后
+ *      必须写过 out（`wrote_output`）才算成功；
+ *   6. trace 开启时累计/打印 pack、gemm、unpack 与总耗时。
+ * 所有形状/溢出检查在 parse_table 已完成，本函数仍对 malformed 表做运行时
+ * 防御（如 m/n/k > INT_MAX、空指针、槽位 dead/live 冲突）。 */
 template <typename T>
 int run_typed(const Table& table, void* const* operands, void* out,
               ConvertSource convert) {
@@ -1780,6 +1891,15 @@ int run_typed(const Table& table, void* const* operands, void* out,
     return wrote_output ? QCD_STATUS_OK : QCD_STATUS_INVALID;
 }
 
+/* `qcd_kupl_dedicated_apply` 的内部实现：
+ *   - 校验 operands/out 非空；解析 mixed 伪 dtype：4->计算 COMPLEX64 + 源
+ *     COMPLEX128；5->计算 FLOAT32 + 源 FLOAT64；其它原样；
+ *   - `parse_table` 按**计算 dtype** 全量校验（表头 dtype 必须等于计算
+ *     dtype）；mixed 时 `force_pack=true`；
+ *   - 校验 `n_operands == table.num_operands`，然后按计算 dtype 分派到
+ *     `run_typed<float/double/std::complex<float>/std::complex<double>>`；
+ *     其它 dtype 返回 UNSUPPORTED(4)。
+ * 解析/分配/执行中的 bad_alloc 等由外层导出函数捕获映射。 */
 int apply_dedicated(const void* steps, long long steps_len, void* const* operands,
                     int n_operands, void* out, int dtype_id) {
     if (operands == nullptr || out == nullptr) {
@@ -1830,6 +1950,8 @@ int apply_dedicated(const void* steps, long long steps_len, void* const* operand
 
 }  // namespace
 
+/* 导出 C ABI：异常兜底映射 `bad_alloc`/`length_error` -> 2，其它 -> 3；
+ * 成功/校验错误/不支持状态来自 `apply_dedicated`。 */
 extern "C" QCD_EINSUM_API int qcd_kupl_dedicated_apply(const void* steps, long long steps_len,
                                                        void* const* operands, int n_operands,
                                                        void* out, int dtype_id) {

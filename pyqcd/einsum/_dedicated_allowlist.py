@@ -30,6 +30,33 @@
 
 本表只对**上述 dtype 与后端**成立：换 dtype（float32/float64 走
 ``kupl_dedicated`` 步表路径）或换后端必须重测，不能照搬。
+
+API / 数据流说明
+----------------
+* 数据：模块级 ``_DIMS = (4, 6, 8)`` 与 ``_BLOCKS[dim]`` 是一大段空格分隔的十进制
+  ``seq`` 文本（生成物，**勿手改**；本文件也严格按生成物保留其内容）。
+* 惰性解析：:func:`_resolved` 首次调用时把每个 ``_BLOCKS[dim]`` split 成
+  ``frozenset[str]`` 缓存到模块全局 ``ALLOW``；:func:`__getattr__` 让外部
+  ``module.ALLOW`` 访问也走同一条惰性路径（模块内全局查找不会触发 ``__getattr__``，
+  因此 :func:`allow` / :func:`seqs` 必须经 :func:`_resolved` 取视图）。
+* 查询：:func:`allow(dim, seq)` 返回该 ``(dim, seq)`` 是否实测专用更快；
+  :func:`seqs(dim)` 返回升序整数元组。未知 ``dim`` 会因字典键缺失抛 ``KeyError``，
+  未知 ``seq`` 返回 ``False``。
+* 选路归属：只有调用方在相符的 dtype / 后端 / 尺寸下查询本表才有意义；本模块
+  自身不执行数值、不读文件、不做缓存失效。
+
+边界 / 冻结
+-----------
+生成于 2026-11-12，数据块与 docstring 覆盖统计属于实测产物；除文档说明外不要
+编辑数字块或增删条目。改动白名单必须重新跑生成器并保留新的实测口径记录。
+
+最小使用示例::
+
+    from pyqcd.einsum import _dedicated_allowlist as al
+    if al.allow(4, 2):
+        ...                    # (dim=4, seq=2) 实测专用路径更快
+    ids = al.seqs(4)           # 该 dim 全部白名单 seq（升序整数元组）
+    table = al.ALLOW           # 首次访问触发惰性 split：dim -> frozenset[str]
 """
 
 from __future__ import annotations
@@ -1353,6 +1380,24 @@ def _resolved() -> dict[int, frozenset[str]]:
     *外部* ``module.ALLOW`` 惰性注入，模块内的全局查找不会触发 ``__getattr__``，
     于是 ``allow()``/``seqs()`` 一调用就 ``NameError: name 'ALLOW' is not defined``。
     这个缺陷在热路径上是致命且隐蔽的——白名单只用于选路，普通数值测试不会碰它。
+
+    参数
+    ----
+    无。
+
+    返回
+    ----
+    dict[int, frozenset[str]]
+        ``dim -> frozenset(seq 的十进制字符串)``；首次调用会把 ``_BLOCKS`` 的
+        文本块 ``split()`` 后写回模块全局 ``ALLOW``（缓存），后续调用直接复用。
+        返回的是缓存本身，调用方不应修改。
+
+    说明
+    ----
+    import 期不解析 8000+ 个整数/字符串，避免拖慢 ``import pyqcd.einsum``；
+    只有真正查询白名单或读取 ``ALLOW`` 时才付解析代价。``_BLOCKS`` 是生成物，
+    本函数只读它。线程安全：最坏情况下并发首次解析会各自构造一遍后覆盖同一个
+    内容相等的字典，不产生不一致视图，因此未加锁。
     """
     value = globals().get("ALLOW")
     if value is None:
@@ -1362,17 +1407,68 @@ def _resolved() -> dict[int, frozenset[str]]:
 
 
 def __getattr__(name: str):
-    """惰性解析：只有真正访问 ``ALLOW`` 时才 split 数据块。"""
+    """模块级惰性属性：仅 ``ALLOW`` 触发解析，其余名字按标准 ``AttributeError``。
+
+    参数
+    ----
+    name:
+        外部访问 ``pyqcd.einsum._dedicated_allowlist.<name>`` 时进入本函数的名字；
+        已在模块字典中的名字不会进入这里。
+
+    返回
+    ----
+    Any
+        当 ``name == "ALLOW"`` 时返回 :func:`_resolved` 的 ``dim -> frozenset``
+        视图。
+
+    异常
+    ----
+    AttributeError
+        未知属性名；消息只含名字，保持标准语义。
+    """
     if name == "ALLOW":
         return _resolved()
     raise AttributeError(name)
 
 
 def allow(dim: int, seq: int) -> bool:
-    """该 dim 下 ``seq`` 是否实测"专用更快"。"""
+    """该 dim 下 ``seq`` 是否实测"专用更快"。
+
+    参数
+    ----
+    dim:
+        测过的维度档（``4`` / ``6`` / ``8``）；经 ``int()`` 归一化后作为键。
+        未知 dim 会触发 :func:`_resolved` 字典的 ``KeyError``（不静默返回）。
+    seq:
+        ``_wick_tasklist`` 的连续任务号；经 ``int()`` 转成十进制字符串后查表。
+
+    返回
+    ----
+    bool
+        ``True`` 当且仅当该 ``(dim, seq)`` 单元格在生成时实测满足
+        ``ratio = 专用中位 / 通用中位 < 1.0`` 且两条路径数值一致、专用路径确实
+        执行；未知 seq 返回 ``False``。
+
+    说明
+    ----
+    本查询只在生成所用的 ``complex128``、``dim`` 档与对应后端下有效；换 dtype
+    或后端必须重测（见模块文档）。
+    """
     return str(int(seq)) in _resolved()[int(dim)]
 
 
 def seqs(dim: int) -> tuple[int, ...]:
-    """该 dim 下全部白名单 ``seq``（升序，整数视图）。"""
+    """该 dim 下全部白名单 ``seq``（升序，整数视图）。
+
+    参数
+    ----
+    dim:
+        测过的维度档（``4`` / ``6`` / ``8``）；未知 dim 抛 ``KeyError``。
+
+    返回
+    ----
+    tuple[int, ...]
+        该维度档白名单内的全部 ``seq``，升序去重（由 ``frozenset`` 保证唯一）。
+        数据量约数千项；只需判断单条时用 :func:`allow` 避免全量排序。
+    """
     return tuple(sorted(int(token) for token in _resolved()[int(dim)]))

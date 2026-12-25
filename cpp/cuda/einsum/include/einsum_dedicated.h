@@ -82,6 +82,32 @@
  * 耗时与 batch,M,N,K（含同步点，仅诊断用）。
  */
 
+/*
+ * 补充（CUDA 实现 / Python 对应 / 端口注意）：
+ *   - 实现位于 `cpp/cuda/einsum/src/dedicated_apply.cu`（`apply_dedicated` /
+ *     `run_typed`）。它与 KUPL `src/dedicated_apply.cpp` 共享同一份 v1 步表
+ *     格式；编码端只在 `pyqcd/einsum/_kernel_kupl.py::_dedicated_plan`，CUDA
+ *     侧只做解析、执行与能力探测。
+ *   - Python 调用侧：`_kernel_cuda.py::try_dedicated`（经 ctypes 绑定本头入口）
+ *     与 `_kernel_cuda.dedicated_dtypes()`（调用 `qcd_cuda_dedicated_dtypes`
+ *     得到运行期 dtype 掩码）。`_mixed.py` 另外绑定三个融合扩展
+ *     `qcd_cuda_fused_c128_gemm` / `qcd_cuda_batched_basis_c128` /
+ *     `qcd_cuda_inner_contract_c128`，不匹配或返回非 0 时静默回落。
+ *   - 除四种 IEEE dtype 外，`qcd_cuda_dedicated_apply` 的代码路径还接受
+ *     mixed 伪 dtype 4/5（`COMPLEX128_TO_COMPLEX64` / `FLOAT64_TO_FLOAT32`）：
+ *     步表按计算精度（1/3）解析，执行期在 pack 外部操作数时逐元素窄化；
+ *     表头 dtype 必须是计算精度，否则返回 1。
+ *   - 代码用动态库探测（`PYQCD_EINSUM_CUBLAS_LIB`）检查 cuBLAS base 与
+ *     StridedBatched 符号是否齐备；缺符号返回 4 供上层回落，不是数值错误。
+ *     在 ROCm/DCU（HIP）等非 NVIDIA 运行环境上，`cublasLt` 可能不存在，实现
+ *     在 `cublas*StridedBatched` 返回 `CUBLAS_STATUS_NOT_SUPPORTED` 时尝试
+ *     `cublas_lt_batched_gemm` 回退（若不可用则返回内部错误）；部分 DCU
+ *     实测优化路径（TT 转置输出、融合 kernel）通过普通 cuBLAS/HIP 符号实现，
+ *     不依赖 CUDA 专属 PTX。
+ *   - 设备 workspace 来自本 TU 的进程级 `DeviceBlockPool`，调用按互斥量串行化；
+ *     入口内不保留跨调用的可执行计划缓存（与 topology 入口不同）。
+ */
+
 enum {
     QCD_CUDA_DEDICATED_MAGIC = 0x31414451,
     QCD_CUDA_DEDICATED_VERSION = 1,
@@ -104,6 +130,10 @@ enum {
 extern "C" {
 #endif
 
+/* 导出入口：`steps` 为 v1 步表，`operands`/`out` 为**设备指针**，`stream`
+ * 必须为 nullptr；接受 dtype 0..3 及 mixed 伪 id 4/5。成功 0，参数/对齐/
+ * 形状校验失败 1，显存不足 2，内部错误或 provider 缺失 3，步表超出能力/
+ * 缺 cuBLAS 符号/超过 complex128 单步 40G MAC 预算返回 4（fail open）。 */
 QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_apply(
     const void* steps,
     long long steps_len,
@@ -126,7 +156,12 @@ QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_apply(
 QCD_CUDA_DEDICATED_API int qcd_cuda_dedicated_dtypes(void);
 
 /* 混合精度输入主导首步的融合转换 GEMM：c64 C[M,N] = A[M,K](c128) * B[N,K]^T(c128)。
- * 专用于小 M（<=16）且右张量巨大的形状；成功返回 0，不支持返回 4（上层回落）。 */
+ * 专用于小 M（<=16）且右张量巨大的形状；成功返回 0，不支持返回 4（上层回落）。
+ * 现状补充（以 `dedicated_apply.cu` 为准）：输入/输出均须设备指针且分别满足
+ * 16/16/8 字节对齐；C 需要足够 space（M*N*8 字节）。参数、形状（m>16 等）或
+ * 对齐错误返回 1（QCD_STATUS_INVALID），显存错误 2，内部错误 3；Python 侧
+ * `_kernel_cuda.fused_c128_to_c64_gemm` 对任何非 0 都按“不支持”回落，不区分
+ * 4 与 1。 */
 QCD_CUDA_DEDICATED_API int qcd_cuda_fused_c128_gemm(
     const void* a,
     const void* b,
@@ -137,7 +172,10 @@ QCD_CUDA_DEDICATED_API int qcd_cuda_fused_c128_gemm(
     void* stream);
 
 /* 双精度批处理色基收缩：C[N,batch,M] = A[batch,M,K] @ B[N,batch,K]^T（均 c128）。
- * 对应 ``zyxcd,nzyxd->nzyxc`` 这类 QCD 顶点/基变换；M,K <= 4。成功返回 0。 */
+ * 对应 ``zyxcd,nzyxd->nzyxc`` 这类 QCD 顶点/基变换；M,K <= 4。成功返回 0。
+ * 现状补充：A/B/C 设备指针都要求 16 字节对齐；batch>0、m>0、n>0 且 n<=65535、
+ * k>0、m<=4、k<=4，否则返回 1；显存/内部错误分别为 2/3。实现用双精度复数
+ * 乘法直接计算，不经过 cuBLAS。 */
 QCD_CUDA_DEDICATED_API int qcd_cuda_batched_basis_c128(
     const void* a,
     const void* b,
@@ -149,7 +187,10 @@ QCD_CUDA_DEDICATED_API int qcd_cuda_batched_basis_c128(
     void* stream);
 
 /* 双精度重叠内积：C[rows_a,rows_b] = A[rows_a,k] @ B[rows_b,k]^T（均 c128）。
- * 对应 ``nzyxc,mzyxc->nm`` 这类模式内积；8×8 tile、K_TILE=64、4 路 K 分组。成功返回 0。 */
+ * 对应 ``nzyxc,mzyxc->nm`` 这类模式内积；8×8 tile、K_TILE=64、4 路 K 分组。成功返回 0。
+ * 现状补充：A/B/C 设备指针要求 16 字节对齐；rows_a/rows_b/k 必须 >0 且乘积
+ * 不溢出 int64，否则返回 1；输出必须能容纳 rows_a*rows_b 个 cuDoubleComplex。
+ * 返回 2/3 分别表示显存/内部错误。 */
 QCD_CUDA_DEDICATED_API int qcd_cuda_inner_contract_c128(
     const void* a,
     const void* b,
