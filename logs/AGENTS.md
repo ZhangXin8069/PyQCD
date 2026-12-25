@@ -1246,3 +1246,12 @@
 - 验证: path, size, required sections, conflict markers
 - 批次状态: complete
 
+## absorb-refer-20261225 - final - 2026-12-25 05:17:51 +0800
+- 主任务: 吸收 refer 新增内容：胶子匹配核/局域短距 OPE/fit_bare 契约/Blending BI 筛选
+- 日志文件: logs/v2026122505.txt
+- 文件大小: 8075 bytes
+- 触发原因: 任务完成
+- 关键内容: 吸收 refer 自 stab54 新增（373 refer 候选全处置：13 adapt/13 keep/347 reference-only）；新增 _gluon_matching/_gluon_short_distance/_bare_fit 与 BI 筛选，契约 15+9 用例通过，全量 162 passed/1 skipped/6 既有失败
+- 验证: path, size, required sections, conflict markers
+- 批次状态: complete
+

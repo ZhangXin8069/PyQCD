@@ -1,0 +1,81 @@
+[日志元数据]
+日志类型: final
+生成时间: 2026-12-25 05:17:51 +0800
+批次: absorb-refer-20261225
+主任务: 吸收 refer 新增内容：胶子匹配核/局域短距 OPE/fit_bare 契约/Blending BI 筛选
+触发原因: 任务完成
+摘要: 吸收 refer 自 stab54 新增（373 refer 候选全处置：13 adapt/13 keep/347 reference-only）；新增 _gluon_matching/_gluon_short_distance/_bare_fit 与 BI 筛选，契约 15+9 用例通过，全量 162 passed/1 skipped/6 既有失败
+Git 根目录: /home/zhangxin/PyQCD
+
+## 关键日志
+### S1 — 吸收范围与清单
+- 目标: 吸收 refer 自 stab54 以来的新增内容
+- 命令/操作: absorb_inventory.py --root . --base stab54 --scope all；git diff --stat stab54..HEAD -- refer/
+- 关键输出: 390 candidates（373 refer 新增 + 17 非 refer 既有改动）；37 修改文件；refer 处置 adapt=13 / keep=13 / reference-only=347 / reject=0；完整 ledger.csv 427 行。
+- 退出码: 0
+- 证据与判断: 全部新增候选有唯一处置；未执行任何 refer 代码；未发现秘密。
+
+### S2 — 实现与契约
+- 目标: 将可证明价值适配到 pyqcd 并建立测试
+- 命令/操作: 新增 _gluon_matching.py、_gluon_short_distance.py、_bare_fit.py；扩展 _eigcompress.py；注册两个契约。
+- 关键输出: 新契约 15+9 用例全部通过；既有默认路径未改（仅新增函数与导出）。
+- 退出码: 0
+- 证据与判断: 关键公式、求和规则、RGR/APV、AIC/fallback、BI 权重均以独立约定值验证。
+
+### S3 — 回归与格式检查
+- 命令/操作: python -B -m pyqcd.testing；form-audit.sh --strict；git diff --check；py_compile
+- 关键输出: 162 passed, 1 skipped, 6 failed（失败均为既有/环境：golden 在干净 9c98d9cb 复现同 5 子失败；einsum 5 项为 kupl/native 环境）；form-audit PASS；diff --check 0。
+- 退出码: 全量 1（预期既有失败）；form-audit 0；diff 0
+- 证据与判断: 失败集合与改动无因果关系，已用干净快照隔离验证 golden。
+
+## 验证与证据
+- 测试/检查: 两个新契约直跑；全量 `python -B -m pyqcd.testing`；干净快照 golden 隔离；form-audit；py_compile；git diff --check；refer 文件 static AST/bash -n 检查。
+- 结果: 新契约全绿；全量 162/1/6 且 6 项为既有/环境；form-audit PASS；diff 空白检查通过。
+- 未验证项: refer 集群脚本因依赖外部路径/私有包未运行；28MB PDF 仅哈希/前 4MiB 扫描。
+
+## 变更与产物
+- 文件: docs/absorb_refer_20261225.md；pyqcd/renorm/_gluon_matching.py；pyqcd/renorm/_gluon_short_distance.py；pyqcd/analysis/_bare_fit.py；pyqcd/vertex/_eigcompress.py；pyqcd/renorm|analysis|vertex/__init__.py 与 AGENTS.md；pyqcd/testing/__init__.py、conftest.py、_gluon_matching_short_distance_contract.py、_bare_fit_and_blending_contract.py
+- 产物: 吸收报告与 ledger（data/runs/absorb/20261225-044807/ledger.csv，忽略目录）
+- 未改动范围: refer/ 原样保留；pyqcd/einsum 未动；既有默认路径未改。
+
+## 风险、限制与下一步
+- 风险: 未适配的 quark moments / quark RGR/LRR 文档留作 reference-only；集群脚本未执行。
+- 阻塞: 无。
+- 下一步: 如需，可按同一公式基础设施补夸克 RGR 演化核（需外部 γ_Γ 系数）或把新增匹配核接入生产管线。
+
+## 用户输入指令
+吸收refer中的新增内容
+
+## Agent 全文报告
+--- report begin ---
+已完成「吸收 refer 中的新增内容」（终态：finished）。
+
+## 范围、来源与覆盖
+- 基线：上次吸收 `stab54`（`ee8dab82`）→ 当前 `9c98d9cb`；`refer/` 新增提交为 `f941d8c7`、`f9d3400c`、`69aa7d9e`（refer 子集）和 `9c98d9cb`。
+- 清单：`absorb_inventory.py --base stab54 --scope all` → 390 candidates（373 个 refer 新增 + 17 个非 refer 的 0.5.20–0.5.22 本地既有改动，后者不在边界内）；另审查 37 个修改文件。
+- 来源：refer 为项目内部参考树（`refer/zhangxin/LICENSE` MIT；其余贡献者目录无单独 SPDX），按只读参考处置，不整树搬运；所有适配代码独立重写、不 import refer。
+- 覆盖：refer 373/373 有唯一处置：`adapt` 13、`keep` 13、`reference-only` 347、`reject` 0；37 个修改文件 3 adapt / 34 reference-only。完整账本在 `data/runs/absorb/20261225-044807/ledger.csv`（Git 忽略），报告在 `docs/absorb_refer_20261225.md`。
+- 安全：未执行任何 refer 脚本；风险信号（28 executable-bit、9 network、8 dynamic、1 destructive、1 scan-truncated）已逐项核验，无秘密泄露；`refer/` 未改动。
+
+## 改动内容
+- 新增 `pyqcd/renorm/_gluon_matching.py`：统一论文胶子一圈坐标/动量匹配核（unpolar/helicity/transversity 及附加投影、gq 对称化）、leading-twist OPE 矩与 ratio-scheme 分母 shift、LO 单态 splitting、项目 note `unpolar_c` ratio/direct/hybrid 核、T−S 单态 APV renormalon 和与 RGR 演化。
+- 新增 `pyqcd/renorm/_gluon_short_distance.py`：局域短距自旋 2/标量 OPE 系数与 T/S/T−S 投影关系、`Z_MS` norm/abs、`ζ_eff` 局域混合、归一化 GF 端点因子、胶子短距 `C_0`（项目常数 `8/3`，含 hybrid 冻结）与 T−S RGR(+LRR) 参照。
+- 新增 `pyqcd/analysis/_bare_fit.py`：严格物理时间窗、全部连续子窗、省略惩罚 AIC 与权重、quality/fallback 选择器、adjacent+physical anchor 商与重建、对称展开两态与联合 C2 有理两态模型/参数计数/能隙换算。
+- `pyqcd/vertex/_eigcompress.py` 追加 BI 异常向量索引与截面筛选 helper（`bi_anomaly_indices`/`bi_kept_indices`/`filter_bi_modes`）；既有 `create_omega_accelerate` 未改，但契约确认其已支持修正后的 `N_sum=[18]*5, N_extract=[9]*5` 参数（C24P29→640²、F32P30→390²）。
+- 更新 renorm/analysis/vertex 的 `__init__.py`、`AGENTS.md`；新增两个契约测试文件并注册到 `pyqcd/testing`。
+
+## 推理依据与关键校验
+- 项目 note `unpolar_c` 核与统一论文附加投影核精确差因子 2；比旧 arXiv:2510.26425v2 式(14) 在 `0<ξ<1` 多 `2(1−ξ)(1+ξ²)`；旧 `C_gluon_ratio` 与新“ratio+hybrid”组合三点交叉验证（<1e-13）。
+- 胶子 `C_0(0.15 fm, 2 GeV, 0.296)=1.4482477114698424`，与项目 note 的 `1.44825` 一致；旧 `_tmdextract.scheme_c0_coefficient` 常数 `3/2` 保持冻结不动。
+- 局域 OPE 验证 `C_{T−S}=(C_T+C_S)/2`、`D_T±D_S` 恒等式、`Z_MS^{norm}=Z_MS^{abs}/D_A`；LO splitting 验证 `P_qq(0)=0` 与两条动量守恒求和规则；APV `Re E_ν(−s)` 级数与高精度参考 <1e-12。
+- AIC/anchor 规则：严格物理窗边界（`floor+1`/`ceil−1`）、逐行 fallback 顺序（质量平均→最小预计算 SD→raw χ²→单点诊断→NaN）、阈值点归固定锚、telescoping 重建逐位一致；Blending BI 排除索引与 Ω 权重契约锁定。
+
+## 验证结果
+- 新契约：`_gluon_matching_short_distance_contract` → 15 tests OK；`_bare_fit_and_blending_contract` → 9 tests OK。
+- 全量：`python -B -m pyqcd.testing` → 162 passed, 1 skipped, 6 failed；6 项均既有/环境基线（`test_renorm_default_golden_contracts` 在干净 `9c98d9cb` 快照上得到相同 5 个子失败与逐位偏差，另 5 项为 einsum 环境 `KernelUnavailableError`/kupl 原生不可用；本轮未改 `pyqcd/einsum`）。日志存于 `data/tmp/absorb_full_tests.log`。
+- 静态检查：`form-audit.sh --strict` PASS（registered exceptions=18 unexpected=0）；`py_compile` rc=0；`git diff --check` 无输出；全量 refer 新增 py/sh/yaml 静态语法通过（未执行）。
+
+## 遗留与后续
+- 保留 reference-only 的未适配项：`quark_moments.md`（前向局域夸克矩算符/管线缺失）、`quark-pdf-hybrid-rgr-lrr`（缺 γ_Γ/β 显式系数）、`MATCHING_LOCAL_NORMALIZATION_AUDIT.md` 的局域混合数值 `j₁,j₂`（仅提供显式公式入口）。
+- 集群脚本依赖外部 `/public`、`/nexdata`、私有 `lqcddb`，未运行；28 MB `all_stages_numbered.pdf` 仅作只读归档。
+--- report end ---
